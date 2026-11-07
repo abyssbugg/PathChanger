@@ -385,11 +385,29 @@ final class MapFollowReconcileTests: XCTestCase {
 }
 
 /// Settings observes the map's follow state through one shared publisher (map Settings
-/// integration, 2026-11-07).
+/// integration, 2026-11-07). The initial state is asserted on a fresh instance, and the
+/// shared singleton is captured before and restored after each test (review finding R1,
+/// 2026-11-07): the hosted app's map writes the shared status, so these tests must
+/// neither depend on its state nor leave their own behind.
 @MainActor
 final class MapFollowStatusTests: XCTestCase {
-    func testTheSharedStatusStartsFollowing() {
-        XCTAssertEqual(MapFollowStatus.shared.mode, .following)
+    private var sharedModeBefore: MapFollowMode?
+
+    override func setUp() {
+        super.setUp()
+        sharedModeBefore = MapFollowStatus.shared.mode
+    }
+
+    override func tearDown() {
+        if let sharedModeBefore {
+            MapFollowStatus.shared.update(sharedModeBefore)
+        }
+        sharedModeBefore = nil
+        super.tearDown()
+    }
+
+    func testAFreshStatusStartsFollowing() {
+        XCTAssertEqual(MapFollowStatus().mode, .following)
     }
 
     func testUpdateChangesThePublishedMode() {
