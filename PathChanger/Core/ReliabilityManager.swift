@@ -550,61 +550,6 @@ struct ReliabilityStats {
     }
 }
 
-// MARK: - Session Persistence
-
-/// Persists session state for app restart recovery
-class SessionPersistence {
-    private let userDefaults: UserDefaults
-    private let sessionKey = "PathChanger.lastSession"
-
-    init(userDefaults: UserDefaults = AppPreferences.store) {
-        self.userDefaults = userDefaults
-    }
-
-    // MARK: Persisted Session
-
-    struct PersistedSession: Codable {
-        var deviceId: String
-        var deviceName: String
-        var lastLocation: LocationCoordinate?
-        var simulationMode: String
-        var timestamp: Date
-        var routeCoordinates: [LocationCoordinate]?
-        var routeProgress: Double?
-    }
-
-    // MARK: Save/Load
-
-    func saveSession(_ session: PersistedSession) {
-        do {
-            let data = try JSONEncoder().encode(session)
-            userDefaults.set(data, forKey: sessionKey)
-        } catch {
-            Logger.error("Failed to save session: \(error)", category: .session)
-        }
-    }
-
-    func loadSession() -> PersistedSession? {
-        guard let data = userDefaults.data(forKey: sessionKey) else { return nil }
-
-        do {
-            let session = try JSONDecoder().decode(PersistedSession.self, from: data)
-            // Only return if session is recent (within 1 hour)
-            if Date().timeIntervalSince(session.timestamp) < 3600 {
-                return session
-            }
-        } catch {
-            Logger.error("Failed to load session: \(error)", category: .session)
-        }
-
-        return nil
-    }
-
-    func clearSession() {
-        userDefaults.removeObject(forKey: sessionKey)
-    }
-}
-
 // MARK: - Error Handler
 
 /// Centralized error handling with user-friendly messages
