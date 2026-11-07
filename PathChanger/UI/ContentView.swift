@@ -391,7 +391,9 @@ struct ContentView: View {
     @State private var selectedMode: AppMode = .teleport
     @State private var showSettings = false
     @State private var showDeviceMenu = false
-    @State private var mapStyle: MapStyleType = .standard
+    /// The base map style is a preference in `AppPreferences.store` (the scene sets it as the
+    /// default AppStorage), shared with the on-map layers menu and the Settings panel.
+    @AppStorage(MapLayerConfiguration.baseStyleKey) private var mapStyle: MapStyleType = .standard
     @State private var latitudeInput: String = ""
     @State private var longitudeInput: String = ""
     @State private var addressText: String = "Tap the map"

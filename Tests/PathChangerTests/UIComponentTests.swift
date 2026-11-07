@@ -1231,6 +1231,77 @@ final class ConnectionChoiceTests: XCTestCase {
 
 // MARK: - Settings presentation (GUI arrangement 2026-11-04)
 
+/// The base map style, the 3D/Traffic/Places layers and the follow preference are one set
+/// of preferences in `AppPreferences.store` (owner decision 2026-11-07): the window, the
+/// on-map layers menu and the Settings panel read and write the same keys, so none of them
+/// can disagree with what the map shows.
+final class MapPreferenceSharingTests: XCTestCase {
+    private static func source(_ path: String) throws -> String {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        return try String(contentsOf: root.appendingPathComponent("PathChanger/UI/\(path)"), encoding: .utf8)
+    }
+
+    func testTheKeysAreTheOwnerContract() {
+        XCTAssertEqual(MapLayerConfiguration.baseStyleKey, "mapBaseStyle")
+        XCTAssertEqual(MapLayerConfiguration.elevationKey, "mapElevation3D")
+        XCTAssertEqual(MapLayerConfiguration.trafficKey, "mapShowsTraffic")
+        XCTAssertEqual(MapLayerConfiguration.placesKey, "mapShowsPlaces")
+        XCTAssertEqual(MapStyleType.allCases.map(\.rawValue), ["Standard", "Satellite", "Hybrid"])
+    }
+
+    /// The window's style is the persisted preference, not per-launch state.
+    func testTheWindowPersistsTheBaseStyle() throws {
+        let window = try Self.source("ContentView.swift")
+        XCTAssertTrue(window.contains(
+            "@AppStorage(MapLayerConfiguration.baseStyleKey) private var mapStyle: MapStyleType = .standard"))
+        XCTAssertFalse(window.contains("@State private var mapStyle"))
+    }
+
+    /// Settings binds every map preference through the same keys the map and its menu use.
+    func testSettingsBindsTheSameMapPreferences() throws {
+        let settings = try Self.source("OrganicSettingsSheet.swift")
+        for declaration in [
+            "@AppStorage(MapLayerConfiguration.baseStyleKey) private var mapStyle: MapStyleType = .standard",
+            "@AppStorage(MapLayerConfiguration.elevationKey) private var mapElevation3D: Bool = false",
+            "@AppStorage(MapLayerConfiguration.trafficKey) private var mapShowsTraffic: Bool = false",
+            "@AppStorage(MapLayerConfiguration.placesKey) private var mapShowsPlaces: Bool = true",
+            "@AppStorage(\"keepLocationCentered\") private var keepCentered: Bool = true",
+        ] {
+            XCTAssertTrue(settings.contains(declaration), declaration)
+        }
+        let map = try Self.source("SimulationView.swift")
+        for declaration in [
+            "@AppStorage(MapLayerConfiguration.elevationKey) private var mapElevation3D: Bool = false",
+            "@AppStorage(MapLayerConfiguration.trafficKey) private var mapShowsTraffic: Bool = false",
+            "@AppStorage(MapLayerConfiguration.placesKey) private var mapShowsPlaces: Bool = true",
+            "@AppStorage(\"keepLocationCentered\") private var keepCentered: Bool = true",
+        ] {
+            XCTAssertTrue(map.contains(declaration), "the map uses the same key and default: \(declaration)")
+        }
+    }
+
+    /// Basemap Day/Night only rewrote the Theme, and nothing reads Street labels or the
+    /// old window's default map style (owner decision 2026-11-06: removed once confirmed).
+    func testSettingsDropsTheControlsNothingReads() throws {
+        let settings = try Self.source("OrganicSettingsSheet.swift")
+        XCTAssertFalse(settings.contains("\"Basemap\""))
+        XCTAssertFalse(settings.contains("showStreetLabels"))
+        let oldWindow = try Self.source("SettingsView.swift")
+        XCTAssertFalse(oldWindow.contains("defaultMapStyle"))
+    }
+
+    /// Satellite imagery has no traffic or place layers: Settings says why the switch is off.
+    func testTheLayerNoteExplainsSatellite() {
+        XCTAssertNil(OrganicSettingsSheet.layerAvailabilityNote(for: .standard))
+        XCTAssertNil(OrganicSettingsSheet.layerAvailabilityNote(for: .hybrid))
+        XCTAssertEqual(OrganicSettingsSheet.layerAvailabilityNote(for: .satellite),
+                       "Satellite imagery has no traffic or places")
+    }
+}
+
+// MARK: - Settings presentation (GUI arrangement 2026-11-04)
+
 /// Settings open as a centred panel over the window (they used to slide in as a
 /// full-height panel on the right), sized to the window and never past its edges.
 final class SettingsPresentationTests: XCTestCase {
