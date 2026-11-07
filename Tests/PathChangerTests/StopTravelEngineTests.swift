@@ -871,8 +871,11 @@ final class StopTravelEngineTests: XCTestCase {
     // MARK: - Settings
 
     func testSettingsArePerModeAndPersisted() throws {
-        let suite = "PathChangerTests.StopTravelSettings.\(UUID().uuidString)"
+        // One fixed suite, cleared before and after: a suite per run left one plist
+        // behind for every run (TestSuiteNamingSourceTests).
+        let suite = "com.pathchanger.tests.stop-travel-settings"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
         defer { defaults.removePersistentDomain(forName: suite) }
 
         let first = RouteStateManager(routeLibrary: RouteLibraryManager(), settingsDefaults: defaults)

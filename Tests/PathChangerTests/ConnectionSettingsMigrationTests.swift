@@ -378,3 +378,43 @@ final class PreferencesStoreSourceTests: XCTestCase {
         XCTAssertEqual(app.components(separatedBy: ".defaultAppStorage(AppPreferences.store)").count - 1, 2)
     }
 }
+
+/// A UserDefaults suite leaves its plist in ~/Library/Preferences even after
+/// `removePersistentDomain`, so a suite named per test run accumulates one file per run
+/// (932 owned-tunnel files by 2026-11-06; 87 joystick-speed and 126 stop-travel files by
+/// 2026-11-07). Tests use one fixed suite name each, cleared before and after use.
+final class TestSuiteNamingSourceTests: XCTestCase {
+    private var testsRoot: URL {
+        URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    }
+
+    /// A suite name built from a UUID: the interpolation on a line that names a suite or
+    /// UserDefaults.
+    static func namesAPerRunSuite(_ line: String) -> Bool {
+        guard !line.trimmingCharacters(in: .whitespaces).hasPrefix("//") else { return false }
+        let uuid = "UUID()" + ".uuidString"
+        guard line.contains(uuid) else { return false }
+        return line.range(of: #"(?i)suite|UserDefaults"#, options: .regularExpression) != nil
+    }
+
+    func testNoTestNamesAPreferenceSuitePerRun() throws {
+        let files = try FileManager.default.contentsOfDirectory(at: testsRoot, includingPropertiesForKeys: nil)
+        var offenders: [String] = []
+        for url in files where url.pathExtension == "swift" {
+            let lines = try String(contentsOf: url, encoding: .utf8).components(separatedBy: "\n")
+            for (index, line) in lines.enumerated() where Self.namesAPerRunSuite(line) {
+                offenders.append("\(url.lastPathComponent):\(index + 1)")
+            }
+        }
+        XCTAssertEqual(offenders, [], "use one fixed suite name, cleared before and after the test")
+    }
+
+    func testTheScanCatchesAPerRunSuiteAndNothingElse() {
+        let uuid = "UUID()" + ".uuidString"
+        XCTAssertTrue(Self.namesAPerRunSuite("let suite = \"PathChangerTests.JoystickSpeed.\\(\(uuid))\""))
+        XCTAssertTrue(Self.namesAPerRunSuite("defaults = UserDefaults(suiteName: \"x.\\(\(uuid))\")"))
+        XCTAssertFalse(Self.namesAPerRunSuite("let id = \(uuid)"))
+        XCTAssertFalse(Self.namesAPerRunSuite("// let suite = \"x.\\(\(uuid))\""))
+        XCTAssertFalse(Self.namesAPerRunSuite("private static let suiteName = \"com.pathchanger.tests.maplayer\""))
+    }
+}
