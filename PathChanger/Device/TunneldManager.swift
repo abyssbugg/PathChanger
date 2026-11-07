@@ -421,7 +421,7 @@ enum TunnelProcessTerminator {
 ///             Text("Tunnel active")
 ///         } else {
 ///             Button("Start Tunnel") {
-///                 Task { await tunnelManager.startTunnel(mode: .wifi) }
+///                 Task { await tunnelManager.startTunnel(deviceId: deviceID) }
 ///             }
 ///         }
 ///     }
@@ -445,10 +445,6 @@ enum TunnelProcessTerminator {
 /// - **Command validation**: Strict allowlist for subprocess commands
 /// - **Process ownership**: Verification of spawned processes
 /// - **Secure termination**: Proper cleanup of subprocess resources
-///
-/// ```swift
-/// await tunnelManager.startTunnel(mode: .usb)
-/// ```
 ///
 /// ## State Management
 ///
@@ -503,7 +499,7 @@ enum TunnelProcessTerminator {
 ///
 /// ### Lifecycle Control
 ///
-/// - ``startTunnel(mode:)``
+/// - ``startTunnel(deviceId:)``
 /// - ``stopTunnel()``
 /// - ``checkIfRunning()``
 @MainActor
@@ -851,20 +847,6 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
         }
         guard stateMachine.currentState == .starting else { return }
         stateMachine.send(.errorOccurred(lastError ?? "Failed to connect to the device"))
-    }
-
-    /// Start tunnel with specific mode
-    func startTunnel(mode: TunnelMode, deviceId: String? = nil) async {
-        let previousMode = preferredMode
-        preferredMode = mode
-        await startTunnel(deviceId: deviceId)
-
-        // Direct access via state machine
-        let running = stateMachine.isActive
-
-        if !running {
-            preferredMode = previousMode
-        }
     }
 
     /// Stop the tunnel
