@@ -18,7 +18,12 @@ struct OrganicSettingsSheet: View {
     @AppStorage("autoReconnectDevice") private var autoReconnect: Bool = true
     @AppStorage("keepLocationCentered") private var keepCentered: Bool = true
     @AppStorage("unitsMetric") private var unitsMetric: Bool = true
-    @AppStorage("showStreetLabels") private var showStreetLabels: Bool = true
+    // The map preferences (owner decision 2026-11-07): the same keys and defaults the map
+    // and its on-map layers menu use, in AppPreferences.store.
+    @AppStorage(MapLayerConfiguration.baseStyleKey) private var mapStyle: MapStyleType = .standard
+    @AppStorage(MapLayerConfiguration.elevationKey) private var mapElevation3D: Bool = false
+    @AppStorage(MapLayerConfiguration.trafficKey) private var mapShowsTraffic: Bool = false
+    @AppStorage(MapLayerConfiguration.placesKey) private var mapShowsPlaces: Bool = true
 
     // MARK: Placement
 
@@ -199,24 +204,36 @@ struct OrganicSettingsSheet: View {
 
     private var mapSection: some View {
         section("Map") {
-            row("Basemap", nil) {
+            row("Map style", nil) {
                 OrganicSegmented(
-                    options: [true, false],
-                    selection: selectedAppearance == .light,
-                    title: { $0 ? "Day" : "Night" },
-                    onSelect: {
-                        appearanceRaw = $0 ? OrganicAppearance.light.rawValue : OrganicAppearance.dark.rawValue
-                    }
+                    options: MapStyleType.allCases,
+                    selection: mapStyle,
+                    title: { $0.rawValue },
+                    onSelect: { mapStyle = $0 }
                 )
                 .fixedSize()
             }
             divider
-            toggleRow("Street labels", "Draw road names over the basemap", $showStreetLabels)
+            toggleRow("3D terrain", "Realistic elevation where Apple has elevation data", $mapElevation3D)
+            divider
+            toggleRow("Traffic", Self.layerAvailabilityNote(for: mapStyle), $mapShowsTraffic)
+                .disabled(!MapLayerConfiguration.supportsTraffic(mapStyle))
+            divider
+            toggleRow("Places", Self.layerAvailabilityNote(for: mapStyle), $mapShowsPlaces)
+                .disabled(!MapLayerConfiguration.supportsPlaces(mapStyle))
             divider
             toggleRow("Show coordinates overlay", nil, $showCoordinatesOnMap)
             divider
             toggleRow("Keep location centred", "Pan the map to follow the pin while moving", $keepCentered)
+            divider
+            MapFollowStatusRow(status: MapFollowStatus.shared)
         }
+    }
+
+    /// Why Traffic and Places are switched off: Satellite imagery has neither layer.
+    static func layerAvailabilityNote(for style: MapStyleType) -> String? {
+        MapLayerConfiguration.supportsTraffic(style) && MapLayerConfiguration.supportsPlaces(style)
+            ? nil : "Satellite imagery has no traffic or places"
     }
 
     private var savedDataSection: some View {
@@ -361,6 +378,46 @@ struct OrganicSettingsSheet: View {
 
 /// Connect over, observing the device manager itself: AppState does not re-send its
 /// connection-mode changes.
+/// How the follow state reads in Settings (owner decision 2026-11-07).
+extension MapFollowMode {
+    var settingsDescription: String {
+        switch self {
+        case .following: return "Following"
+        case .pausedByUser: return "Paused (press Center to resume)"
+        case .off: return "Off"
+        }
+    }
+}
+
+/// The Map section's follow-state line. It observes the map's published status, so it
+/// changes the moment the map pauses, resumes or stops following.
+struct MapFollowStatusRow: View {
+    @ObservedObject var status: MapFollowStatus
+
+    let accessibilityLabel = "Map follow"
+
+    var text: String { status.mode.settingsDescription }
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Text(accessibilityLabel)
+                .font(Organic.body(12.5, weight: .semibold))
+                .foregroundStyle(Organic.text)
+            Spacer(minLength: 8)
+            Text(text)
+                .font(Organic.body(12))
+                .foregroundStyle(status.mode == .following ? Organic.sage600 : Organic.neutral600)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(minHeight: 48)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityLabel)
+        .accessibilityValue(text)
+        .accessibilityIdentifier("settings.map.followStatus")
+    }
+}
+
 private struct SettingsConnectionChoiceRow<Row: View>: View {
     @ObservedObject var deviceManager: DeviceManager
     @ObservedObject var tunnel: TunneldManager

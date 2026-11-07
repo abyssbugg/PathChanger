@@ -12,7 +12,6 @@ struct SettingsView: View {
     @StateObject private var tunneldManager = TunneldManager.shared
     @AppStorage("autoRefreshDevices") private var autoRefreshDevices: Bool = true
     @AppStorage("refreshInterval") private var refreshInterval: Double = 5.0
-    @AppStorage("defaultMapStyle") private var defaultMapStyle: String = "standard"
     @AppStorage("showCoordinatesOnMap") private var showCoordinatesOnMap: Bool = true
     @State private var showDiagnostics: Bool = false
     @State private var confirmTunnelStop = false
@@ -43,12 +42,6 @@ struct SettingsView: View {
             connectionModeSection
 
             Section("Map Display") {
-                Picker("Default map style", selection: $defaultMapStyle) {
-                    Text("Standard").tag("standard")
-                    Text("Satellite").tag("satellite")
-                    Text("Hybrid").tag("hybrid")
-                }
-
                 Toggle("Show coordinates overlay", isOn: $showCoordinatesOnMap)
             }
 

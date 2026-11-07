@@ -39,9 +39,10 @@ struct SimulationView: View {
     /// The camera MapKit last reported: the source of truth for preserving distance,
     /// heading and pitch across recenters and zooms. nil until the first camera change.
     @State private var lastKnownCamera: MapCameraState?
-    /// Syncs the persisted base style into the binding once per launch: the binding
-    /// lives in ContentView, which initializes it to Standard on every launch.
-    private static var didSyncBaseStyleThisLaunch = false
+    // The temporary once-per-launch base-style synchronization was removed on
+    // 2026-11-07: ContentView and the unified Settings panel read and write
+    // mapBaseStyle through @AppStorage, and the on-map menu writes the same binding,
+    // so every consumer shares the persisted value without a second write path.
 
     private var mapLayer: MapLayerConfiguration {
         MapLayerConfiguration(elevation3D: mapElevation3D, showsTraffic: mapShowsTraffic, showsPlaces: mapShowsPlaces)
@@ -76,17 +77,12 @@ struct SimulationView: View {
         .onAppear {
             appState.activeMode = mode
             appState.placeNameResolver?.update(for: appState.locationPresentation.appliedCoordinate)
-            // Follow state reconciles with the persisted preference on every appearance,
-            // separate from the style sync below: a preference changed while the map was
-            // away takes effect, and a manual pause survives while the preference is on
-            // (audit finding 3, 2026-11-07).
-            followMode = followMode.reconciledWithPreference(keepCentered)
-            if !Self.didSyncBaseStyleThisLaunch {
-                Self.didSyncBaseStyleThisLaunch = true
-                if let stored = MapLayerConfiguration.readBaseStyle(from: AppPreferences.store) {
-                    mapStyle = stored
-                }
-            }
+            // Follow state reconciles with the persisted preference on every appearance:
+            // a preference changed while the map was away takes effect, and a manual
+            // pause survives while the preference is on (audit finding 3, 2026-11-07).
+            // The reconciled state is published for Settings (map Settings integration,
+            // 2026-11-07).
+            setFollowMode(followMode.reconciledWithPreference(keepCentered))
         }
         .onChange(of: mode) { _, newMode in
             appState.activeMode = newMode
@@ -109,18 +105,11 @@ struct SimulationView: View {
         // positionedByUser, which programmatic writes never do.
         .onChange(of: position) { _, newPosition in
             if newPosition.positionedByUser {
-                followMode = followMode.afterUserMovedCamera()
+                setFollowMode(followMode.afterUserMovedCamera())
             }
         }
-        // Every style source (the on-map menu and ContentView's cycling) lands here, so
-        // the persisted base style never disagrees with what is on screen.
-        .onChange(of: mapStyle) { _, newStyle in
-            MapLayerConfiguration.writeBaseStyle(newStyle, to: AppPreferences.store)
-        }
-        // The preference changing under the map (the unified Settings panel owns a
-        // control for it) reconciles the follow state the same way an appearance does.
         .onChange(of: keepCentered) { _, newValue in
-            followMode = followMode.reconciledWithPreference(newValue)
+            setFollowMode(followMode.reconciledWithPreference(newValue))
         }
         .fileImporter(
             isPresented: $appState.showRouteImport,
@@ -192,6 +181,14 @@ struct SimulationView: View {
 
     private var isMoving: Bool {
         appState.locationPresentation.isMovementActive || appState.isMovementEngineRunning
+    }
+
+    /// The view's one follow-state writer: the internal state and the shared status
+    /// Settings observes move together, so they cannot desync (map Settings
+    /// integration, 2026-11-07).
+    private func setFollowMode(_ mode: MapFollowMode) {
+        followMode = mode
+        MapFollowStatus.shared.update(mode)
     }
 
     /// Keeps the spoofed point on screen at the user's zoom, tilt and rotation; the
@@ -299,7 +296,7 @@ struct SimulationView: View {
                 get: { keepCentered && followMode != .off },
                 set: { on in
                     keepCentered = on
-                    followMode = on ? .following : .off
+                    setFollowMode(on ? .following : .off)
                 }
             ))
         } label: {
@@ -349,7 +346,7 @@ struct SimulationView: View {
         guard let location = appState.locationPresentation.appliedCoordinate
                 ?? appState.locationPresentation.desiredCoordinate else { return }
         keepCentered = true
-        followMode = followMode.afterCenterPressed
+        setFollowMode(followMode.afterCenterPressed)
         let point = location.clLocationCoordinate2D
         if let camera = lastKnownCamera, !camera.isEffectivelyFlat {
             let moved = camera.moved(to: point)
@@ -691,6 +688,21 @@ enum MapFollowMode: Equatable {
     }
 }
 
+/// The follow state Settings observes (map Settings integration, 2026-11-07): the map
+/// view publishes every transition of its own follow state through the one shared
+/// instance, so the Settings panel and the map can never disagree. The view is the
+/// single writer; there is exactly one live map in the application.
+@MainActor
+final class MapFollowStatus: ObservableObject {
+    static let shared = MapFollowStatus()
+
+    @Published private(set) var mode: MapFollowMode = .following
+
+    func update(_ mode: MapFollowMode) {
+        self.mode = mode
+    }
+}
+
 /// The decisions one base style plus the layer switches produce, in plain Equatable
 /// fields (MapKit's MapStyle is not Equatable, and its Elevation and StandardEmphasis
 /// enums are not either). Standard always renders with MapKit's muted emphasis — the
@@ -716,8 +728,8 @@ struct MapLayerConfiguration: Equatable {
     static let elevationKey = "mapElevation3D"
     static let trafficKey = "mapShowsTraffic"
     static let placesKey = "mapShowsPlaces"
-    /// The persisted base style; the on-map menu and ContentView's cycling both land
-    /// here through SimulationView's onChange(of: mapStyle).
+    /// The persisted base style: the on-map menu writes it through ContentView's
+    /// @AppStorage binding, and the unified Settings panel reads the same key.
     static let baseStyleKey = "mapBaseStyle"
 
     /// Whether the base style can show traffic at all.

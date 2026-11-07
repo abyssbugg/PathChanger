@@ -306,13 +306,29 @@ final class MapLayerConfigurationTests: XCTestCase {
 
     /// Audit finding 1 (2026-11-07): the view's base-style read and write must go through
     /// the application's shared preference store, never `UserDefaults.standard`.
-    func testTheViewReadsAndWritesTheBaseStyleThroughAppPreferencesStore() throws {
+    /// The temporary once-per-launch base-style synchronization was removed on
+    /// 2026-11-07: every consumer now reads and writes the persisted key directly —
+    /// ContentView and the unified Settings panel through `@AppStorage`, the on-map
+    /// menu through ContentView's binding — so the view carries no second write path.
+    func testTheBaseStyleHasNoSecondWritePathInTheView() throws {
         let source = try Self.viewSource("PathChanger/UI/SimulationView.swift")
 
-        XCTAssertTrue(source.contains("readBaseStyle(from: AppPreferences.store)"), "the launch sync reads the shared store")
-        XCTAssertTrue(source.contains("writeBaseStyle(newStyle, to: AppPreferences.store)"), "style changes write the shared store")
-        XCTAssertFalse(source.contains("readBaseStyle(from: .standard)"), "no direct standard read")
-        XCTAssertFalse(source.contains("writeBaseStyle(newStyle, to: .standard)"), "no direct standard write")
+        // The helper definitions remain in this file; their call sites must not.
+        XCTAssertFalse(source.contains("readBaseStyle(from:"), "the launch sync is gone")
+        XCTAssertFalse(source.contains("writeBaseStyle(newStyle,"), "the redundant style write is gone")
+        XCTAssertFalse(source.contains("didSyncBaseStyleThisLaunch"), "the sync flag is gone")
+        XCTAssertFalse(source.contains("onChange(of: mapStyle)"), "no second write path on style changes")
+
+        let contentView = try Self.viewSource("PathChanger/UI/ContentView.swift")
+        XCTAssertTrue(
+            contentView.contains("@AppStorage(MapLayerConfiguration.baseStyleKey)"),
+            "ContentView adopts the persisted base style as the single source of truth"
+        )
+        let settings = try Self.viewSource("PathChanger/UI/OrganicSettingsSheet.swift")
+        XCTAssertTrue(
+            settings.contains("@AppStorage(MapLayerConfiguration.baseStyleKey)"),
+            "the unified Settings panel reads the same persisted key"
+        )
     }
 
     func testBaseStyleRoundTripLeavesTheStandardDomainUntouched() {
@@ -361,9 +377,77 @@ final class MapFollowReconcileTests: XCTestCase {
     func testTheViewReconcilesOnAppearAndGuardsItsCameraMover() throws {
         let source = try MapLayerConfigurationTests.viewSource("PathChanger/UI/SimulationView.swift")
 
-        XCTAssertTrue(source.contains("followMode = followMode.reconciledWithPreference(keepCentered)"),
+        XCTAssertTrue(source.contains("setFollowMode(followMode.reconciledWithPreference(keepCentered))"),
                       "every appearance reconciles the follow state with the preference")
         XCTAssertTrue(source.contains("followMode.isFollowing else { return }"),
                       "the camera mover refuses to act while follow is Paused or Off")
+    }
+}
+
+/// Settings observes the map's follow state through one shared publisher (map Settings
+/// integration, 2026-11-07). The initial state is asserted on a fresh instance, and the
+/// shared singleton is captured before and restored after each test (review finding R1,
+/// 2026-11-07): the hosted app's map writes the shared status, so these tests must
+/// neither depend on its state nor leave their own behind.
+@MainActor
+final class MapFollowStatusTests: XCTestCase {
+    private var sharedModeBefore: MapFollowMode?
+
+    override func setUp() {
+        super.setUp()
+        sharedModeBefore = MapFollowStatus.shared.mode
+    }
+
+    override func tearDown() {
+        if let sharedModeBefore {
+            MapFollowStatus.shared.update(sharedModeBefore)
+        }
+        sharedModeBefore = nil
+        super.tearDown()
+    }
+
+    func testAFreshStatusStartsFollowing() {
+        XCTAssertEqual(MapFollowStatus().mode, .following)
+    }
+
+    func testUpdateChangesThePublishedMode() {
+        MapFollowStatus.shared.update(.pausedByUser)
+        XCTAssertEqual(MapFollowStatus.shared.mode, .pausedByUser)
+
+        MapFollowStatus.shared.update(.off)
+        XCTAssertEqual(MapFollowStatus.shared.mode, .off)
+
+        MapFollowStatus.shared.update(.following)
+        XCTAssertEqual(MapFollowStatus.shared.mode, .following)
+    }
+
+    func testUpdatePublishes() {
+        var published = 0
+        let cancellable = MapFollowStatus.shared.objectWillChange.sink { published += 1 }
+
+        MapFollowStatus.shared.update(.pausedByUser)
+        MapFollowStatus.shared.update(.following)
+
+        XCTAssertEqual(published, 2, "every update reaches observers")
+        cancellable.cancel()
+    }
+
+    /// The view's internal follow state is written in exactly one place, which also
+    /// feeds the shared status: two writers could desync them.
+    func testTheViewWritesItsFollowStateThroughOneChokePoint() throws {
+        let source = try MapLayerConfigurationTests.viewSource("PathChanger/UI/SimulationView.swift")
+
+        XCTAssertEqual(source.components(separatedBy: "followMode = ").count - 1, 1,
+                       "followMode must be assigned only inside the shared-status setter")
+        XCTAssertTrue(source.contains("MapFollowStatus.shared.update(mode)"),
+                      "the setter feeds the shared status Settings observes")
+        XCTAssertTrue(source.contains("setFollowMode(followMode.reconciledWithPreference(keepCentered))"),
+                      "appearance reconciles through the setter")
+        XCTAssertTrue(source.contains("setFollowMode(followMode.afterUserMovedCamera())"),
+                      "a user drag publishes Paused by User")
+        XCTAssertTrue(source.contains("setFollowMode(followMode.afterCenterPressed)"),
+                      "the center button publishes Following")
+        XCTAssertTrue(source.contains("setFollowMode(on ? .following : .off)"),
+                      "disabling centering publishes Off")
     }
 }
