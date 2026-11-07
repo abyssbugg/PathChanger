@@ -160,6 +160,13 @@ CLAUDE.md: fad8b540239316d7e0e801dd4f3804934d87a1f5594a61d1c47248da685b56c5
 PRODUCT_REQUIREMENTS.md: 9e814e080a5b6b6f639676d035ad4252fc0d3f8737d827b52c598200e652cfa7
 ```
 
+Re-recorded 2026-11-07 after the owner approved the Part C transport recovery design (r5) and its retry limits and failback policy were recorded in `PRODUCT_REQUIREMENTS.md` §7.4. `CLAUDE.md` is unchanged:
+
+```text
+CLAUDE.md: fad8b540239316d7e0e801dd4f3804934d87a1f5594a61d1c47248da685b56c5
+PRODUCT_REQUIREMENTS.md: d4c2a05a43c4b9fba844752d60e20409bfa6ae28eb1330af9d0d835725269f55
+```
+
 - [x] **Step 2: Create a global documentation worktree**
 
 Use the normalized `main` as the base:
