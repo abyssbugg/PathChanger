@@ -306,13 +306,29 @@ final class MapLayerConfigurationTests: XCTestCase {
 
     /// Audit finding 1 (2026-11-07): the view's base-style read and write must go through
     /// the application's shared preference store, never `UserDefaults.standard`.
-    func testTheViewReadsAndWritesTheBaseStyleThroughAppPreferencesStore() throws {
+    /// The temporary once-per-launch base-style synchronization was removed on
+    /// 2026-11-07: every consumer now reads and writes the persisted key directly —
+    /// ContentView and the unified Settings panel through `@AppStorage`, the on-map
+    /// menu through ContentView's binding — so the view carries no second write path.
+    func testTheBaseStyleHasNoSecondWritePathInTheView() throws {
         let source = try Self.viewSource("PathChanger/UI/SimulationView.swift")
 
-        XCTAssertTrue(source.contains("readBaseStyle(from: AppPreferences.store)"), "the launch sync reads the shared store")
-        XCTAssertTrue(source.contains("writeBaseStyle(newStyle, to: AppPreferences.store)"), "style changes write the shared store")
-        XCTAssertFalse(source.contains("readBaseStyle(from: .standard)"), "no direct standard read")
-        XCTAssertFalse(source.contains("writeBaseStyle(newStyle, to: .standard)"), "no direct standard write")
+        // The helper definitions remain in this file; their call sites must not.
+        XCTAssertFalse(source.contains("readBaseStyle(from:"), "the launch sync is gone")
+        XCTAssertFalse(source.contains("writeBaseStyle(newStyle,"), "the redundant style write is gone")
+        XCTAssertFalse(source.contains("didSyncBaseStyleThisLaunch"), "the sync flag is gone")
+        XCTAssertFalse(source.contains("onChange(of: mapStyle)"), "no second write path on style changes")
+
+        let contentView = try Self.viewSource("PathChanger/UI/ContentView.swift")
+        XCTAssertTrue(
+            contentView.contains("@AppStorage(MapLayerConfiguration.baseStyleKey)"),
+            "ContentView adopts the persisted base style as the single source of truth"
+        )
+        let settings = try Self.viewSource("PathChanger/UI/OrganicSettingsSheet.swift")
+        XCTAssertTrue(
+            settings.contains("@AppStorage(MapLayerConfiguration.baseStyleKey)"),
+            "the unified Settings panel reads the same persisted key"
+        )
     }
 
     func testBaseStyleRoundTripLeavesTheStandardDomainUntouched() {
