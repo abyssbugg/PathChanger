@@ -251,8 +251,11 @@ final class JoystickPolishTests: XCTestCase {
     }
 
     func testJoystickSpeedDefaultsClampsAndPersists() throws {
-        let suite = "PathChangerTests.JoystickSpeed.\(UUID().uuidString)"
+        // One fixed suite, cleared before and after: a suite per run left one plist
+        // behind for every run (TestSuiteNamingSourceTests).
+        let suite = "com.pathchanger.tests.joystick-speed"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
         defer { defaults.removePersistentDomain(forName: suite) }
 
         let first = AppState(startBackgroundServices: false, locationInjector: FakeLocationInjector(), stopTravelSettingsDefaults: defaults)
