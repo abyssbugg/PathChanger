@@ -225,6 +225,8 @@ struct OrganicSettingsSheet: View {
             toggleRow("Show coordinates overlay", nil, $showCoordinatesOnMap)
             divider
             toggleRow("Keep location centred", "Pan the map to follow the pin while moving", $keepCentered)
+            divider
+            MapFollowStatusRow(status: MapFollowStatus.shared)
         }
     }
 
@@ -376,6 +378,46 @@ struct OrganicSettingsSheet: View {
 
 /// Connect over, observing the device manager itself: AppState does not re-send its
 /// connection-mode changes.
+/// How the follow state reads in Settings (owner decision 2026-11-07).
+extension MapFollowMode {
+    var settingsDescription: String {
+        switch self {
+        case .following: return "Following"
+        case .pausedByUser: return "Paused (press Center to resume)"
+        case .off: return "Off"
+        }
+    }
+}
+
+/// The Map section's follow-state line. It observes the map's published status, so it
+/// changes the moment the map pauses, resumes or stops following.
+struct MapFollowStatusRow: View {
+    @ObservedObject var status: MapFollowStatus
+
+    let accessibilityLabel = "Map follow"
+
+    var text: String { status.mode.settingsDescription }
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Text(accessibilityLabel)
+                .font(Organic.body(12.5, weight: .semibold))
+                .foregroundStyle(Organic.text)
+            Spacer(minLength: 8)
+            Text(text)
+                .font(Organic.body(12))
+                .foregroundStyle(status.mode == .following ? Organic.sage600 : Organic.neutral600)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(minHeight: 48)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityLabel)
+        .accessibilityValue(text)
+        .accessibilityIdentifier("settings.map.followStatus")
+    }
+}
+
 private struct SettingsConnectionChoiceRow<Row: View>: View {
     @ObservedObject var deviceManager: DeviceManager
     @ObservedObject var tunnel: TunneldManager

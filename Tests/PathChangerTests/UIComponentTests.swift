@@ -1300,6 +1300,50 @@ final class MapPreferenceSharingTests: XCTestCase {
     }
 }
 
+/// Settings shows whether the map follows the pin (owner decision 2026-11-07), from the
+/// follow state the map publishes. Fresh `MapFollowStatus` instances keep these tests off
+/// the shared one the hosted app's map writes.
+@MainActor
+final class SettingsFollowStatusTests: XCTestCase {
+    func testEachFollowStateHasItsOwnerWording() {
+        XCTAssertEqual(MapFollowMode.following.settingsDescription, "Following")
+        XCTAssertEqual(MapFollowMode.pausedByUser.settingsDescription, "Paused (press Center to resume)")
+        XCTAssertEqual(MapFollowMode.off.settingsDescription, "Off")
+    }
+
+    func testTheRowShowsTheStatusAndFollowsItsUpdates() {
+        let status = MapFollowStatus()
+        let row = MapFollowStatusRow(status: status)
+        XCTAssertEqual(row.text, "Following")
+
+        status.update(.pausedByUser)
+        XCTAssertEqual(row.text, "Paused (press Center to resume)")
+        status.update(.off)
+        XCTAssertEqual(row.text, "Off")
+        status.update(.following)
+        XCTAssertEqual(row.text, "Following")
+    }
+
+    /// The row observes the object, so SwiftUI redraws it on every published change, and
+    /// the panel hands it the map's shared status.
+    func testThePanelObservesTheMapsSharedStatus() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let settings = try String(
+            contentsOf: root.appendingPathComponent("PathChanger/UI/OrganicSettingsSheet.swift"), encoding: .utf8)
+        XCTAssertTrue(settings.contains("@ObservedObject var status: MapFollowStatus"))
+        XCTAssertTrue(settings.contains("MapFollowStatusRow(status: MapFollowStatus.shared)"))
+    }
+
+    func testTheRowReadsAsOneAccessibleElement() {
+        let status = MapFollowStatus()
+        status.update(.pausedByUser)
+        let row = MapFollowStatusRow(status: status)
+        XCTAssertEqual(row.accessibilityLabel, "Map follow")
+        XCTAssertEqual(row.text, "Paused (press Center to resume)")
+    }
+}
+
 // MARK: - Settings presentation (GUI arrangement 2026-11-04)
 
 /// Settings open as a centred panel over the window (they used to slide in as a
