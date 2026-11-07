@@ -79,8 +79,9 @@ struct SimulationView: View {
             // Follow state reconciles with the persisted preference on every appearance,
             // separate from the style sync below: a preference changed while the map was
             // away takes effect, and a manual pause survives while the preference is on
-            // (audit finding 3, 2026-11-07).
-            followMode = followMode.reconciledWithPreference(keepCentered)
+            // (audit finding 3, 2026-11-07). The reconciled state is published for
+            // Settings (map Settings integration, 2026-11-07).
+            setFollowMode(followMode.reconciledWithPreference(keepCentered))
             if !Self.didSyncBaseStyleThisLaunch {
                 Self.didSyncBaseStyleThisLaunch = true
                 if let stored = MapLayerConfiguration.readBaseStyle(from: AppPreferences.store) {
@@ -109,7 +110,7 @@ struct SimulationView: View {
         // positionedByUser, which programmatic writes never do.
         .onChange(of: position) { _, newPosition in
             if newPosition.positionedByUser {
-                followMode = followMode.afterUserMovedCamera()
+                setFollowMode(followMode.afterUserMovedCamera())
             }
         }
         // Every style source (the on-map menu and ContentView's cycling) lands here, so
@@ -120,7 +121,7 @@ struct SimulationView: View {
         // The preference changing under the map (the unified Settings panel owns a
         // control for it) reconciles the follow state the same way an appearance does.
         .onChange(of: keepCentered) { _, newValue in
-            followMode = followMode.reconciledWithPreference(newValue)
+            setFollowMode(followMode.reconciledWithPreference(newValue))
         }
         .fileImporter(
             isPresented: $appState.showRouteImport,
@@ -192,6 +193,14 @@ struct SimulationView: View {
 
     private var isMoving: Bool {
         appState.locationPresentation.isMovementActive || appState.isMovementEngineRunning
+    }
+
+    /// The view's one follow-state writer: the internal state and the shared status
+    /// Settings observes move together, so they cannot desync (map Settings
+    /// integration, 2026-11-07).
+    private func setFollowMode(_ mode: MapFollowMode) {
+        followMode = mode
+        MapFollowStatus.shared.update(mode)
     }
 
     /// Keeps the spoofed point on screen at the user's zoom, tilt and rotation; the
@@ -299,7 +308,7 @@ struct SimulationView: View {
                 get: { keepCentered && followMode != .off },
                 set: { on in
                     keepCentered = on
-                    followMode = on ? .following : .off
+                    setFollowMode(on ? .following : .off)
                 }
             ))
         } label: {
@@ -349,7 +358,7 @@ struct SimulationView: View {
         guard let location = appState.locationPresentation.appliedCoordinate
                 ?? appState.locationPresentation.desiredCoordinate else { return }
         keepCentered = true
-        followMode = followMode.afterCenterPressed
+        setFollowMode(followMode.afterCenterPressed)
         let point = location.clLocationCoordinate2D
         if let camera = lastKnownCamera, !camera.isEffectivelyFlat {
             let moved = camera.moved(to: point)
@@ -688,6 +697,21 @@ enum MapFollowMode: Equatable {
     func reconciledWithPreference(_ keepCentered: Bool) -> MapFollowMode {
         if !keepCentered { return .off }
         return self == .off ? .following : self
+    }
+}
+
+/// The follow state Settings observes (map Settings integration, 2026-11-07): the map
+/// view publishes every transition of its own follow state through the one shared
+/// instance, so the Settings panel and the map can never disagree. The view is the
+/// single writer; there is exactly one live map in the application.
+@MainActor
+final class MapFollowStatus: ObservableObject {
+    static let shared = MapFollowStatus()
+
+    @Published private(set) var mode: MapFollowMode = .following
+
+    func update(_ mode: MapFollowMode) {
+        self.mode = mode
     }
 }
 

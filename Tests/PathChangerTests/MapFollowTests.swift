@@ -361,9 +361,59 @@ final class MapFollowReconcileTests: XCTestCase {
     func testTheViewReconcilesOnAppearAndGuardsItsCameraMover() throws {
         let source = try MapLayerConfigurationTests.viewSource("PathChanger/UI/SimulationView.swift")
 
-        XCTAssertTrue(source.contains("followMode = followMode.reconciledWithPreference(keepCentered)"),
+        XCTAssertTrue(source.contains("setFollowMode(followMode.reconciledWithPreference(keepCentered))"),
                       "every appearance reconciles the follow state with the preference")
         XCTAssertTrue(source.contains("followMode.isFollowing else { return }"),
                       "the camera mover refuses to act while follow is Paused or Off")
+    }
+}
+
+/// Settings observes the map's follow state through one shared publisher (map Settings
+/// integration, 2026-11-07).
+@MainActor
+final class MapFollowStatusTests: XCTestCase {
+    func testTheSharedStatusStartsFollowing() {
+        XCTAssertEqual(MapFollowStatus.shared.mode, .following)
+    }
+
+    func testUpdateChangesThePublishedMode() {
+        MapFollowStatus.shared.update(.pausedByUser)
+        XCTAssertEqual(MapFollowStatus.shared.mode, .pausedByUser)
+
+        MapFollowStatus.shared.update(.off)
+        XCTAssertEqual(MapFollowStatus.shared.mode, .off)
+
+        MapFollowStatus.shared.update(.following)
+        XCTAssertEqual(MapFollowStatus.shared.mode, .following)
+    }
+
+    func testUpdatePublishes() {
+        var published = 0
+        let cancellable = MapFollowStatus.shared.objectWillChange.sink { published += 1 }
+
+        MapFollowStatus.shared.update(.pausedByUser)
+        MapFollowStatus.shared.update(.following)
+
+        XCTAssertEqual(published, 2, "every update reaches observers")
+        cancellable.cancel()
+    }
+
+    /// The view's internal follow state is written in exactly one place, which also
+    /// feeds the shared status: two writers could desync them.
+    func testTheViewWritesItsFollowStateThroughOneChokePoint() throws {
+        let source = try MapLayerConfigurationTests.viewSource("PathChanger/UI/SimulationView.swift")
+
+        XCTAssertEqual(source.components(separatedBy: "followMode = ").count - 1, 1,
+                       "followMode must be assigned only inside the shared-status setter")
+        XCTAssertTrue(source.contains("MapFollowStatus.shared.update(mode)"),
+                      "the setter feeds the shared status Settings observes")
+        XCTAssertTrue(source.contains("setFollowMode(followMode.reconciledWithPreference(keepCentered))"),
+                      "appearance reconciles through the setter")
+        XCTAssertTrue(source.contains("setFollowMode(followMode.afterUserMovedCamera())"),
+                      "a user drag publishes Paused by User")
+        XCTAssertTrue(source.contains("setFollowMode(followMode.afterCenterPressed)"),
+                      "the center button publishes Following")
+        XCTAssertTrue(source.contains("setFollowMode(on ? .following : .off)"),
+                      "disabling centering publishes Off")
     }
 }
