@@ -814,7 +814,6 @@ class AppState: ObservableObject, LocationTerminationHandling {
     // Forwarded so existing call sites keep resolving.
     var deviceManager: DeviceManager { device.deviceManager }
     var reliabilityManager: ReliabilityManager { device.reliabilityManager }
-    var usbFallbackManager: USBFallbackManager { device.usbFallbackManager }
 
     // MARK: Private
     private let locationBridge: DevLocationBridge

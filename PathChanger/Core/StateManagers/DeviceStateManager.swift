@@ -70,7 +70,6 @@ final class DeviceStateManager: ObservableObject {
     @Published var wifiDirectDeviceIds: Set<String> = []
     /// UDIDs mobdev2 Bonjour advertises (mirrors DeviceManager, same 3-miss hysteresis).
     @Published var networkAdvertisedDeviceIds: Set<String> = []
-    @Published var preferUSBConnection: Bool = false
     @Published var recoveryState: ConnectionRecoveryState = .disconnected
     /// The phone automatic reconnect waits for (AppState sets it). Transport visibility
     /// keeps refreshing for it, Bonjour included, after discovery deselected it: only the
@@ -81,7 +80,6 @@ final class DeviceStateManager: ObservableObject {
 
     let deviceManager: DeviceManager
     let reliabilityManager: ReliabilityManager
-    let usbFallbackManager: USBFallbackManager
 
     // Tunnel health is monitored only by TunneldManager's own TunnelHealthMonitor,
     // which is wired to the tunnel state machine. A second monitor here had no
@@ -171,7 +169,6 @@ final class DeviceStateManager: ObservableObject {
     init(
         deviceManager: DeviceManager? = nil,
         reliabilityManager: ReliabilityManager? = nil,
-        usbFallbackManager: USBFallbackManager? = nil,
         startBackgroundServices: Bool = true
     ) {
         // A DeviceManager built here follows this manager's background-services choice;
@@ -179,7 +176,6 @@ final class DeviceStateManager: ObservableObject {
         // discovery from every test AppState on each tunnel change (~4.8k pipes).
         self.deviceManager = deviceManager ?? DeviceManager(startBackgroundServices: startBackgroundServices)
         self.reliabilityManager = reliabilityManager ?? ReliabilityManager()
-        self.usbFallbackManager = usbFallbackManager ?? USBFallbackManager()
 
         observeDeviceDiscovery()
 
@@ -188,7 +184,6 @@ final class DeviceStateManager: ObservableObject {
         observeTunnelState()
         startStatusPolling()
         setupReliabilityManager()
-        setupUSBFallback()
     }
 
     // MARK: Setup
@@ -315,18 +310,6 @@ final class DeviceStateManager: ObservableObject {
             .store(in: &cancellables)
     }
 
-    private func setupUSBFallback() {
-        usbFallbackManager.$isUSBConnected
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] connected in
-                self?.updateUSBConnected(connected)
-            }
-            .store(in: &cancellables)
-
-        usbFallbackManager.$preferUSB
-            .assign(to: &$preferUSBConnection)
-    }
-
     // MARK: Debounced Updates
 
     private func updateTunnelRunning(_ newValue: Bool, force: Bool = false) {
@@ -387,12 +370,6 @@ final class DeviceStateManager: ObservableObject {
             // The process list can be stale for a short period after failure. Honor the
             // authoritative manager error state so UI readiness does not stick "connected".
             updateTunnelRunning(false, force: true)
-        }
-
-        if !isTunneldRunning && !isWiFiTransportAvailable {
-            usbFallbackManager.wirelessFailed()
-        } else {
-            usbFallbackManager.wirelessRestored()
         }
     }
 
@@ -472,9 +449,7 @@ final class DeviceStateManager: ObservableObject {
         }
 
         let transport: LocationTransport
-        if preferUSBConnection && usbDirectDeviceIds.contains(device.id) {
-            transport = .usb
-        } else if wifiDirectDeviceIds.contains(device.id) {
+        if wifiDirectDeviceIds.contains(device.id) {
             transport = .wifi
         } else if usbDirectDeviceIds.contains(device.id) {
             transport = .usb
