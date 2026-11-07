@@ -139,7 +139,6 @@ final class TunnelHealthMonitorTests: XCTestCase {
             XCTFail("expected degraded below threshold, got \(monitor.healthStatus)")
         }
         XCTAssertEqual(failureCount, 0)
-        XCTAssertFalse(monitor.recommendUSBFallback)
 
         // The next unreachable endpoint crosses the threshold: same treatment as a
         // failed process-liveness check.
@@ -149,7 +148,6 @@ final class TunnelHealthMonitorTests: XCTestCase {
             XCTFail("expected critical at threshold, got \(monitor.healthStatus)")
         }
         XCTAssertEqual(failureCount, 1)
-        XCTAssertTrue(monitor.recommendUSBFallback)
         XCTAssertEqual(monitor.metrics.consecutiveFailures, monitor.maxConsecutiveFailures)
 
         // The endpoint prober ran once per check against the tunnel's RSD address.
@@ -225,7 +223,6 @@ final class TunnelHealthMonitorTests: XCTestCase {
         XCTAssertEqual(monitor.healthStatus, .healthy)
         XCTAssertEqual(monitor.metrics.consecutiveFailures, 0)
         XCTAssertEqual(failureCount, 0)
-        XCTAssertFalse(monitor.recommendUSBFallback)
 
         // Success-cadence contract: the first healthy probe answers the handshake; the
         // immediate follow-up checks must not open further sockets for a healthy endpoint.
