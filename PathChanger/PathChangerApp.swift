@@ -1186,14 +1186,6 @@ class AppState: ObservableObject, LocationTerminationHandling {
         }
 #endif
 
-        device.onConnectionLost = { [weak self] in
-            self?.statusMessage = "Connection lost, attempting to reconnect..."
-        }
-
-        device.onReconnectionFailed = { [weak self] reason in
-            self?.lastError = reason
-        }
-
         device.onTunnelActiveChanged = { [weak self] isActive in
             guard let self else { return }
             guard isActive else {

@@ -5,6 +5,7 @@
 //  Tests for domain-specific state managers (ARCH-002).
 //
 
+import Combine
 import XCTest
 @testable import PathChanger
 
@@ -720,6 +721,91 @@ final class DeviceStateManagerReachabilityTests: XCTestCase {
 
         XCTAssertEqual(manager.reachability(of: device, tunnelRunning: true), .connected)
         XCTAssertEqual(manager.reachability(of: other, tunnelRunning: true), .notReachable)
+    }
+}
+
+/// Part C S2 (F13): `connectionLost()` marks the connection disconnected synchronously and
+/// reports exactly one loss event per call; nothing reports a second one later.
+@MainActor
+final class DeviceStateManagerConnectionLostTests: XCTestCase {
+    private let phone = Device(
+        id: "00008130-0011223344556677", displayName: "iPhone",
+        connectionType: .usb, productType: "iPhone17,1", productVersion: "27.2"
+    )
+
+    private struct Recorder {
+        var losses: [LocationSessionLossEvent] = []
+        var statuses: [ConnectionStatus] = []
+    }
+
+    private func makeManager() -> (DeviceStateManager, () -> Recorder, AnyCancellable) {
+        let manager = DeviceStateManager(
+            deviceManager: DeviceManager(startBackgroundServices: false),
+            startBackgroundServices: false
+        )
+        var recorder = Recorder()
+        manager.onLocationSessionLoss = { recorder.losses.append($0) }
+        let statuses = manager.$connectionStatus.sink { recorder.statuses.append($0) }
+        return (manager, { recorder }, statuses)
+    }
+
+    /// Lets queued main-actor and main-queue work run (where the old reconnect loop's
+    /// second, asynchronous loss event used to land).
+    private func settle() async {
+        for _ in 0..<20 {
+            try? await Task.sleep(nanoseconds: 2_000_000)
+        }
+    }
+
+    func testConnectionLostIsDisconnectedAtOnceWithExactlyOneLossEvent() async {
+        let (manager, recorded, statuses) = makeManager()
+        defer { statuses.cancel() }
+        manager.selectDevice(phone)
+        XCTAssertEqual(manager.connectionStatus, .connected)
+        let statusesBefore = recorded().statuses
+
+        manager.connectionLost()
+
+        // Synchronous: no suspension point between the call and these reads.
+        XCTAssertEqual(manager.connectionStatus, .disconnected)
+        XCTAssertEqual(recorded().losses, [.selectedDeviceLost(stableDeviceID: phone.id)])
+        XCTAssertEqual(recorded().statuses, statusesBefore + [.disconnected])
+
+        await settle()
+
+        XCTAssertEqual(recorded().losses, [.selectedDeviceLost(stableDeviceID: phone.id)],
+                       "nothing may report the same loss a second time")
+        XCTAssertEqual(recorded().statuses, statusesBefore + [.disconnected],
+                       "the status changes once, and nothing changes it again afterwards")
+    }
+
+    func testEachConnectionLostCallReportsOneLossWithoutARepeatedStatusTransition() async {
+        let (manager, recorded, statuses) = makeManager()
+        defer { statuses.cancel() }
+        manager.selectDevice(phone)
+        let statusesBefore = recorded().statuses
+
+        manager.connectionLost()
+        manager.connectionLost()
+        await settle()
+
+        XCTAssertEqual(recorded().losses, [
+            .selectedDeviceLost(stableDeviceID: phone.id),
+            .selectedDeviceLost(stableDeviceID: phone.id),
+        ])
+        XCTAssertEqual(recorded().statuses, statusesBefore + [.disconnected],
+                       "an already-disconnected status is not published again")
+    }
+
+    func testConnectionLostWithNoSelectedPhoneReportsNoLoss() async {
+        let (manager, recorded, statuses) = makeManager()
+        defer { statuses.cancel() }
+
+        manager.connectionLost()
+        await settle()
+
+        XCTAssertEqual(manager.connectionStatus, .disconnected)
+        XCTAssertTrue(recorded().losses.isEmpty)
     }
 }
 

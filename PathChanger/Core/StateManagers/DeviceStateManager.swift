@@ -96,12 +96,6 @@ final class DeviceStateManager: ObservableObject {
     /// Fires when the tunnel becomes active or inactive.
     var onTunnelActiveChanged: ((Bool) -> Void)?
 
-    /// Fires when the connection drops, for user-facing messaging.
-    var onConnectionLost: (() -> Void)?
-
-    /// Fires when automatic reconnection gives up, carrying the reason.
-    var onReconnectionFailed: ((String) -> Void)?
-
     /// Publishes typed transport/device changes to the location-session coordinator.
     var onLocationSessionLoss: ((LocationSessionLossEvent) -> Void)?
 
@@ -279,29 +273,6 @@ final class DeviceStateManager: ObservableObject {
     }
 
     private func setupReliabilityManager() {
-        reliabilityManager.onReconnect = { [weak self] in
-            guard let self = self else { return false }
-            await self.refreshDevices()
-            return self.isDeviceReady
-        }
-
-        reliabilityManager.onConnectionLost = { [weak self] in
-            Task { @MainActor in
-                self?.connectionStatus = .disconnected
-                if let stableDeviceID = self?.selectedDevice?.id {
-                    self?.onLocationSessionLoss?(.selectedDeviceLost(stableDeviceID: stableDeviceID))
-                }
-                self?.onConnectionLost?()
-            }
-        }
-
-        reliabilityManager.onReconnectionFailed = { [weak self] reason in
-            Task { @MainActor in
-                self?.connectionStatus = .error
-                self?.onReconnectionFailed?(reason)
-            }
-        }
-
         reliabilityManager.$recoveryState
             .receive(on: DispatchQueue.main)
             .sink { [weak self] state in
@@ -495,11 +466,17 @@ final class DeviceStateManager: ObservableObject {
         reliabilityManager.connectionEstablished()
     }
 
-    /// Report that the connection was lost, starting the recovery cycle.
+    /// Report that the connection was lost, starting the recovery cycle: the connection
+    /// reads disconnected at once, and exactly one loss event is reported. The recovery
+    /// coordinator owns everything after that (Part C S2, F13: a second, asynchronous
+    /// loss event from the old reconnect loop could land inside a recovery burst and drop
+    /// its pending request).
     func connectionLost() {
+        if connectionStatus != .disconnected {
+            connectionStatus = .disconnected
+        }
         if let stableDeviceID = selectedDevice?.id {
             onLocationSessionLoss?(.selectedDeviceLost(stableDeviceID: stableDeviceID))
         }
-        reliabilityManager.connectionLost()
     }
 }

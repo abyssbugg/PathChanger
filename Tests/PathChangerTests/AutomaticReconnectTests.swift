@@ -1238,6 +1238,36 @@ final class AutomaticReconnectTests: XCTestCase {
         }
     }
 
+    // Part C S2 (F13): the injection-failure path (`DeviceStateManager.connectionLost()`)
+    // reports one loss. The old reconnect loop reported the same loss again a moment
+    // later; landing inside the recovery burst the first one started, it dropped the
+    // burst's pending request, so the reapply the phone applied was rejected.
+    func testAConnectionLostReportsOneLossAndItsRecoveryBurstReapplies() async throws {
+        let fixture = makeFixture()
+        try seedHeldLocation(fixture)
+        var losses: [LocationSessionLossEvent] = []
+        let appStateHandler = fixture.state.device.onLocationSessionLoss
+        fixture.state.device.onLocationSessionLoss = { event in
+            losses.append(event)
+            appStateHandler?(event)
+        }
+
+        fixture.state.device.connectionLost()
+
+        XCTAssertEqual(fixture.state.device.connectionStatus, .disconnected)
+        try await waitUntil("the burst's reapply") { await fixture.injector.pendingApplicationCount() == 1 }
+        await settle() // where the old loop's second loss event landed, mid-burst
+        XCTAssertEqual(losses, [.selectedDeviceLost(stableDeviceID: deviceID)])
+
+        await fixture.injector.releaseNextApplication(session: try await readyIdentity(fixture.state))
+        try await waitUntil("the burst applied") {
+            fixture.state.locationSessionCoordinator.state.application.isActive
+        }
+        XCTAssertEqual(fixture.state.locationSessionCoordinator.state.lastAcknowledgedReceipt?.sessionGeneration, 2,
+                       "the burst's own reapply was accepted, not rejected as noPendingRequest")
+        XCTAssertEqual(losses.count, 1)
+    }
+
     func testAConnectionReplacedOutsideABurstIsStillALoss() throws {
         let fixture = makeFixture()
         try seedHeldLocation(fixture)
