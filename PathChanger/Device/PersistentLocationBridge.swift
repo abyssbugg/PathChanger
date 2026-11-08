@@ -2584,7 +2584,8 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
     }
 
     /// The helper's reply to `ddi_status`, in the preparer's terms. Any failure (no held
-    /// connection, or the helper could not ask) leaves the decision to the command path.
+    /// connection, or the helper could not ask) is `.unavailable` with the helper's detail;
+    /// the preparer decides (it has no command-path fallback, Part C S2b).
     nonisolated static func diskImageStatus(from response: PersistentBridgeWireResponse) -> HelperDiskImageStatus {
         guard response.success else {
             return .unavailable(response.error ?? "Developer Disk Image status failed")
@@ -2596,11 +2597,12 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
         }
     }
 
-    /// The helper's reply to `ddi_mount`. Only "not connected" and `RSDRequiredError` let the
-    /// command path try; any other mount the helper attempted and lost is a preparation
-    /// failure. `auto_mount` over the usbmux-direct lockdown raises `RSDRequiredError` on
-    /// iOS 27+, and the CLI `auto-mount` answers exactly that by retrying over a tunnel
-    /// (review 2026-11-03 issue 10).
+    /// The helper's reply to `ddi_mount`. "Not connected" and `RSDRequiredError` are
+    /// `.unavailable`; any other mount the helper attempted and lost is `.failed`. Both are
+    /// preparation failures in the preparer (Part C S2b). `auto_mount` over the usbmux-direct
+    /// lockdown raises `RSDRequiredError` on iOS 27+; the CLI `auto-mount` used to answer it
+    /// by retrying over a tunnel (review 2026-11-03 issue 10). That fallback is gone: a known
+    /// limitation that device test D18 exercises.
     nonisolated static func diskImageMountResult(from response: PersistentBridgeWireResponse) -> HelperDiskImageMountResult {
         if response.success, response.mounted == true { return .mounted }
         if !response.success, response.error == HelperDiskImageStatus.notConnectedDetail {
@@ -2615,18 +2617,36 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
     /// Open the helper's device connection so its Developer Disk Image commands can run
     /// (review 2026-11-03 issue 3). The same unprivileged `connect_device` path as Start and
     /// every Move; never while Stop Tunnel has blocked this device's location commands.
-    func openDeviceConnectionForDiskImage(_ deviceId: String, transport: LocationTransport) async -> Bool {
-        guard !suspendedDeviceIDs.contains(deviceId) else { return false }
+    /// The failure keeps the helper's typed classification (Part C S2b): only
+    /// `deviceNotVisible` reports that the helper cannot reach the phone.
+    func openDeviceConnectionForDiskImage(
+        _ deviceId: String,
+        transport: LocationTransport
+    ) async -> HelperDiskImageConnectResult {
+        guard !suspendedDeviceIDs.contains(deviceId) else { return .stoppedByUser }
         do {
             _ = try await connectDevice(deviceId, transport: transport)
-            return true
+            return .connected
         } catch {
             Logger.error(
                 "[PersistentBridge] Opening the device connection for the Developer Disk Image check failed: "
                     + LogRedaction.redactingDeviceIdentifiers(error.localizedDescription),
                 category: .device
             )
-            return false
+            return Self.diskImageConnectResult(for: error)
+        }
+    }
+
+    /// The typed classification of a failed `connect_device` for the Developer Disk Image
+    /// check. Never parses the helper's free text.
+    nonisolated static func diskImageConnectResult(for error: Error) -> HelperDiskImageConnectResult {
+        switch error as? PersistentBridgeError {
+        case .deviceNotVisible(let detail)?:
+            return .deviceNotVisible(detail)
+        case .localNetworkBlocked(let detail)?:
+            return .localNetworkBlocked(detail)
+        default:
+            return .failed(error.localizedDescription)
         }
     }
 

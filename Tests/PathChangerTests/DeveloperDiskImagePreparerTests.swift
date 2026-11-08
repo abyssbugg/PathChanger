@@ -1,555 +1,85 @@
 import XCTest
 @testable import PathChanger
 
+/// The Developer Disk Image gate asks only the location helper (Part C S2b, OA12). A
+/// helper that cannot answer is classified by its typed result, never by its text:
+/// cannot reach the phone -> connection loss; Stop latch -> cancellation; anything else
+/// (Local Network block, "not connected", other failures) -> preparation failure.
 final class DeveloperDiskImagePreparerTests: XCTestCase {
-    func testMountStatusEmptyArrayMeansNotMounted() async throws {
-        let preparer = DeveloperDiskImagePreparer(runner: { _ in "[]" })
-        let mounted = try await preparer.isDeveloperDiskImageMounted(udid: "00008130-001234567890ABCD")
-        XCTAssertFalse(mounted)
-    }
-
-    func testMountStatusWithEntryMeansMounted() async throws {
-        let preparer = DeveloperDiskImagePreparer(
-            runner: { _ in "[{\"image\":\"DeveloperDiskImage\"}]" })
-        let mounted = try await preparer.isDeveloperDiskImageMounted(udid: "00008130-001234567890ABCD")
-        XCTAssertTrue(mounted)
-    }
-
-    func testEnsureMountedRunsAutoMountWhenNotMounted() async throws {
-        var commands: [[String]] = []
-        let preparer = DeveloperDiskImagePreparer(runner: { command in
-            commands.append(command)
-            if command.contains("list") { return "[]" }
-            return "DeveloperDiskImage mounted successfully"
-        })
-        try await preparer.ensureMounted(udid: "00008130-001234567890ABCD")
-        XCTAssertTrue(commands.contains { $0.contains("auto-mount") })
-    }
-
-    func testEnsureMountedSkipsAutoMountWhenAlreadyMounted() async throws {
-        var commands: [[String]] = []
-        let preparer = DeveloperDiskImagePreparer(runner: { command in
-            commands.append(command)
-            if command.contains("list") { return "[{\"image\":\"DeveloperDiskImage\"}]" }
-            return ""
-        })
-        try await preparer.ensureMounted(udid: "00008130-001234567890ABCD")
-        XCTAssertFalse(commands.contains { $0.contains("auto-mount") })
-    }
-
-    func testEnsureMountedCachesPerUDID() async throws {
-        var listCalls = 0
-        let preparer = DeveloperDiskImagePreparer(runner: { command in
-            if command.contains("list") { listCalls += 1; return "[]" }
-            return "DeveloperDiskImage mounted successfully"
-        })
-        try await preparer.ensureMounted(udid: "00008130-001234567890ABCD")
-        try await preparer.ensureMounted(udid: "00008130-001234567890ABCD")
-        XCTAssertEqual(listCalls, 1)  // second call served from cache
-    }
-
-    func testAlreadyMountedStatusIsCachedUntilForgotten() async throws {
-        // Live 2026-11-01: an already-mounted image was never cached, so every Jump hop,
-        // route point and joystick tick ran `mounter list` first (measured 1.1-1.2 s).
-        var listCalls = 0
-        let preparer = DeveloperDiskImagePreparer(runner: { command in
-            if command.contains("list") { listCalls += 1; return "[{\"ImageType\": \"Personalized\"}]" }
-            XCTFail("must not mount an already-mounted image: \(command)")
-            return ""
-        })
-        let udid = "00008130-001234567890ABCD"
-        try await preparer.ensureMounted(udid: udid)
-        try await preparer.ensureMounted(udid: udid)
-        try await preparer.ensureMounted(udid: udid)
-        XCTAssertEqual(listCalls, 1)
-
-        // A lost connection (e.g. a reboot unmounts the image) re-checks next time.
-        await preparer.forget(udid: udid)
-        try await preparer.ensureMounted(udid: udid)
-        XCTAssertEqual(listCalls, 2)
-    }
-
-    // MARK: - usbmux miss → mobdev2 retry (live 2026-11-01: usbmux lost the Wi-Fi phone
-    // for 3.5 min while Bonjour still reached it; `mounter list --mobdev2` worked).
-
     private let udid = "00008130-001234567890ABCD"
-    private let usbmuxMiss =
-        "pymobiledevice3.exceptions.DeviceNotFoundError: Device not found: usbmux has no device matching udid 00008130-001234567890ABCD"
+    private let r5Text = "PathChanger couldn't check whether the iPhone is ready for location. Press Move again, or reconnect."
 
-    func testStatusRetriesOverMobdev2WhenUsbmuxCannotFindTheDevice() async throws {
-        var commands: [[String]] = []
-        let preparer = DeveloperDiskImagePreparer(runner: { [usbmuxMiss] command in
-            commands.append(command)
-            if command.contains("--mobdev2") { return "[{\"ImageType\": \"Personalized\"}]" }
-            return usbmuxMiss
-        })
-        let mounted = try await preparer.isDeveloperDiskImageMounted(udid: udid)
-        XCTAssertTrue(mounted)
-        XCTAssertEqual(commands, [
-            DevicePreparationPlanner.ddiMountStatusCommand(udid: udid),
-            DevicePreparationPlanner.ddiMountStatusMobdev2Command(udid: udid),
-        ])
-    }
+    // MARK: The helper answers
 
-    func testStatusRetriesOverMobdev2WhenTheRunnerThrowsUsbmuxNotFound() async throws {
-        var commands: [[String]] = []
-        let preparer = DeveloperDiskImagePreparer(runner: { command in
-            commands.append(command)
-            if command.contains("--mobdev2") { return "[]" }
-            throw DeviceError.commandFailed("NoDeviceConnectedError")
-        })
-        let mounted = try await preparer.isDeveloperDiskImageMounted(udid: udid)
-        XCTAssertFalse(mounted)
-        XCTAssertEqual(commands.last, DevicePreparationPlanner.ddiMountStatusMobdev2Command(udid: udid))
-    }
-
-    func testMountRetriesOverMobdev2WhenUsbmuxCannotFindTheDevice() async throws {
-        var commands: [[String]] = []
-        let preparer = DeveloperDiskImagePreparer(runner: { [usbmuxMiss] command in
-            commands.append(command)
-            if command.contains("list") { return "[]" }
-            if command.contains("--mobdev2") { return "DeveloperDiskImage mounted successfully" }
-            return usbmuxMiss
-        })
-        try await preparer.ensureMounted(udid: udid)
-        XCTAssertEqual(commands, [
-            DevicePreparationPlanner.ddiMountStatusCommand(udid: udid),
-            DevicePreparationPlanner.ddiMountCommand(udid: udid),
-            DevicePreparationPlanner.ddiMountMobdev2Command(udid: udid),
-        ])
-    }
-
-    func testOtherStatusFailuresAreNotRetried() async {
-        var commands: [[String]] = []
-        let preparer = DeveloperDiskImagePreparer(runner: { command in
-            commands.append(command)
-            return "InvalidServiceError: mobile_image_mounter unavailable"
-        })
-        do {
-            _ = try await preparer.isDeveloperDiskImageMounted(udid: udid)
-            XCTFail("expected statusUnparseable")
-        } catch DeveloperDiskImagePreparer.PreparationError.statusUnparseable(let output) {
-            XCTAssertTrue(output.contains("InvalidServiceError"))
-        } catch {
-            XCTFail("unexpected error \(error)")
-        }
-        XCTAssertEqual(commands, [DevicePreparationPlanner.ddiMountStatusCommand(udid: udid)])
-    }
-
-    func testOtherThrownStatusErrorsAreNotRetried() async {
-        var commands: [[String]] = []
-        let preparer = DeveloperDiskImagePreparer(runner: { command in
-            commands.append(command)
-            throw DeviceError.commandFailed("Command timed out after 240.0 seconds")
-        })
-        do {
-            _ = try await preparer.isDeveloperDiskImageMounted(udid: udid)
-            XCTFail("expected the runner error")
-        } catch DeviceError.commandFailed(let message) {
-            XCTAssertTrue(message.contains("timed out"))
-        } catch {
-            XCTFail("unexpected error \(error)")
-        }
-        XCTAssertEqual(commands.count, 1)
-    }
-
-    func testOtherMountFailuresAreNotRetried() async {
-        var commands: [[String]] = []
-        let preparer = DeveloperDiskImagePreparer(runner: { command in
-            commands.append(command)
-            if command.contains("list") { return "[]" }
-            return "PersonalizationError: TSS request failed"
-        })
-        do {
-            try await preparer.ensureMounted(udid: udid)
-            XCTFail("expected mountFailed")
-        } catch DeveloperDiskImagePreparer.PreparationError.mountFailed(let output) {
-            XCTAssertTrue(output.contains("TSS request failed"))
-        } catch {
-            XCTFail("unexpected error \(error)")
-        }
-        XCTAssertFalse(commands.contains { $0.contains("--mobdev2") })
-    }
-
-    func testFailedMobdev2StatusRetrySurfacesTheRetryOutput() async {
-        var commands: [[String]] = []
-        let preparer = DeveloperDiskImagePreparer(runner: { [usbmuxMiss] command in
-            commands.append(command)
-            if command.contains("--mobdev2") { return "NoDeviceConnectedError: mobdev2 found nothing" }
-            return usbmuxMiss
-        })
-        do {
-            _ = try await preparer.isDeveloperDiskImageMounted(udid: udid)
-            XCTFail("expected statusUnparseable")
-        } catch DeveloperDiskImagePreparer.PreparationError.statusUnparseable(let output) {
-            XCTAssertTrue(output.contains("mobdev2 found nothing"))
-        } catch {
-            XCTFail("unexpected error \(error)")
-        }
-        XCTAssertEqual(commands.count, 2)  // retried once, not again
-    }
-
-    func testFailedMobdev2MountRetrySurfacesTheRetryOutput() async {
-        var commands: [[String]] = []
-        let preparer = DeveloperDiskImagePreparer(runner: { [usbmuxMiss] command in
-            commands.append(command)
-            if command.contains("list") { return "[]" }
-            if command.contains("--mobdev2") { return "mobdev2 mount refused" }
-            return usbmuxMiss
-        })
-        do {
-            try await preparer.ensureMounted(udid: udid)
-            XCTFail("expected mountFailed")
-        } catch DeveloperDiskImagePreparer.PreparationError.mountFailed(let output) {
-            XCTAssertTrue(output.contains("mobdev2 mount refused"))
-        } catch {
-            XCTFail("unexpected error \(error)")
-        }
-        XCTAssertEqual(commands.filter { $0.contains("auto-mount") }.count, 2)
-    }
-
-    func testMobdev2StatusResultIsCachedLikeAUsbmuxResult() async throws {
-        var commands: [[String]] = []
-        let preparer = DeveloperDiskImagePreparer(runner: { [usbmuxMiss] command in
-            commands.append(command)
-            if command.contains("--mobdev2") { return "[{\"ImageType\": \"Personalized\"}]" }
-            return usbmuxMiss
-        })
-        try await preparer.ensureMounted(udid: udid)
-        try await preparer.ensureMounted(udid: udid)
-        try await preparer.ensureMounted(udid: udid)
-        XCTAssertEqual(commands.count, 2)  // one usbmux miss + one mobdev2 check, then cached
-    }
-
-    // MARK: - USB-only mode keeps the DDI gate off the network (review 2026-11-01 v2
-    // issue 5: the mobdev2 retry ran in every mode, so a USB-only Move could reach the
-    // phone over Wi-Fi). With the fallback disallowed a usbmux miss fails as before.
-
-    func testStatusDoesNotRetryOverMobdev2WhenNetworkFallbackIsDisallowed() async {
-        var commands: [[String]] = []
-        let preparer = DeveloperDiskImagePreparer(
-            runner: { [usbmuxMiss] command in
-                commands.append(command)
-                if command.contains("--mobdev2") { return "[{\"ImageType\": \"Personalized\"}]" }
-                return usbmuxMiss
-            },
-            allowsNetworkFallback: { false }
-        )
-        do {
-            _ = try await preparer.isDeveloperDiskImageMounted(udid: udid)
-            XCTFail("expected statusUnparseable")
-        } catch DeveloperDiskImagePreparer.PreparationError.statusUnparseable(let output) {
-            XCTAssertTrue(output.contains("usbmux has no device matching udid"))
-        } catch {
-            XCTFail("unexpected error \(error)")
-        }
-        XCTAssertEqual(commands, [DevicePreparationPlanner.ddiMountStatusCommand(udid: udid)])
-    }
-
-    func testThrownStatusMissIsRethrownWhenNetworkFallbackIsDisallowed() async {
-        var commands: [[String]] = []
-        let preparer = DeveloperDiskImagePreparer(
-            runner: { command in
-                commands.append(command)
-                if command.contains("--mobdev2") { return "[]" }
-                throw DeviceError.commandFailed("NoDeviceConnectedError")
-            },
-            allowsNetworkFallback: { false }
-        )
-        do {
-            _ = try await preparer.isDeveloperDiskImageMounted(udid: udid)
-            XCTFail("expected the runner error")
-        } catch DeviceError.commandFailed(let message) {
-            XCTAssertTrue(message.contains("NoDeviceConnectedError"))
-        } catch {
-            XCTFail("unexpected error \(error)")
-        }
-        XCTAssertEqual(commands, [DevicePreparationPlanner.ddiMountStatusCommand(udid: udid)])
-    }
-
-    func testMountDoesNotRetryOverMobdev2WhenNetworkFallbackIsDisallowed() async {
-        var commands: [[String]] = []
-        let preparer = DeveloperDiskImagePreparer(
-            runner: { [usbmuxMiss] command in
-                commands.append(command)
-                if command.contains("list") { return "[]" }
-                if command.contains("--mobdev2") { return "DeveloperDiskImage mounted successfully" }
-                return usbmuxMiss
-            },
-            allowsNetworkFallback: { false }
-        )
-        do {
-            try await preparer.ensureMounted(udid: udid)
-            XCTFail("expected mountFailed")
-        } catch DeveloperDiskImagePreparer.PreparationError.mountFailed(let output) {
-            XCTAssertTrue(output.contains("usbmux has no device matching udid"))
-        } catch {
-            XCTFail("unexpected error \(error)")
-        }
-        XCTAssertEqual(commands, [
-            DevicePreparationPlanner.ddiMountStatusCommand(udid: udid),
-            DevicePreparationPlanner.ddiMountCommand(udid: udid),
-        ])
-    }
-
-    func testStatusAndMountRetryOverMobdev2WhenNetworkFallbackIsAllowed() async throws {
-        var commands: [[String]] = []
-        let preparer = DeveloperDiskImagePreparer(
-            runner: { [usbmuxMiss] command in
-                commands.append(command)
-                if command.contains("--mobdev2") {
-                    return command.contains("list") ? "[]" : "DeveloperDiskImage mounted successfully"
-                }
-                return usbmuxMiss
-            },
-            allowsNetworkFallback: { true }
-        )
-        try await preparer.ensureMounted(udid: udid)
-        XCTAssertEqual(commands, [
-            DevicePreparationPlanner.ddiMountStatusCommand(udid: udid),
-            DevicePreparationPlanner.ddiMountStatusMobdev2Command(udid: udid),
-            DevicePreparationPlanner.ddiMountCommand(udid: udid),
-            DevicePreparationPlanner.ddiMountMobdev2Command(udid: udid),
-        ])
-    }
-
-    func testNetworkFallbackIsDecidedWhenUsbmuxMisses() async throws {
-        // The live predicate reads the current connection mode, so a switch to USB-only
-        // between Moves must take effect on the next check, not when the preparer was built.
-        let mode = FallbackSwitch(allowed: true)
-        var commands: [[String]] = []
-        let preparer = DeveloperDiskImagePreparer(
-            runner: { [usbmuxMiss] command in
-                commands.append(command)
-                if command.contains("--mobdev2") { return "[]" }
-                return usbmuxMiss
-            },
-            allowsNetworkFallback: { await mode.allowed }
-        )
-        _ = try await preparer.isDeveloperDiskImageMounted(udid: udid)
-        XCTAssertEqual(commands.count, 2)
-
-        await mode.set(false)
-        commands.removeAll()
-        do {
-            _ = try await preparer.isDeveloperDiskImageMounted(udid: udid)
-            XCTFail("expected statusUnparseable")
-        } catch DeveloperDiskImagePreparer.PreparationError.statusUnparseable {
-        } catch {
-            XCTFail("unexpected error \(error)")
-        }
-        XCTAssertEqual(commands, [DevicePreparationPlanner.ddiMountStatusCommand(udid: udid)])
-    }
-
-    // MARK: - "Device is not connected" (live 2026-11-03 01:05 and 23:34: during a Wi-Fi
-    // outage the CLI reported NoDeviceConnectedError by its message only, and the gate
-    // called it "statusUnparseable" instead of the phone not being connected).
-
-    private let notConnectedStderr =
-        "2026-11-03 01:05:01 host.local __main__[53184] ERROR Device is not connected.\n"
-        + "2026-11-03 01:05:01 host.local __main__[53184] INFO Run again with -v for the full traceback "
-        + "(include it when reporting an issue)"
-
-    func testAPhoneThatIsNotConnectedIsReportedAsNotConnectedNotUnparseable() async {
-        var commands: [[String]] = []
-        let preparer = DeveloperDiskImagePreparer(
-            runner: { [notConnectedStderr] command in commands.append(command); return notConnectedStderr },
-            allowsNetworkFallback: { false }
-        )
-        do {
-            _ = try await preparer.isDeveloperDiskImageMounted(udid: udid)
-            XCTFail("expected the phone to be reported not connected")
-        } catch let error as LocationInjectionError {
-            if case .deviceNotFound = error {} else { XCTFail("expected deviceNotFound, got \(error)") }
-            XCTAssertTrue(error.isConnectionLoss, "the same outcome as other not-reachable errors")
-        } catch {
-            XCTFail("unexpected error \(error)")
-        }
-        XCTAssertEqual(commands, [DevicePreparationPlanner.ddiMountStatusCommand(udid: udid)])
-    }
-
-    func testANotConnectedStatusRetriesOverMobdev2LikeAnyUsbmuxMiss() async throws {
-        var commands: [[String]] = []
-        let preparer = DeveloperDiskImagePreparer(runner: { [notConnectedStderr] command in
-            commands.append(command)
-            return command.contains("--mobdev2") ? "[]" : notConnectedStderr
-        })
-        let mounted = try await preparer.isDeveloperDiskImageMounted(udid: udid)
-        XCTAssertFalse(mounted)
-        XCTAssertEqual(commands, [
-            DevicePreparationPlanner.ddiMountStatusCommand(udid: udid),
-            DevicePreparationPlanner.ddiMountStatusMobdev2Command(udid: udid),
-        ])
-    }
-
-    func testANotConnectedMountOrRetryIsReportedAsNotConnected() async {
-        for allowsFallback in [false, true] {
-            let preparer = DeveloperDiskImagePreparer(
-                runner: { [notConnectedStderr] command in
-                    command.contains("list") && !command.contains("--mobdev2") ? "[]" : notConnectedStderr
-                },
-                allowsNetworkFallback: { allowsFallback }
-            )
-            do {
-                try await preparer.ensureMounted(udid: udid)
-                XCTFail("expected the phone to be reported not connected (fallback \(allowsFallback))")
-            } catch let error as LocationInjectionError {
-                if case .deviceNotFound = error {} else { XCTFail("expected deviceNotFound, got \(error)") }
-            } catch {
-                XCTFail("unexpected error \(error) (fallback \(allowsFallback))")
-            }
-        }
-    }
-
-    func testAThrownNotConnectedIsReportedAsNotConnected() async {
-        let preparer = DeveloperDiskImagePreparer(
-            runner: { [notConnectedStderr] _ in throw DeviceError.commandFailed(notConnectedStderr) },
-            allowsNetworkFallback: { false }
-        )
-        do {
-            _ = try await preparer.isDeveloperDiskImageMounted(udid: udid)
-            XCTFail("expected the phone to be reported not connected")
-        } catch let error as LocationInjectionError {
-            if case .deviceNotFound = error {} else { XCTFail("expected deviceNotFound, got \(error)") }
-        } catch {
-            XCTFail("unexpected error \(error)")
-        }
-    }
-
-    /// Review 2026-11-04 issue 9: the mobdev2 retry that throws "Device is not connected"
-    /// (the phone left during the retry) propagated raw instead of as `deviceNotFound`.
-    func testANotConnectedErrorThrownByTheMobdev2RetryIsReportedAsNotConnected() async {
-        let usbmuxMiss = "DeviceNotFoundError: Device not found: usbmux has no device matching udid"
-        for operation in ["status", "mount"] {
-            let preparer = DeveloperDiskImagePreparer(
-                runner: { [notConnectedStderr] command in
-                    if command.contains("--mobdev2") { throw DeviceError.commandFailed(notConnectedStderr) }
-                    return usbmuxMiss
-                },
-                allowsNetworkFallback: { true }
-            )
-            do {
-                if operation == "status" {
-                    _ = try await preparer.isDeveloperDiskImageMounted(udid: udid)
-                } else {
-                    try await preparer.ensureMounted(udid: udid)
-                }
-                XCTFail("\(operation): expected the phone to be reported not connected")
-            } catch let error as LocationInjectionError {
-                if case .deviceNotFound = error {} else { XCTFail("\(operation): expected deviceNotFound, got \(error)") }
-            } catch {
-                XCTFail("\(operation): expected deviceNotFound, got \(error)")
-            }
-        }
-    }
-
-    // MARK: - Helper first (live 2026-11-03: the helper held the phone over its remote
-    // pairing lane, usbmuxd listed nothing and the phone refused the image mounter over
-    // mobdev2, so every Move failed at this gate; over the helper's RSD it answered).
-
-    func testHelperSaysMountedSoNoCommandRuns() async throws {
+    func testHelperSaysMountedSoNothingIsMountedAndTheAnswerIsCached() async throws {
         let helper = FakeDiskImageHelper(status: .mounted)
-        var commands: [[String]] = []
-        let preparer = DeveloperDiskImagePreparer(
-            runner: { command in commands.append(command); return "" },
-            helper: helper.channel
-        )
+        let preparer = DeveloperDiskImagePreparer(helper: helper.channel)
+
         try await preparer.ensureMounted(udid: udid)
         try await preparer.ensureMounted(udid: udid)
-        XCTAssertEqual(commands, [])
+
         let calls = await helper.calls
-        XCTAssertEqual(calls, ["status \(udid)"], "a mounted image is cached like before")
+        XCTAssertEqual(calls, ["status \(udid)"], "a mounted image is cached")
+        let known = await preparer.isKnownMounted(udid: udid)
+        XCTAssertTrue(known)
     }
 
     func testHelperSaysNotMountedSoTheHelperMounts() async throws {
         let helper = FakeDiskImageHelper(status: .notMounted, mount: .mounted)
-        var commands: [[String]] = []
-        let preparer = DeveloperDiskImagePreparer(
-            runner: { command in commands.append(command); return "" },
-            helper: helper.channel
-        )
+        let preparer = DeveloperDiskImagePreparer(helper: helper.channel)
+
         try await preparer.ensureMounted(udid: udid)
-        try await preparer.ensureMounted(udid: udid)
-        XCTAssertEqual(commands, [])
+
         let calls = await helper.calls
         XCTAssertEqual(calls, ["status \(udid)", "mount \(udid)"])
+        let known = await preparer.isKnownMounted(udid: udid)
+        XCTAssertTrue(known)
+    }
+
+    func testIsDeveloperDiskImageMountedReadsTheHelper() async throws {
+        let notMounted = DeveloperDiskImagePreparer(helper: FakeDiskImageHelper(status: .notMounted).channel)
+        let notMountedAnswer = try await notMounted.isDeveloperDiskImageMounted(udid: udid)
+        XCTAssertFalse(notMountedAnswer)
+        let mounted = DeveloperDiskImagePreparer(helper: FakeDiskImageHelper(status: .mounted).channel)
+        let mountedAnswer = try await mounted.isDeveloperDiskImageMounted(udid: udid)
+        XCTAssertTrue(mountedAnswer)
     }
 
     func testHelperMountFailureIsAPreparationFailure() async {
-        let helper = FakeDiskImageHelper(status: .notMounted, mount: .failed("RuntimeError: TSS refused"))
-        var commands: [[String]] = []
-        let preparer = DeveloperDiskImagePreparer(
-            runner: { command in commands.append(command); return "" },
-            helper: helper.channel
-        )
+        let helper = FakeDiskImageHelper(status: .notMounted, mount: .failed("MountError: personalization failed"))
+        let preparer = DeveloperDiskImagePreparer(helper: helper.channel)
         do {
             try await preparer.ensureMounted(udid: udid)
-            XCTFail("expected mountFailed")
+            XCTFail("expected a mount failure")
         } catch DeveloperDiskImagePreparer.PreparationError.mountFailed(let output) {
-            XCTAssertTrue(output.contains("TSS refused"), output)
+            XCTAssertTrue(output.contains("personalization failed"))
         } catch {
-            XCTFail("unexpected error \(error)")
+            XCTFail("unexpected \(error)")
         }
-        XCTAssertEqual(commands, [], "a mount the helper tried is not repeated over the CLI")
-        // Not cached: the next Move asks again.
-        try? await preparer.ensureMounted(udid: udid)
-        let calls = await helper.calls
-        XCTAssertEqual(calls.filter { $0.hasPrefix("status") }.count, 2)
     }
 
-    func testHelperNotConnectedFallsBackToTheCommandPath() async throws {
-        let helper = FakeDiskImageHelper(status: .unavailable("not connected"))
-        var commands: [[String]] = []
-        let preparer = DeveloperDiskImagePreparer(
-            runner: { command in
-                commands.append(command)
-                return command.contains("list") ? "[]" : "DeveloperDiskImage mounted successfully"
-            },
-            helper: helper.channel
-        )
+    func testForgetAsksTheHelperAgain() async throws {
+        let helper = FakeDiskImageHelper(status: .mounted)
+        let preparer = DeveloperDiskImagePreparer(helper: helper.channel)
         try await preparer.ensureMounted(udid: udid)
-        XCTAssertEqual(commands, [
-            DevicePreparationPlanner.ddiMountStatusCommand(udid: udid),
-            DevicePreparationPlanner.ddiMountCommand(udid: udid),
-        ])
-        let calls = await helper.calls
-        XCTAssertEqual(calls, ["status \(udid)"], "no helper mount without a helper status")
-    }
-
-    func testHelperConnectionGoneBeforeTheMountFallsBackToTheMountCommand() async throws {
-        let helper = FakeDiskImageHelper(status: .notMounted, mount: .unavailable("not connected"))
-        var commands: [[String]] = []
-        let preparer = DeveloperDiskImagePreparer(
-            runner: { command in commands.append(command); return "DeveloperDiskImage mounted successfully" },
-            helper: helper.channel
-        )
+        await preparer.forget(udid: udid)
         try await preparer.ensureMounted(udid: udid)
-        XCTAssertEqual(commands, [DevicePreparationPlanner.ddiMountCommand(udid: udid)])
+        let calls = await helper.calls
+        XCTAssertEqual(calls, ["status \(udid)", "status \(udid)"])
     }
 
-    // Review 2026-11-03 issue 3: Move and the recovery burst ran this gate before anything
-    // opened the helper connection, so after a loss the helper answered "not connected" and
-    // the command path (which fails on the remote pairing lane) decided.
+    // MARK: The helper holds no connection: it is opened once
 
-    func testMoveAfterALossOpensTheHelperConnectionAndAsksTheHelperNotTheCLI() async throws {
+    func testMoveAfterALossOpensTheHelperConnectionAndAsksTheHelperAgain() async throws {
         let helper = FakeDiskImageHelper(
-            status: .mounted,
-            thenStatus: [.unavailable(HelperDiskImageStatus.notConnectedDetail), .mounted],
-            connect: true
+            status: .unavailable(HelperDiskImageStatus.notConnectedDetail),
+            thenStatus: [.mounted],
+            connect: .connected
         )
-        var commands: [[String]] = []
-        let preparer = DeveloperDiskImagePreparer(
-            runner: { command in commands.append(command); return "[]" },
-            helper: helper.channel
-        )
+        let preparer = DeveloperDiskImagePreparer(helper: helper.channel)
         try await preparer.ensureMounted(udid: udid)
-        await preparer.forget(udid: udid) // the loss
-
-        try await preparer.ensureMounted(udid: udid)
-
-        XCTAssertEqual(commands, [], "the CLI path must not decide while the helper can answer")
         let calls = await helper.calls
-        XCTAssertEqual(calls, ["status \(udid)", "status \(udid)", "connect \(udid)", "status \(udid)"])
+        XCTAssertEqual(calls, ["status \(udid)", "connect \(udid)", "status \(udid)"])
     }
 
     func testAHelperThatIsNotRunningIsStartedThroughTheConnectPathToo() async throws {
@@ -557,68 +87,202 @@ final class DeveloperDiskImagePreparerTests: XCTestCase {
             status: .unavailable(HelperDiskImageStatus.helperNotRunningDetail),
             thenStatus: [.notMounted],
             mount: .mounted,
-            connect: true
+            connect: .connected
         )
-        var commands: [[String]] = []
-        let preparer = DeveloperDiskImagePreparer(
-            runner: { command in commands.append(command); return "[]" },
-            helper: helper.channel
-        )
+        let preparer = DeveloperDiskImagePreparer(helper: helper.channel)
         try await preparer.ensureMounted(udid: udid)
-        XCTAssertEqual(commands, [])
         let calls = await helper.calls
         XCTAssertEqual(calls, ["status \(udid)", "connect \(udid)", "status \(udid)", "mount \(udid)"])
     }
 
-    func testOpeningTheHelperConnectionFailsSoTheCLIDecides() async throws {
-        let helper = FakeDiskImageHelper(status: .unavailable(HelperDiskImageStatus.notConnectedDetail), connect: false)
-        var commands: [[String]] = []
-        let preparer = DeveloperDiskImagePreparer(
-            runner: { command in
-                commands.append(command)
-                return command.contains("list") ? "[{}]" : ""
-            },
-            helper: helper.channel
-        )
-        try await preparer.ensureMounted(udid: udid)
-        XCTAssertEqual(commands, [DevicePreparationPlanner.ddiMountStatusCommand(udid: udid)])
-        let calls = await helper.calls
-        XCTAssertEqual(calls, ["status \(udid)", "connect \(udid)"], "no second status after a failed open")
-    }
+    // MARK: Classification (owner decisions Q-S2b-1 and Q-S2b-2)
 
-    func testTheHelperStillUnableToAnswerAfterOpeningLetsTheCLIDecide() async throws {
+    func testAHelperThatCannotReachThePhoneIsAConnectionLossWithItsDetail() async {
+        let detail = "DVT lanes unavailable (userspace tunnel: DeviceNotFoundError: usbmux has no device matching udid)"
         let helper = FakeDiskImageHelper(
             status: .unavailable(HelperDiskImageStatus.notConnectedDetail),
-            thenStatus: [.unavailable("TimeoutError: DDI status timed out after 10s")],
-            connect: true
+            connect: .deviceNotVisible(detail)
         )
-        var commands: [[String]] = []
-        let preparer = DeveloperDiskImagePreparer(
-            runner: { command in commands.append(command); return "[{}]" },
-            helper: helper.channel
-        )
-        try await preparer.ensureMounted(udid: udid)
-        XCTAssertEqual(commands, [DevicePreparationPlanner.ddiMountStatusCommand(udid: udid)])
+        let preparer = DeveloperDiskImagePreparer(helper: helper.channel)
+        do {
+            try await preparer.ensureMounted(udid: udid)
+            XCTFail("expected a connection loss")
+        } catch PersistentLocationBridge.PersistentBridgeError.deviceNotVisible(let reported) {
+            XCTAssertEqual(reported, detail, "the helper's detail is kept for diagnostics")
+        } catch {
+            XCTFail("unexpected \(error)")
+        }
+        let calls = await helper.calls
+        XCTAssertEqual(calls, ["status \(udid)", "connect \(udid)"], "no second status and no mount")
     }
 
-    func testAHelperThatAskedAndFailedIsNotReconnected() async throws {
+    func testALocalNetworkBlockIsAPreparationFailureNotAConnectionLoss() async {
+        let helper = FakeDiskImageHelper(
+            status: .unavailable(HelperDiskImageStatus.notConnectedDetail),
+            connect: .localNetworkBlocked("OSError: [Errno 65] No route to host")
+        )
+        let preparer = DeveloperDiskImagePreparer(helper: helper.channel)
+        await assertHelperUnavailable(preparer, detailContains: "Errno 65")
+    }
+
+    func testAnyOtherConnectFailureIsAPreparationFailure() async {
+        let helper = FakeDiskImageHelper(
+            status: .unavailable(HelperDiskImageStatus.notConnectedDetail),
+            connect: .failed("Bridge error: PairingError: the iPhone has not trusted this Mac")
+        )
+        let preparer = DeveloperDiskImagePreparer(helper: helper.channel)
+        await assertHelperUnavailable(preparer, detailContains: "PairingError")
+    }
+
+    func testTheStopLatchIsACancellationNothingIsCheckedOrMounted() async {
+        let helper = FakeDiskImageHelper(
+            status: .unavailable(HelperDiskImageStatus.notConnectedDetail),
+            connect: .stoppedByUser
+        )
+        let preparer = DeveloperDiskImagePreparer(helper: helper.channel)
+        do {
+            try await preparer.ensureMounted(udid: udid)
+            XCTFail("expected a cancellation")
+        } catch is CancellationError {
+            // Move and the recovery burst both treat this as "nothing was sent".
+        } catch {
+            XCTFail("unexpected \(error)")
+        }
+        let calls = await helper.calls
+        XCTAssertEqual(calls, ["status \(udid)", "connect \(udid)"])
+    }
+
+    func testStillNotConnectedAfterOpeningIsAPreparationFailure() async {
+        let helper = FakeDiskImageHelper(
+            status: .unavailable(HelperDiskImageStatus.notConnectedDetail),
+            thenStatus: [.unavailable(HelperDiskImageStatus.notConnectedDetail)],
+            connect: .connected
+        )
+        let preparer = DeveloperDiskImagePreparer(helper: helper.channel)
+        await assertHelperUnavailable(preparer, detailContains: HelperDiskImageStatus.notConnectedDetail)
+    }
+
+    func testAHelperThatAskedAndFailedIsAPreparationFailureAndIsNotReconnected() async {
         // Only "not connected" / "not running" open a connection: any other failure is the
         // helper's answer about a connection it holds.
-        let helper = FakeDiskImageHelper(status: .unavailable("ConnectionTerminatedError: gone"), connect: true)
-        let preparer = DeveloperDiskImagePreparer(runner: { _ in "[{}]" }, helper: helper.channel)
-        try await preparer.ensureMounted(udid: udid)
+        let helper = FakeDiskImageHelper(status: .unavailable("TimeoutError: DDI status timed out after 10s"),
+                                         connect: .connected)
+        let preparer = DeveloperDiskImagePreparer(helper: helper.channel)
+        await assertHelperUnavailable(preparer, detailContains: "timed out")
         let calls = await helper.calls
         XCTAssertEqual(calls, ["status \(udid)"])
     }
 
-    func testForgetAsksTheHelperAgain() async throws {
-        let helper = FakeDiskImageHelper(status: .mounted)
-        let preparer = DeveloperDiskImagePreparer(runner: { _ in "" }, helper: helper.channel)
-        try await preparer.ensureMounted(udid: udid)
-        await preparer.forget(udid: udid)
-        try await preparer.ensureMounted(udid: udid)
+    func testAChannelThatCannotOpenAConnectionIsAPreparationFailure() async {
+        let helper = FakeDiskImageHelper(status: .unavailable(HelperDiskImageStatus.notConnectedDetail))
+        let preparer = DeveloperDiskImagePreparer(helper: helper.channel)
+        await assertHelperUnavailable(preparer, detailContains: HelperDiskImageStatus.notConnectedDetail)
+    }
+
+    func testAMountTheHelperCannotRunBecauseItLostTheConnectionIsAPreparationFailure() async {
+        let helper = FakeDiskImageHelper(status: .notMounted,
+                                         mount: .unavailable(HelperDiskImageStatus.notConnectedDetail))
+        let preparer = DeveloperDiskImagePreparer(helper: helper.channel)
+        await assertHelperUnavailable(preparer, detailContains: HelperDiskImageStatus.notConnectedDetail)
+    }
+
+    /// Known limitation (S2b, D18): over usbmux direct on iOS 27+ the helper's mount
+    /// raises RSDRequiredError; the CLI used to retry over a tunnel, and nothing does now.
+    func testARSDRequiredMountIsAPreparationFailureWithNoFallback() async {
+        let helper = FakeDiskImageHelper(status: .notMounted,
+                                         mount: .unavailable("RSDRequiredError: this command needs a tunnel"))
+        let preparer = DeveloperDiskImagePreparer(helper: helper.channel)
+        await assertHelperUnavailable(preparer, detailContains: "RSDRequiredError")
         let calls = await helper.calls
-        XCTAssertEqual(calls, ["status \(udid)", "status \(udid)"])
+        XCTAssertEqual(calls, ["status \(udid)", "mount \(udid)"], "the helper is the only path")
+    }
+
+    func testThePreparationFailureUsesTheFrozenR5TextAndKeepsTheDetail() {
+        let error = DeveloperDiskImagePreparer.PreparationError.helperUnavailable("detail from the helper")
+        XCTAssertEqual(error.localizedDescription, r5Text)
+        XCTAssertEqual(DeveloperDiskImagePreparer.PreparationError.helperUnavailableText, r5Text)
+        XCTAssertEqual(error.failureReason, "detail from the helper")
+    }
+
+    // MARK: How the Move path classifies what the preparer throws
+
+    @MainActor
+    func testTheBridgeKeepsTheHelpersTypedConnectClassification() {
+        typealias BridgeError = PersistentLocationBridge.PersistentBridgeError
+        XCTAssertEqual(PersistentLocationBridge.diskImageConnectResult(for: BridgeError.deviceNotVisible("a")),
+                       .deviceNotVisible("a"))
+        XCTAssertEqual(PersistentLocationBridge.diskImageConnectResult(for: BridgeError.localNetworkBlocked("b")),
+                       .localNetworkBlocked("b"))
+        let other = BridgeError.bridgeError("PairingError: not trusted")
+        XCTAssertEqual(PersistentLocationBridge.diskImageConnectResult(for: other),
+                       .failed(other.localizedDescription))
+        XCTAssertEqual(PersistentLocationBridge.diskImageConnectResult(for: BridgeError.timeout),
+                       .failed(BridgeError.timeout.localizedDescription))
+
+        // From the helper's wire reply: its typed reason and code, never its text. The
+        // Local Network code wins over "not visible" (both can be set).
+        let notVisible = PersistentLocationBridge.connectFailure(
+            error: "DVT lanes unavailable", reason: "device_not_visible", code: nil)
+        XCTAssertEqual(PersistentLocationBridge.diskImageConnectResult(for: notVisible),
+                       .deviceNotVisible("DVT lanes unavailable"))
+        let blocked = PersistentLocationBridge.connectFailure(
+            error: "DVT lanes unavailable", reason: "device_not_visible",
+            code: PersistentLocationBridge.localNetworkBlockedCode)
+        XCTAssertEqual(PersistentLocationBridge.diskImageConnectResult(for: blocked),
+                       .localNetworkBlocked("DVT lanes unavailable"))
+        let untyped = PersistentLocationBridge.connectFailure(
+            error: "DeviceNotFoundError: usbmux has no device matching udid", reason: nil, code: nil)
+        guard case .failed = PersistentLocationBridge.diskImageConnectResult(for: untyped) else {
+            return XCTFail("text that only looks like absence is not classified as a loss")
+        }
+    }
+
+    @MainActor
+    func testTheRejectionPathCountsOnlyTheUnreachableHelperAsAConnectionLoss() throws {
+        func rejected(with error: Error) throws -> LocationSessionState {
+            let coordinator = LocationSessionCoordinator(injector: FakeLocationInjector())
+            let target = LocationCoordinate(latitude: 35.6762, longitude: 139.6503)
+            coordinator.select(target, mode: .teleport)
+            coordinator.connectionReady(LocationSessionIdentity(
+                stableDeviceID: udid, transport: .wifi, endpointClass: .direct, generation: 1))
+            let request = try coordinator.beginApplication()
+            XCTAssertNil(coordinator.reject(requestID: request.id, error: error))
+            return coordinator.state
+        }
+
+        let lost = try rejected(with: PersistentLocationBridge.PersistentBridgeError.deviceNotVisible("x"))
+        guard case .failed = lost.connection else {
+            return XCTFail("an unreachable helper is a connection loss, got \(lost.connection)")
+        }
+
+        let notLost = try rejected(with: DeveloperDiskImagePreparer.PreparationError.helperUnavailable(
+            "macOS blocks the location helper's local network access: OSError: [Errno 65]"))
+        guard case .ready = notLost.connection else {
+            return XCTFail("a preparation failure leaves the connection alone, got \(notLost.connection)")
+        }
+        XCTAssertEqual(notLost.application, .failed(r5Text))
+    }
+
+    // MARK: Helpers
+
+    private func assertHelperUnavailable(
+        _ preparer: DeveloperDiskImagePreparer,
+        detailContains fragment: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async {
+        do {
+            try await preparer.ensureMounted(udid: udid)
+            XCTFail("expected a preparation failure", file: file, line: line)
+        } catch let error as DeveloperDiskImagePreparer.PreparationError {
+            guard case .helperUnavailable(let detail) = error else {
+                return XCTFail("expected helperUnavailable, got \(error)", file: file, line: line)
+            }
+            XCTAssertTrue(detail.contains(fragment), "\(detail) should contain \(fragment)", file: file, line: line)
+            XCTAssertEqual(error.localizedDescription, r5Text, file: file, line: line)
+        } catch {
+            XCTFail("expected a preparation failure, got \(error)", file: file, line: line)
+        }
     }
 }
 
@@ -628,13 +292,13 @@ private actor FakeDiskImageHelper {
     private var statusReplies: [HelperDiskImageStatus]
     private let mountReply: HelperDiskImageMountResult
     /// What opening the helper's device connection returns; nil: the channel cannot open one.
-    private let connectReply: Bool?
+    private let connectReply: HelperDiskImageConnectResult?
 
     init(
         status: HelperDiskImageStatus,
         thenStatus: [HelperDiskImageStatus] = [],
         mount: HelperDiskImageMountResult = .failed("unexpected mount"),
-        connect: Bool? = nil
+        connect: HelperDiskImageConnectResult? = nil
     ) {
         statusReplies = [status] + thenStatus
         mountReply = mount
@@ -651,13 +315,13 @@ private actor FakeDiskImageHelper {
         return mountReply
     }
 
-    func connect(_ udid: String) -> Bool {
+    func connect(_ udid: String) -> HelperDiskImageConnectResult {
         calls.append("connect \(udid)")
-        return connectReply ?? false
+        return connectReply ?? .failed("no connect reply")
     }
 
     nonisolated var channel: HelperDiskImageChannel {
-        let connect: (@Sendable (String) async -> Bool)?
+        let connect: (@Sendable (String) async -> HelperDiskImageConnectResult)?
         if connectReply == nil {
             connect = nil
         } else {
@@ -669,10 +333,4 @@ private actor FakeDiskImageHelper {
             connect: connect
         )
     }
-}
-
-private actor FallbackSwitch {
-    private(set) var allowed: Bool
-    init(allowed: Bool) { self.allowed = allowed }
-    func set(_ value: Bool) { allowed = value }
 }

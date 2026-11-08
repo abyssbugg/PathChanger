@@ -340,10 +340,13 @@ final class ModePersistenceTests: XCTestCase {
             startBackgroundServices: false,
             locationInjector: fake,
             ddiPreparerFactory: { _ in
-                DeveloperDiskImagePreparer(runner: { _ in
-                    await gate.hold()
-                    return "[{\"image\":\"DeveloperDiskImage\"}]"
-                })
+                DeveloperDiskImagePreparer(helper: HelperDiskImageChannel(
+                    status: { _ in
+                        await gate.hold()
+                        return .mounted
+                    },
+                    mount: { _ in .mounted }
+                ))
             },
             routeDelay: { _ in }
         )

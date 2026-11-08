@@ -202,8 +202,6 @@ actor DDICommandRecorder {
     }
 }
 
-private struct DDIRunnerFailure: Error {}
-
 private struct BoundedWaitTimeout: Error {}
 
 // MARK: - Pure policy and schedule
@@ -408,7 +406,7 @@ final class AutomaticReconnectTests: XCTestCase {
 
     private func makeFixture(
         managedSource: (any ManagedLocationSessionSource)? = nil,
-        ddiRunner: (([String]) async throws -> String)? = nil,
+        ddiHelper: HelperDiskImageChannel? = nil,
         tunnelReconnect: FakeReconnectTunnel? = nil
     ) -> Fixture {
         let injector = FakeLocationInjector()
@@ -422,8 +420,8 @@ final class AutomaticReconnectTests: XCTestCase {
             locationInjector: injector,
             managedLocationSessionSource: managedSource ?? EmptyManagedSessionSource(),
             deviceManager: deviceManager,
-            ddiPreparerFactory: ddiRunner.map { runner -> (DeviceManager) -> DeveloperDiskImagePreparer in
-                { _ in DeveloperDiskImagePreparer(runner: runner, allowsNetworkFallback: { false }) }
+            ddiPreparerFactory: ddiHelper.map { helper -> (DeviceManager) -> DeveloperDiskImagePreparer in
+                { _ in DeveloperDiskImagePreparer(helper: helper) }
             },
             tunnelQuitController: tunnel,
             automaticReconnect: AutomaticReconnectEnvironment(
@@ -1283,10 +1281,13 @@ final class AutomaticReconnectTests: XCTestCase {
     // clicks were dropped with only a log line.
     func testMoveSaysItIsPreparingTheIPhoneAndAFurtherClickSaysItIsStillPreparing() async throws {
         let gate = ReconnectTestGate()
-        let fixture = makeFixture(ddiRunner: { _ in
-            await gate.wait()
-            return #"[{"DiskImageType": "Personalized"}]"#
-        })
+        let fixture = makeFixture(ddiHelper: HelperDiskImageChannel(
+            status: { _ in
+                await gate.wait()
+                return .mounted
+            },
+            mount: { _ in .failed("unexpected mount") }
+        ))
         try seedHeldLocation(fixture)
         fixture.state.activeMode = .teleport
         fixture.state.stageLocation(held, for: .teleport)
@@ -1304,6 +1305,79 @@ final class AutomaticReconnectTests: XCTestCase {
         XCTAssertNotEqual(fixture.state.statusMessage, AppState.preparingDeviceForLocationText)
         await fixture.injector.releaseNextApplication(session: try await readyIdentity(fixture.state))
         await move.value
+    }
+
+    // MARK: Part C S2b: the disk-image check has no CLI fallback
+
+    /// A helper with no connection for the phone whose connect attempt answers `result`.
+    private func helperThatCannotAnswer(connect result: HelperDiskImageConnectResult) -> HelperDiskImageChannel {
+        HelperDiskImageChannel(
+            status: { _ in .unavailable(HelperDiskImageStatus.notConnectedDetail) },
+            mount: { _ in .failed("unexpected mount") },
+            connect: { _ in result }
+        )
+    }
+
+    private func moveTeleport(_ fixture: Fixture) async throws {
+        try seedHeldLocation(fixture)
+        fixture.state.activeMode = .teleport
+        fixture.state.stageLocation(held, for: .teleport)
+        await fixture.state.startSimulation()
+    }
+
+    func testAMoveWhoseHelperCannotReachThePhoneIsAConnectionLoss() async throws {
+        let fixture = makeFixture(ddiHelper: helperThatCannotAnswer(
+            connect: .deviceNotVisible("DeviceNotFoundError: usbmux has no device matching udid")))
+
+        try await moveTeleport(fixture)
+
+        let applies = await applyCount(fixture.injector)
+        XCTAssertEqual(applies, 0, "nothing is sent without a checked disk image")
+        let coordinatorState = fixture.state.locationSessionCoordinator.state
+        guard case .failed(let reason) = coordinatorState.connection else {
+            return XCTFail("the connection must read lost, got \(coordinatorState.connection)")
+        }
+        XCTAssertTrue(reason.contains("not visible"), reason)
+        guard case .uncertain = coordinatorState.application else {
+            return XCTFail("the held location reads uncertain after a loss, got \(coordinatorState.application)")
+        }
+        XCTAssertNotNil(coordinatorState.lastAcknowledgedReceipt, "the last receipt is kept")
+    }
+
+    func testAMoveWhoseHelperIsBlockedFromTheLocalNetworkIsAPreparationFailureNotALoss() async throws {
+        let fixture = makeFixture(ddiHelper: helperThatCannotAnswer(
+            connect: .localNetworkBlocked("OSError: [Errno 65] No route to host")))
+
+        try await moveTeleport(fixture)
+
+        let applies = await applyCount(fixture.injector)
+        XCTAssertEqual(applies, 0)
+        let coordinatorState = fixture.state.locationSessionCoordinator.state
+        guard case .ready = coordinatorState.connection else {
+            return XCTFail("a Local Network block is no evidence the phone left, got \(coordinatorState.connection)")
+        }
+        let text = DeveloperDiskImagePreparer.PreparationError.helperUnavailableText
+        XCTAssertEqual(coordinatorState.application, .failed(text), "today's rejection path, kept in S2b")
+        XCTAssertEqual(fixture.state.statusMessage, text)
+    }
+
+    func testAMoveTheStopLatchBlocksSendsNothingAndIsNeitherALossNorAFailure() async throws {
+        let fixture = makeFixture(ddiHelper: helperThatCannotAnswer(connect: .stoppedByUser))
+
+        try await moveTeleport(fixture)
+
+        let applies = await applyCount(fixture.injector)
+        XCTAssertEqual(applies, 0)
+        let coordinatorState = fixture.state.locationSessionCoordinator.state
+        guard case .ready = coordinatorState.connection else {
+            return XCTFail("a Stop is not a connection loss, got \(coordinatorState.connection)")
+        }
+        switch coordinatorState.application {
+        case .failed, .applying:
+            XCTFail("a cancelled Move is neither failed nor left applying, got \(coordinatorState.application)")
+        default:
+            break
+        }
     }
 
     func testAStagedPointAfterASuccessfulClearIsNeverSentAutomatically() async throws {
@@ -1463,10 +1537,13 @@ final class AutomaticReconnectTests: XCTestCase {
     /// Finding 2: a burst must pass the Developer Disk Image gate before it reapplies.
     func testABurstChecksTheDiskImageBeforeItReapplies() async throws {
         let recorder = DDICommandRecorder()
-        let fixture = makeFixture(ddiRunner: { command in
-            await recorder.record(command, appliesSoFar: 0)
-            return "[{\"image\":\"DeveloperDiskImage\"}]"
-        })
+        let fixture = makeFixture(ddiHelper: HelperDiskImageChannel(
+            status: { udid in
+                await recorder.record(["ddi_status", udid], appliesSoFar: 0)
+                return .mounted
+            },
+            mount: { _ in .failed("unexpected mount") }
+        ))
         try seedHeldLocation(fixture)
         fixture.state.locationSessionCoordinator.connectionLost(reason: "Tunnel health lost")
         let recovered = LocationSessionIdentity(stableDeviceID: deviceID, transport: .wifi,
@@ -1483,10 +1560,16 @@ final class AutomaticReconnectTests: XCTestCase {
 
     func testABurstWhoseDiskImageMountFailsIsAFailedAttemptNotActive() async throws {
         let recorder = DDICommandRecorder()
-        let fixture = makeFixture(ddiRunner: { command in
-            await recorder.record(command, appliesSoFar: 0)
-            throw DDIRunnerFailure()
-        })
+        let fixture = makeFixture(ddiHelper: HelperDiskImageChannel(
+            status: { udid in
+                await recorder.record(["ddi_status", udid], appliesSoFar: 0)
+                return .notMounted
+            },
+            mount: { udid in
+                await recorder.record(["ddi_mount", udid], appliesSoFar: 0)
+                return .failed("MountError: the image could not be mounted")
+            }
+        ))
         try seedHeldLocation(fixture)
         fixture.state.locationSessionCoordinator.connectionLost(reason: "Tunnel health lost")
         let recovered = LocationSessionIdentity(stableDeviceID: deviceID, transport: .wifi,
