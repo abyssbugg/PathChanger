@@ -263,6 +263,28 @@ final class DeveloperDiskImagePreparerTests: XCTestCase {
         XCTAssertEqual(notLost.application, .failed(r5Text))
     }
 
+    // MARK: No CLI mounter in any connection path (OA12)
+
+    /// Source-level guard: no app source passes `mounter` as a pymobiledevice3 command. The
+    /// helper's DDI commands are the only Developer Disk Image path; a new subprocess route
+    /// would have to remove this test, on purpose.
+    func testNoAppSourceStartsAMounterSubprocess() throws {
+        let sources = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("PathChanger", isDirectory: true)
+        let files = try XCTUnwrap(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
+            .compactMap { $0 as? URL }
+            .filter { $0.pathExtension == "swift" }
+        XCTAssertGreaterThan(files.count, 50, "the scan must see the app sources")
+        for file in files {
+            let text = try String(contentsOf: file, encoding: .utf8)
+            XCTAssertFalse(text.contains("\"mounter\""),
+                           "\(file.lastPathComponent) builds a `mounter` subprocess command")
+        }
+    }
+
     // MARK: Helpers
 
     private func assertHelperUnavailable(

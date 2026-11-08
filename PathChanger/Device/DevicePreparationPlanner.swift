@@ -55,32 +55,6 @@ enum DevicePreparationPlanner {
             ],
         ]
     }
-
-    /// `mounter list` reports mounted images as a JSON array — an empty array
-    /// means the personalized Developer Disk Image is NOT mounted (live root
-    /// cause 2026-10-31: injection silently no-ops without it).
-    static func ddiMountStatusCommand(udid: String) -> [String] {
-        ["-m", "pymobiledevice3", "mounter", "list", "--udid", udid]
-    }
-
-    /// `mounter auto-mount` mounts the personalized Developer Disk Image —
-    /// required for DVT location injection on iOS 17 and later; silently
-    /// missing on CLI-only devices (live root cause 2026-10-31).
-    static func ddiMountCommand(udid: String) -> [String] {
-        ["-m", "pymobiledevice3", "mounter", "auto-mount", "--udid", udid]
-    }
-
-    /// `mounter list` resolved over Bonjour/mobdev2 instead of usbmux. Live 2026-11-01:
-    /// usbmux listed no Wi-Fi phone for 3.5 min while Bonjour still reached it, and this
-    /// form returned the mounted image list without usbmux.
-    static func ddiMountStatusMobdev2Command(udid: String) -> [String] {
-        ["-m", "pymobiledevice3", "mounter", "list", "--mobdev2", "--udid", udid]
-    }
-
-    /// `mounter auto-mount` resolved over Bonjour/mobdev2 instead of usbmux.
-    static func ddiMountMobdev2Command(udid: String) -> [String] {
-        ["-m", "pymobiledevice3", "mounter", "auto-mount", "--mobdev2", "--udid", udid]
-    }
 }
 
 /// This Mac's RemotePairing records (written by pymobiledevice3 as
