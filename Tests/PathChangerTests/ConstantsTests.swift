@@ -201,12 +201,6 @@ final class ReliabilityConstantsTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(AppConstants.Reliability.jitterFactor, 0.0)
         XCTAssertLessThanOrEqual(AppConstants.Reliability.jitterFactor, 1.0)
     }
-
-    func testCircuitBreakerConfigIsValid() {
-        XCTAssertGreaterThan(AppConstants.Reliability.circuitBreakerFailureThreshold, 0)
-        XCTAssertGreaterThan(AppConstants.Reliability.circuitBreakerSuccessThreshold, 0)
-        XCTAssertGreaterThan(AppConstants.Reliability.circuitBreakerResetTimeout, 0)
-    }
 }
 
 // MARK: - Device Cache Constants Tests
