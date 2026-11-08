@@ -166,11 +166,12 @@ do {
 
 ## Error Recovery Strategies
 
-The ``ReliabilityManager`` implements automatic error recovery with:
+Automatic recovery after a lost connection is the location session's recovery burst
+(``LocationSessionCoordinator``): it rebuilds the session and reports the location active
+only after the reapply is acknowledged.
 
-- **Exponential Backoff**: Delays between retry attempts
-- **Circuit Breaker**: Prevents cascading failures
-- **Error Classification**: Different strategies per error type
+- **Exponential Backoff**: ``ReconnectionStrategy`` sets the attempts and the delays between them
+- **Error Classification**: ``ErrorClassifier`` sorts errors into transient, retryable, persistent and fatal
 
 ```swift
 let strategy = ReconnectionStrategy(
@@ -202,6 +203,6 @@ func testInvalidCoordinatesThrows() async throws {
 
 ## See Also
 
-- ``ReliabilityManager``
+- ``ReconnectionStrategy``
 - ``ErrorHandler``
 - ``Logger``

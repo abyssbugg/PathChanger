@@ -65,6 +65,6 @@ Unknown future iOS versions are evaluated by capability rather than rejected by 
 
 ### Reliability & Monitoring
 
-- ``ReliabilityManager``
+- ``ReconnectionStrategy``
 - ``RateLimiter``
 - ``Logger``

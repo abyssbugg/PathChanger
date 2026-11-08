@@ -2,7 +2,7 @@
 //  ReliabilityManagerTests.swift
 //  PathChangerTests
 //
-//  Tests for ReliabilityManager (REL-001)
+//  Tests for ReconnectionStrategy and ErrorClassifier (REL-001)
 //
 
 import XCTest
@@ -174,76 +174,5 @@ final class ErrorClassificationTests: XCTestCase {
         // Developer mode required should be fatal
         let devModeClass = ErrorClassifier.classify(LocationInjectionError.developerModeRequired)
         XCTAssertEqual(devModeClass, .fatal)
-    }
-}
-
-// MARK: - Connection Recovery State Tests
-
-final class ConnectionRecoveryStateTests: XCTestCase {
-
-    func testConnectedState() {
-        let state = ConnectionRecoveryState.connected
-
-        XCTAssertTrue(state.isConnected)
-        XCTAssertEqual(state.displayText, "Connected")
-    }
-
-    func testDisconnectedState() {
-        let state = ConnectionRecoveryState.disconnected
-
-        XCTAssertFalse(state.isConnected)
-        XCTAssertEqual(state.displayText, "Disconnected")
-    }
-
-    func testReconnectingState() {
-        let state = ConnectionRecoveryState.reconnecting(attempt: 2, maxAttempts: 5)
-
-        XCTAssertFalse(state.isConnected)
-        XCTAssertEqual(state.displayText, "Reconnecting (2/5)...")
-    }
-
-    func testFailedState() {
-        let state = ConnectionRecoveryState.failed(reason: "Network error")
-
-        XCTAssertFalse(state.isConnected)
-        XCTAssertEqual(state.displayText, "Failed: Network error")
-    }
-
-    func testSuspendedState() {
-        let state = ConnectionRecoveryState.suspended
-
-        XCTAssertFalse(state.isConnected)
-        XCTAssertEqual(state.displayText, "Suspended")
-    }
-
-    func testStateEquality() {
-        XCTAssertEqual(ConnectionRecoveryState.connected, ConnectionRecoveryState.connected)
-        XCTAssertNotEqual(ConnectionRecoveryState.connected, ConnectionRecoveryState.disconnected)
-        XCTAssertEqual(
-            ConnectionRecoveryState.reconnecting(attempt: 1, maxAttempts: 3),
-            ConnectionRecoveryState.reconnecting(attempt: 1, maxAttempts: 3)
-        )
-    }
-}
-
-// MARK: - ReliabilityManager Integration Tests
-
-final class ReliabilityManagerIntegrationTests: XCTestCase {
-
-    @MainActor
-    func testInitialState() async {
-        let manager = ReliabilityManager()
-
-        XCTAssertEqual(manager.recoveryState, .disconnected)
-    }
-
-    @MainActor
-    func testConnectionEstablished() async {
-        let manager = ReliabilityManager()
-
-        manager.connectionEstablished()
-
-        XCTAssertEqual(manager.recoveryState, .connected)
-        XCTAssertNotNil(manager.lastConnectionTime)
     }
 }

@@ -2,7 +2,8 @@
 //  ReliabilityManager.swift
 //  PathChanger
 //
-//  Reliability features: auto-reconnection, session persistence, error handling
+//  Recovery timing (ReconnectionStrategy, RecoverySleeping), error classification and
+//  error handling. The old ReliabilityManager reconnect loop was removed in Part C S2.
 //
 
 import Foundation
@@ -147,79 +148,6 @@ struct ErrorClassifier {
 
         // Default classification
         return .retryable
-    }
-}
-
-// MARK: - Connection Recovery State
-
-enum ConnectionRecoveryState: Equatable {
-    case connected
-    case disconnected
-    case reconnecting(attempt: Int, maxAttempts: Int)
-    case failed(reason: String)
-    case suspended
-
-    var isConnected: Bool {
-        if case .connected = self { return true }
-        return false
-    }
-
-    var displayText: String {
-        switch self {
-        case .connected: return "Connected"
-        case .disconnected: return "Disconnected"
-        case .reconnecting(let attempt, let max): return "Reconnecting (\(attempt)/\(max))..."
-        case .failed(let reason): return "Failed: \(reason)"
-        case .suspended: return "Suspended"
-        }
-    }
-}
-
-// MARK: - Reliability Manager
-
-/// Connection uptime and the recovery strategy. The old reconnect loop (L4) is gone
-/// (Part C S2): automatic recovery belongs to the location session's recovery burst.
-@MainActor
-class ReliabilityManager: ObservableObject {
-    // MARK: Published State
-    @Published var recoveryState: ConnectionRecoveryState = .disconnected
-    @Published var lastConnectionTime: Date?
-    @Published var connectionUptime: TimeInterval = 0
-
-    // MARK: Configuration
-    var strategy: ReconnectionStrategy = .default
-
-    // MARK: Private
-    private var uptimeTimer: Timer?
-
-    // MARK: Initialization
-
-    init() {
-        startUptimeTracking()
-    }
-
-    deinit {
-        uptimeTimer?.invalidate()
-    }
-
-    // MARK: Connection Events
-
-    func connectionEstablished() {
-        recoveryState = .connected
-        lastConnectionTime = Date()
-    }
-
-    // MARK: Uptime Tracking
-
-    private func startUptimeTracking() {
-        uptimeTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self = self,
-                      self.recoveryState == .connected,
-                      let lastTime = self.lastConnectionTime else { return }
-                self.connectionUptime = Date().timeIntervalSince(lastTime)
-            }
-        }
     }
 }
 

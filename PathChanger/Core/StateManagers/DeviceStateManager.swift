@@ -70,7 +70,6 @@ final class DeviceStateManager: ObservableObject {
     @Published var wifiDirectDeviceIds: Set<String> = []
     /// UDIDs mobdev2 Bonjour advertises (mirrors DeviceManager, same 3-miss hysteresis).
     @Published var networkAdvertisedDeviceIds: Set<String> = []
-    @Published var recoveryState: ConnectionRecoveryState = .disconnected
     /// The phone automatic reconnect waits for (AppState sets it). Transport visibility
     /// keeps refreshing for it, Bonjour included, after discovery deselected it: only the
     /// 120 s discovery browse saw it again before (PRODUCT_REQUIREMENTS §7.3).
@@ -79,7 +78,6 @@ final class DeviceStateManager: ObservableObject {
     // MARK: Owned Collaborators
 
     let deviceManager: DeviceManager
-    let reliabilityManager: ReliabilityManager
 
     // Tunnel health is monitored only by TunneldManager's own TunnelHealthMonitor,
     // which is wired to the tunnel state machine. A second monitor here had no
@@ -162,14 +160,12 @@ final class DeviceStateManager: ObservableObject {
     // are main-actor isolated.
     init(
         deviceManager: DeviceManager? = nil,
-        reliabilityManager: ReliabilityManager? = nil,
         startBackgroundServices: Bool = true
     ) {
         // A DeviceManager built here follows this manager's background-services choice;
         // building it with background services on regardless spawned pymobiledevice3
         // discovery from every test AppState on each tunnel change (~4.8k pipes).
         self.deviceManager = deviceManager ?? DeviceManager(startBackgroundServices: startBackgroundServices)
-        self.reliabilityManager = reliabilityManager ?? ReliabilityManager()
 
         observeDeviceDiscovery()
 
@@ -177,7 +173,6 @@ final class DeviceStateManager: ObservableObject {
 
         observeTunnelState()
         startStatusPolling()
-        setupReliabilityManager()
     }
 
     // MARK: Setup
@@ -223,9 +218,6 @@ final class DeviceStateManager: ObservableObject {
         networkAdvertisedDeviceIds = deviceManager.networkAdvertisedDeviceIds
 
         connectionStatus = selectedDevice != nil ? .connected : .disconnected
-        if connectionStatus == .connected {
-            reliabilityManager.connectionEstablished()
-        }
     }
 
     /// Only a tunnel that was running and stopped is a loss. Idle and starting are
@@ -268,15 +260,6 @@ final class DeviceStateManager: ObservableObject {
             .autoconnect()
             .sink { [weak self] _ in
                 Task { await self?.checkTunneldStatus() }
-            }
-            .store(in: &cancellables)
-    }
-
-    private func setupReliabilityManager() {
-        reliabilityManager.$recoveryState
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] state in
-                self?.recoveryState = state
             }
             .store(in: &cancellables)
     }
@@ -463,7 +446,6 @@ final class DeviceStateManager: ObservableObject {
         selectedDevice = device
         onDeviceSelected?(device)
         connectionStatus = .connected
-        reliabilityManager.connectionEstablished()
     }
 
     /// Report that the connection was lost, starting the recovery cycle: the connection

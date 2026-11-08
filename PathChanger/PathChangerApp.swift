@@ -792,10 +792,6 @@ class AppState: ObservableObject, LocationTerminationHandling {
     private var shownIOS18WarningDeviceIds: Set<String> = []
 
     // MARK: Reliability State (forwarded to `device`)
-    var recoveryState: ConnectionRecoveryState {
-        get { device.recoveryState }
-        set { device.recoveryState = newValue }
-    }
     var isUSBConnected: Bool {
         get { device.isUSBConnected }
         set { device.isUSBConnected = newValue }
@@ -813,7 +809,6 @@ class AppState: ObservableObject, LocationTerminationHandling {
 
     // Forwarded so existing call sites keep resolving.
     var deviceManager: DeviceManager { device.deviceManager }
-    var reliabilityManager: ReliabilityManager { device.reliabilityManager }
 
     // MARK: Private
     private let locationBridge: DevLocationBridge
@@ -3435,7 +3430,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
               locationSessionCoordinator.state.desiredLocation != nil,
               locationSessionCoordinator.state.lastAcknowledgedReceipt != nil,
               locationRecoveryTask == nil else { return }
-        let strategy = strategy ?? reliabilityManager.strategy
+        let strategy = strategy ?? ReconnectionStrategy.default
         // The same Developer Disk Image gate as every Move (`applyPlannedLocation`): a
         // phone that rebooted while away has none mounted, and the reapply would then be
         // acknowledged while the phone stays on its real location.
