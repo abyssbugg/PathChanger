@@ -23,9 +23,15 @@ Coverage map to r6 C4 test plan:
   T15 window/outer-bound assertion             -> test_T15_window_assertion
   T18 Popen failure + fd sentinels             -> test_T18_popen_failure
 
-  T2 / T4 / T5 / T8 / T16b / T17 (G1-G6) are covered by the dedicated process-
-  group/inheritance gate ofd_gate.py (surviving grandchildren, SIGKILL group
-  teardown, lsof + fstat, ps -g topology), run as the mandatory gate step.
+  T2 / T4 / T8 and the step-3 OFD-barrier wait loop are covered out-of-process in
+  test_r6_harness.py (parent SIGKILL at each handshake boundary; armed-parent
+  SIGKILL with a surviving descendant; signal forwarding incl. forward-then-arm).
+  The OFD gate ofd_gate.py (G1-G6) covers fd inheritance across the exact chain,
+  the OFD lock held while any subtree member lives and released after, ps -g group
+  topology, and killpg terminating a hung grandchild; it does NOT cover run()'s
+  handshake/arm control flow, signal forwarding, or the step-3 wait loop. T16b's
+  outer-ceiling step bounding is transaction-side (D18b) and out of scope here.
+  M-B (OFD-adopted record_run_live branch) is covered below in AdoptedBranchTests.
 """
 
 import importlib.util
@@ -335,6 +341,62 @@ class IntegrationTests(Base):
         self.assertEqual(tl.descendants_signal(tl.DESCENDANTS_LOCK_PATH), "FREE")
         cls, record = self.classify_lock()
         self.assertEqual(tl.record_run_live(cls, record, ofd_adopted=False), tl.FREE)
+
+
+class AdoptedBranchTests(Base):
+    """M-B: table-driven coverage of the OFD-adopted record_run_live branch for a
+    WELLFORMED record, across every (OFD probe, PGID predicate) combination, with
+    a stubbed probe and a stubbed group_predicate. Proves that only (FREE, GONE)
+    yields FREE and that no inconclusive combination can produce FREE."""
+
+    def test_MB_adopted_table(self):
+        rec = valid_record()
+        saved = tl.group_predicate
+        try:
+            table = [
+                ("HELD", tl.BUSY, tl.BUSY),
+                ("HELD", tl.GONE, tl.BUSY),
+                ("HELD", tl.INCONCLUSIVE, tl.BUSY),
+                ("FREE", tl.BUSY, tl.BUSY),
+                ("FREE", tl.GONE, tl.FREE),
+                ("FREE", tl.INCONCLUSIVE, tl.INCONCLUSIVE),
+                ("ERROR", tl.BUSY, tl.BUSY),
+                ("ERROR", tl.GONE, tl.INCONCLUSIVE),
+                ("ERROR", tl.INCONCLUSIVE, tl.INCONCLUSIVE),
+            ]
+            for ofd, pgid, expected in table:
+                tl.group_predicate = lambda *a, _p=pgid, **k: _p
+                verdict = tl.record_run_live(
+                    tl.WELLFORMED, rec, ofd_adopted=True,
+                    descendants_probe=lambda _o=ofd: _o)
+                self.assertEqual(
+                    verdict, expected,
+                    f"adopted (ofd={ofd}, pgid={pgid}) -> {verdict}, expected {expected}")
+                # No combination other than (FREE, GONE) may be FREE.
+                if (ofd, pgid) != ("FREE", tl.GONE):
+                    self.assertNotEqual(
+                        verdict, tl.FREE,
+                        f"(ofd={ofd}, pgid={pgid}) must NOT be FREE")
+        finally:
+            tl.group_predicate = saved
+
+    def test_MB_inconclusive_never_free(self):
+        """Any INCONCLUSIVE signal (OFD ERROR or PGID INCONCLUSIVE) -> never FREE."""
+        rec = valid_record()
+        saved = tl.group_predicate
+        try:
+            for ofd in ("HELD", "FREE", "ERROR"):
+                for pgid in (tl.BUSY, tl.GONE, tl.INCONCLUSIVE):
+                    if ofd == "ERROR" or pgid == tl.INCONCLUSIVE:
+                        tl.group_predicate = lambda *a, _p=pgid, **k: _p
+                        verdict = tl.record_run_live(
+                            tl.WELLFORMED, rec, ofd_adopted=True,
+                            descendants_probe=lambda _o=ofd: _o)
+                        self.assertNotEqual(
+                            verdict, tl.FREE,
+                            f"inconclusive input (ofd={ofd}, pgid={pgid}) was FREE")
+        finally:
+            tl.group_predicate = saved
 
 
 if __name__ == "__main__":
