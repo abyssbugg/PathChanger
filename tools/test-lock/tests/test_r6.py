@@ -399,5 +399,69 @@ class AdoptedBranchTests(Base):
             tl.group_predicate = saved
 
 
+class MBGapTests(Base):
+    """M-B remaining coverage: UNKNOWN under adoption/non-adoption, LEGACY ignoring
+    OFD adoption, the released-record shortcut under adoption, and end-to-end
+    INCONCLUSIVE -> exit 76."""
+
+    def test_MB_unknown_adopted(self):
+        # UNKNOWN + adopted OFD: the OFD probe is the only signal.
+        for ofd, expected in (("HELD", tl.BUSY), ("FREE", tl.FREE),
+                              ("ERROR", tl.INCONCLUSIVE)):
+            verdict = tl.record_run_live(
+                tl.UNKNOWN, {}, ofd_adopted=True, descendants_probe=lambda _o=ofd: _o)
+            self.assertEqual(verdict, expected, f"UNKNOWN adopted ofd={ofd}")
+
+    def test_MB_unknown_non_adopted(self):
+        # UNKNOWN + non-adopted: no trustworthy signal -> INCONCLUSIVE (fail closed),
+        # even if an OFD probe would say FREE (it must be ignored when not adopted).
+        verdict = tl.record_run_live(
+            tl.UNKNOWN, {}, ofd_adopted=False, descendants_probe=lambda: "FREE")
+        self.assertEqual(verdict, tl.INCONCLUSIVE)
+
+    def test_MB_legacy_ignores_ofd_adoption(self):
+        me = os.getpid()
+        # LEGACY live child: BUSY via PID identity, even with adoption + probe FREE.
+        live = valid_record(holder_pid=None, child_pid=me,
+                            child_started=tl.process_start(me))
+        del live["child_pgid"]
+        self.assertEqual(
+            tl.record_run_live(tl.LEGACY, live, ofd_adopted=True,
+                               descendants_probe=lambda: "FREE"),
+            tl.BUSY, "LEGACY must use PID identity and ignore OFD adoption")
+        # LEGACY gone child: FREE via PID identity, even with adoption + probe HELD.
+        gone = valid_record(holder_pid=None, child_pid=2_000_000_000,
+                            child_started="Sun Nov  8 11:04:17 2026")
+        del gone["child_pgid"]
+        self.assertEqual(
+            tl.record_run_live(tl.LEGACY, gone, ofd_adopted=True,
+                               descendants_probe=lambda: "HELD"),
+            tl.FREE, "LEGACY gone must be FREE regardless of OFD adoption")
+
+    def test_MB_released_shortcut_under_adoption(self):
+        # A released WELLFORMED record (all identity fields null) short-circuits to
+        # FREE even under adoption, before the OFD/PGID branch is consulted.
+        released = valid_record(holder_pid=None, child_pid=None, child_pgid=None)
+        saved = tl.group_predicate
+        try:
+            tl.group_predicate = lambda *a, **k: tl.BUSY  # would force BUSY if consulted
+            verdict = tl.record_run_live(
+                tl.WELLFORMED, released, ofd_adopted=True,
+                descendants_probe=lambda: "HELD")       # would force BUSY if consulted
+            self.assertEqual(verdict, tl.FREE,
+                             "released record must short-circuit to FREE under adoption")
+        finally:
+            tl.group_predicate = saved
+
+    def test_MB_end_to_end_inconclusive_exit_76(self):
+        # An UNKNOWN on-disk record with no OFD adoption (no marker in the isolated
+        # dir) yields INCONCLUSIVE; run() must refuse with exit 76.
+        self.write_lock_bytes(b"this is not valid json -- torn/unknown record\n")
+        self.assertFalse(os.path.exists(tl.OFD_GATE_MARKER_PATH))  # not adopted
+        rc = tl.run(Args([sys.executable, "-c", "pass"], wait=0.0))
+        self.assertEqual(rc, tl.EX_REFUSE_INCONCLUSIVE)
+        self.assertEqual(rc, 76)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
