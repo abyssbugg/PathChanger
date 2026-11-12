@@ -922,6 +922,100 @@ final class TunneldManagerTests: XCTestCase {
         ])
     }
 
+    // MARK: - Bootstrap argv drift (defect 6, Wi-Fi injection repair Stage 2)
+
+    /// The bootstrap argv has to stay in step with the rolling-latest
+    /// pymobiledevice3 CLI. Live 2026-10-31 it silently rotted: the planner kept
+    /// sending `wifi-connections --state on` after the CLI had moved to a
+    /// positional `<on|off>`, so Wi-Fi preparation failed with nothing in the UI
+    /// to say why.
+    ///
+    /// `testWiFiPreparationCommandsMatchPymobiledevice3ColdStartFlow` above
+    /// compares the planner against a literal, so it pins what we *send* but can
+    /// never notice that the CLI stopped accepting it. This test asks the
+    /// installed CLI itself, in both directions:
+    ///   - the positional form the planner emits is the one the CLI documents,
+    ///     and the planner never emits the `--state` flag;
+    ///   - the drifted `--state on` form is rejected while parsing.
+    ///
+    /// Both invocations end in `--help`, so neither can reach a device: an
+    /// unknown option fails during parsing, and a known one would short-circuit
+    /// on help before any connection is attempted.
+    func testTheManagedRuntimeCliRejectsTheDriftedWifiConnectionsArgv() throws {
+        guard FileManager.default.isExecutableFile(atPath: PythonPathResolver.managedPythonPath) else {
+            throw XCTSkip("Managed Python runtime is unavailable")
+        }
+
+        // What the app sends: a positional state, never a --state flag.
+        let udid = "00000000-0000000000000001"
+        let commands = DevicePreparationPlanner.wifiBootstrapCommands(deviceId: udid)
+        guard let wifiConnections = commands.first else {
+            return XCTFail("the Wi-Fi bootstrap must start with a wifi-connections command")
+        }
+        XCTAssertFalse(
+            wifiConnections.contains("--state"),
+            "the planner must not emit the drifted flag form: \(wifiConnections)"
+        )
+        guard let subcommand = wifiConnections.firstIndex(of: "wifi-connections"),
+              wifiConnections.index(after: subcommand) < wifiConnections.endIndex else {
+            return XCTFail("wifi-connections must be followed by its positional state")
+        }
+        XCTAssertEqual(
+            wifiConnections[wifiConnections.index(after: subcommand)], "on",
+            "the state must be the positional `on`: \(wifiConnections)"
+        )
+
+        // What the CLI accepts: a positional <on|off>.
+        let help = Self.runManagedPythonParseOnly(
+            ["-m", "pymobiledevice3", "lockdown", "wifi-connections", "--help"]
+        )
+        XCTAssertEqual(help.status, 0, "wifi-connections --help should succeed:\n\(help.output)")
+        XCTAssertTrue(
+            help.output.contains("<on|off>"),
+            "the CLI should document a positional <on|off> state:\n\(help.output)"
+        )
+
+        // What the CLI refuses: the drifted flag form, rejected before any I/O.
+        let drifted = Self.runManagedPythonParseOnly(
+            ["-m", "pymobiledevice3", "lockdown", "wifi-connections", "--state", "on", "--help"]
+        )
+        XCTAssertNotEqual(
+            drifted.status, 0,
+            "--state must be rejected, but the CLI accepted it:\n\(drifted.output)"
+        )
+        XCTAssertTrue(
+            drifted.output.contains("No such option: --state"),
+            "expected a parse error naming --state:\n\(drifted.output)"
+        )
+    }
+
+    /// Runs the managed runtime with the app's hardened environment and returns
+    /// its exit status and combined output. Parse-only by construction: every
+    /// caller appends `--help`. The read end is drained and closed on every path
+    /// (the suite has hit an fd ceiling before).
+    private static func runManagedPythonParseOnly(
+        _ arguments: [String]
+    ) -> (status: Int32, output: String) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: PythonPathResolver.managedPythonPath)
+        process.arguments = arguments
+        process.environment = ProcessEnvironment.configured()
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+        process.standardInput = FileHandle.nullDevice
+        do {
+            try process.run()
+        } catch {
+            try? pipe.fileHandleForReading.close()
+            return (-1, "could not launch \(PythonPathResolver.managedPythonPath): \(error)")
+        }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        try? pipe.fileHandleForReading.close()
+        process.waitUntilExit()
+        return (process.terminationStatus, String(data: data, encoding: .utf8) ?? "")
+    }
+
     // MARK: - Prepare for Wi‑Fi leaves a RemotePairing record with the phone's altIRK
     //
     // Review 2026-11-03 issue 1: `lockdown remotepairing --pair` re-pairs only when
