@@ -434,6 +434,84 @@ final class TunnelStateMachineTests: XCTestCase {
         }
     }
 
+    // MARK: - Start from Error (defect 10, Wi-Fi injection repair Stage 2)
+
+    /// A user asking to start again while the tunnel sits in `.error` must be
+    /// honoured. Before the fix the pair fell through to `default:` and returned
+    /// `.invalidTransition`, so the only ways out of `.error` were stop or the
+    /// bounded recovery path — the documented start-from-error dead-end.
+    ///
+    /// The transition carries the stop half of stop -> idle -> start: leftover
+    /// processes are terminated before a new one is launched. It stays
+    /// user-initiated; it must not become an automatic retry (auto-recovery from
+    /// `.error` once produced a permanent "Connecting..." loop).
+    func testStartRequestedFromErrorIsAcceptedViaStopIdleStart() {
+        stateMachine.send(.startRequested(mode: .usb))
+        stateMachine.send(.errorOccurred("Device not found"))
+        XCTAssertEqual(stateMachine.currentState, .error("Device not found"))
+
+        let result = stateMachine.send(.startRequested(mode: .usb))
+
+        guard case .success(let newState, let actions) = result else {
+            return XCTFail("A start requested from .error must be accepted, got \(result)")
+        }
+        XCTAssertEqual(newState, .starting)
+        XCTAssertEqual(stateMachine.currentState, .starting)
+        XCTAssertTrue(actions.contains(.terminateProcesses),
+                      "the stop half of stop -> idle -> start must clear leftover processes")
+        XCTAssertTrue(actions.contains(.launchProcess(mode: .usb)),
+                      "the start half must launch the requested mode")
+    }
+
+    /// The retry budget belongs to automatic recovery, not to the user. An
+    /// explicit start from `.error` is accepted even once recovery is exhausted,
+    /// which is what distinguishes it from `.recoveryAttempted`.
+    func testStartRequestedFromErrorIsAcceptedEvenAfterRecoveryIsExhausted() {
+        stateMachine.send(.startRequested(mode: .usb))
+        stateMachine.send(.errorOccurred("Device not found"))
+
+        var exhausted = false
+        for _ in 0..<10 {
+            if case .invalidTransition = stateMachine.send(.recoveryAttempted) {
+                exhausted = true
+                break
+            }
+            stateMachine.send(.errorOccurred("Device not found"))
+        }
+        XCTAssertTrue(exhausted, "the recovery budget should run out")
+        XCTAssertEqual(stateMachine.currentState, .error("Device not found"))
+
+        guard case .success(let newState, _) = stateMachine.send(.startRequested(mode: .usb)) else {
+            return XCTFail("A user start must not be bounded by the recovery budget")
+        }
+        XCTAssertEqual(newState, .starting)
+    }
+
+    /// The error text stays on screen while the retry is in flight and is cleared
+    /// only once the tunnel actually comes up.
+    func testLastErrorStaysVisibleUntilAStartSucceeds() {
+        stateMachine.send(.startRequested(mode: .usb))
+        stateMachine.send(.errorOccurred("Device not found"))
+        XCTAssertEqual(stateMachine.lastError, "Device not found")
+
+        stateMachine.send(.startRequested(mode: .usb))
+        XCTAssertEqual(stateMachine.lastError, "Device not found",
+                       "the error must stay visible while the restart is in flight")
+
+        stateMachine.send(.processLaunched(pid: 4242))
+        XCTAssertEqual(stateMachine.lastError, "Device not found",
+                       "still visible until the connection is established")
+
+        let info = TunnelInfo(
+            rsdAddress: "127.0.0.1", rsdPort: 50000, mode: .usb,
+            interface: nil, processId: 4242
+        )
+        stateMachine.send(.connectionEstablished(info: info))
+
+        XCTAssertEqual(stateMachine.currentState, .running)
+        XCTAssertNil(stateMachine.lastError, "a successful start clears the error")
+    }
+
     // MARK: - Context Tests
 
     func testContextTracksActiveMode() {
