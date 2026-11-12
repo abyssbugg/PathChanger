@@ -518,6 +518,11 @@ final class TunnelStateMachine: ObservableObject {
             context.statusMessage = "\(context.activeMode?.rawValue ?? "Tunnel") active (RSD: \(info.rsdAddress):\(info.rsdPort))"
             context.retryCount = 0
             context.isRecovering = false
+            // The tunnel is up, so the previous failure is no longer current.
+            // A start from `.error` keeps `lastError` visible across the whole
+            // restart (defect 10); this is the one place that clears it, so the
+            // UI shows the old failure until the start actually succeeds.
+            context.lastError = nil
             return .success(
                 newState: .running,
                 actions: [
@@ -683,6 +688,39 @@ final class TunnelStateMachine: ObservableObject {
                 actions: [
                     .notifyStateChange(state: .idle),
                     .cleanupResources
+                ]
+            )
+
+        // A user asking to start again from `.error` (defect 10, Wi-Fi injection
+        // repair Stage 2). Without this case the pair fell through to `default:`
+        // and returned `.invalidTransition`, so the only ways out of `.error`
+        // were stop or the bounded recovery path — the start-from-error
+        // dead-end.
+        //
+        // This is stop -> idle -> start collapsed into one transition: leftover
+        // processes are terminated before the new one is launched. It is
+        // deliberately NOT `.recoveryAttempted`: it is user-initiated, so it is
+        // not bounded by the retry budget, and it never fires on its own.
+        // Automatic relaunch from `.error` is what produced the permanent
+        // "Connecting..." loop, so nothing here may be triggered without an
+        // explicit user action.
+        //
+        // `context.lastError` is deliberately left in place: the failure stays
+        // visible while the restart is in flight and is cleared only once the
+        // connection is established.
+        case (.error, .startRequested(let mode)):
+            let previousError = context.lastError
+            context.activeMode = mode
+            context.retryCount = 0
+            context.isRecovering = false
+            context.statusMessage = "Starting \(mode.rawValue) tunnel..."
+            return .success(
+                newState: .starting,
+                actions: [
+                    .logTransition(from: .error(previousError ?? ""), to: .starting, event: event),
+                    .terminateProcesses,
+                    .notifyStateChange(state: .starting),
+                    .launchProcess(mode: mode)
                 ]
             )
 
