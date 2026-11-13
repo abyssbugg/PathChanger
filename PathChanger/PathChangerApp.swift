@@ -1235,6 +1235,12 @@ class AppState: ObservableObject, LocationTerminationHandling {
             self?.helperConnectionReplaced(deviceId: deviceId)
         }
 
+        // A held helper connection is live evidence the phone is there, so discovery
+        // keeps its row through a successful poll that saw nothing else.
+        device.deviceManager.heldConnectionDeviceIdProvider = {
+            TunneldManager.shared.heldConnectionDeviceId
+        }
+
         if !usesScriptedInjector {
             bridgeEventTask = Task { [weak self, locationBridge] in
                 let events = await locationBridge.events()

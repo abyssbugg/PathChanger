@@ -1154,6 +1154,35 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
         }
     }
 
+    /// The device a helper connection is actually holding right now, or nil — the one
+    /// definition of that gate. Pure, so every lifecycle row is table-testable without
+    /// the singleton.
+    ///
+    /// Only `.running` qualifies. `.starting` and `.stopping` are transitioning, and
+    /// `.error` must not qualify even though it keeps the record: all three
+    /// `.running` -> `.error` transitions (health-check failure, process exit, error)
+    /// leave `context.tunnelInfo` populated, and `.processStopped` may never arrive,
+    /// so a record alone would outlive the session and preserve a dead device.
+    nonisolated static func heldConnectionDeviceId(state: TunnelState, info: TunnelInfo?) -> String? {
+        guard state == .running,
+              let info,
+              info.channel == .helperUserspace,
+              let deviceId = info.deviceId,
+              !deviceId.isEmpty else {
+            return nil
+        }
+        return deviceId
+    }
+
+    /// `heldConnectionDeviceId(state:info:)` over the live state. The context is
+    /// authoritative; the published copy is only a fallback. Read-only.
+    var heldConnectionDeviceId: String? {
+        Self.heldConnectionDeviceId(
+            state: stateMachine.currentState,
+            info: stateMachine.currentContext.tunnelInfo ?? tunnelInfo
+        )
+    }
+
     private var currentHelperConnection: (deviceId: String, transport: LocationTransport)? {
         guard let info = stateMachine.currentContext.tunnelInfo ?? tunnelInfo,
               info.channel == .helperUserspace,

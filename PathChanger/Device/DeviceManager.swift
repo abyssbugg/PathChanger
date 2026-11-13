@@ -513,6 +513,13 @@ class DeviceManager: ObservableObject {
         return try await self.runCommand(executable, arguments: arguments)
     }
 
+    /// The device a helper connection is currently holding, or nil. A held connection is
+    /// live evidence the phone is there, so discovery keeps its row through a successful
+    /// poll that no other source answered (an idle Wi-Fi phone drops out of usbmux and
+    /// Bonjour for seconds to minutes). AppState wires this to `TunneldManager`; the
+    /// default yields nil, which leaves discovery exactly as it was.
+    var heldConnectionDeviceIdProvider: () -> String? = { nil }
+
     // MARK: Tunnel State Observation (Task 31: Cache Race Condition Fix)
     private var tunnelStateObserver: AnyCancellable?
 
