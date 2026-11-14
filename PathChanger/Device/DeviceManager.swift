@@ -676,7 +676,8 @@ class DeviceManager: ObservableObject {
             knownWiFiDevices: knownWiFiDevices,
             mobdev2Devices: mobdev2Devices,
             usbmuxDevices: usbAttempt.devices,
-            mode: connectionMode
+            mode: connectionMode,
+            heldConnectionDeviceId: heldConnectionDeviceIdProvider()
         )
         let rawDeviceCount = knownWiFiDevices.count
             + mobdev2Devices.count
@@ -761,13 +762,19 @@ class DeviceManager: ObservableObject {
         knownWiFiDevices: [Device],
         mobdev2Devices: [Device],
         usbmuxDevices: [Device],
-        mode: ConnectionMode
+        mode: ConnectionMode,
+        heldConnectionDeviceId: String? = nil
     ) -> [Device] {
         let directUSBDevices = usbmuxDevices.filter { $0.connectionType == .usb }
         let directNetworkDevices = usbmuxDevices.filter { $0.connectionType == .wifi }
-        let liveDeviceIds = Set(
+        var liveDeviceIds = Set(
             (mobdev2Devices + usbmuxDevices).map(\.id)
         )
+        // A held helper connection is live evidence for exactly one id. It only
+        // corroborates a pairing record that a source already offers; it never adds a row.
+        if let heldConnectionDeviceId, !heldConnectionDeviceId.isEmpty {
+            liveDeviceIds.insert(heldConnectionDeviceId)
+        }
         let corroboratedKnownWiFiDevices = knownWiFiDevices.filter {
             liveDeviceIds.contains($0.id)
         }
@@ -801,17 +808,21 @@ class DeviceManager: ObservableObject {
     }
 
     #if DEBUG
+    /// With no explicit `heldConnectionDeviceId` the seam reads the provider, as
+    /// `refreshDevices()` does, so tests that set only the provider exercise the fold.
     func mergedDiscoverySourcesForTesting(
         knownWiFiDevices: [Device],
         mobdev2Devices: [Device],
         usbmuxDevices: [Device],
-        mode: ConnectionMode
+        mode: ConnectionMode,
+        heldConnectionDeviceId: String? = nil
     ) -> [Device] {
         mergeDiscoverySources(
             knownWiFiDevices: knownWiFiDevices,
             mobdev2Devices: mobdev2Devices,
             usbmuxDevices: usbmuxDevices,
-            mode: mode
+            mode: mode,
+            heldConnectionDeviceId: heldConnectionDeviceId ?? heldConnectionDeviceIdProvider()
         )
     }
     #endif
