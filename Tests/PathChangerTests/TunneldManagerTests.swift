@@ -676,11 +676,7 @@ final class TunneldManagerTests: XCTestCase {
         connector.connectError = nil
         await manager.reconnectTunnel(deviceId: nil)
 
-        try await waitUntil {
-            if self.manager.state == .running { return true }
-            if case .error = self.manager.state { return true }
-            return false
-        }
+        try await waitUntil { self.manager.state == .running }
         XCTAssertEqual(manager.state, .running, manager.lastError ?? "")
         XCTAssertEqual(connector.connectCalls.map(\.deviceId), [udid, udid])
         XCTAssertTrue(connector.disconnectCalls.isEmpty)
@@ -704,11 +700,7 @@ final class TunneldManagerTests: XCTestCase {
         connector.connectError = nil
         await manager.reconnectTunnel(deviceId: nil)
 
-        try await waitUntil {
-            if self.manager.state == .running { return true }
-            if case .error = self.manager.state { return true }
-            return false
-        }
+        try await waitUntil { self.manager.state == .running }
         XCTAssertEqual(manager.state, .running, manager.lastError ?? "")
         XCTAssertEqual(connector.connectCalls.map(\.deviceId), [firstUDID, secondUDID, secondUDID])
         XCTAssertTrue(connector.disconnectCalls.isEmpty)
