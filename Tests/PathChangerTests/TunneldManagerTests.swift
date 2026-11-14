@@ -1016,6 +1016,56 @@ final class TunneldManagerTests: XCTestCase {
         return (process.terminationStatus, String(data: data, encoding: .utf8) ?? "")
     }
 
+    // MARK: - Held helper connection gate (defect 2, Wi-Fi injection repair Stage 2)
+    //
+    // Discovery keeps a phone's row only while a helper connection is really held. The
+    // gate is one pure function so every lifecycle row is checked here without the
+    // singleton. Only `.running` qualifies: all three `.running` -> `.error` transitions
+    // keep `context.tunnelInfo`, and `.processStopped` may never arrive, so a record
+    // alone would keep a dead phone listed.
+
+    func testAHealthCheckFailureStopsReportingAHeldConnection() {
+        let udid = "00008130-0011223344556677"
+        let held = TunnelInfo(
+            rsdAddress: "", rsdPort: 0, mode: .wifi, interface: nil, processId: 4242,
+            channel: .helperUserspace, deviceId: udid
+        )
+
+        XCTAssertEqual(TunneldManager.heldConnectionDeviceId(state: .running, info: held), udid,
+                       "a running helper connection is held")
+
+        let notHeld: [(TunnelState, String)] = [
+            (.error("Health check failed"), "a health-check failure keeps the record but ends the connection"),
+            (.error("Process exited"), "a process exit lands in .error with the record retained"),
+            (.error("Connection timeout"), "a start that timed out inherits a stale record"),
+            (.starting, "transitioning: a restart still carries the previous session's record"),
+            (.stopping, "transitioning: a stop is in progress"),
+            (.idle, "nothing is held while idle"),
+        ]
+        for (state, reason) in notHeld {
+            XCTAssertNil(TunneldManager.heldConnectionDeviceId(state: state, info: held),
+                         "\(state): \(reason)")
+        }
+
+        var external = held
+        external.channel = .rsdEndpoint
+        XCTAssertNil(TunneldManager.heldConnectionDeviceId(state: .running, info: external),
+                     "an RSD endpoint is not a helper-held connection")
+
+        var anonymous = held
+        anonymous.deviceId = nil
+        XCTAssertNil(TunneldManager.heldConnectionDeviceId(state: .running, info: anonymous),
+                     "a connection with no device id names no phone")
+
+        var blank = held
+        blank.deviceId = ""
+        XCTAssertNil(TunneldManager.heldConnectionDeviceId(state: .running, info: blank),
+                     "an empty device id names no phone")
+
+        XCTAssertNil(TunneldManager.heldConnectionDeviceId(state: .running, info: nil),
+                     "no record, no held connection")
+    }
+
     // MARK: - Prepare for Wi‑Fi leaves a RemotePairing record with the phone's altIRK
     //
     // Review 2026-11-03 issue 1: `lockdown remotepairing --pair` re-pairs only when

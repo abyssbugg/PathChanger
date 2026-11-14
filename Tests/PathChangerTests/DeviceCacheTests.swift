@@ -235,6 +235,190 @@ final class DeviceCacheTests: XCTestCase {
         let cachedDevices = await cache.getAllCachedDevices()
         XCTAssertLessThanOrEqual(cachedDevices.count, 3, "Cache should not exceed maxEntries")
     }
+
+    // MARK: - Held helper connection keeps a Wi-Fi phone discoverable (defect 2)
+    //
+    // An idle Wi-Fi phone drops out of usbmux and Bonjour for seconds to minutes while
+    // the helper still holds its connection. A successful poll that saw nothing then
+    // emptied the device list and dropped the selection, so the GUI lost the phone the
+    // app was still talking to. A held connection is live evidence and corroborates the
+    // pairing record; nothing else about discovery changes.
+
+    private static let heldPhoneUDID = "00008130-0011223344556677"
+
+    private static func heldPhone(
+        id: String = heldPhoneUDID,
+        connectionType: ConnectionType = .wifi
+    ) -> Device {
+        Device(
+            id: id,
+            displayName: "iPhone",
+            connectionType: connectionType,
+            productType: "iPhone17,1",
+            productVersion: "27.2",
+            deviceName: "iPhone"
+        )
+    }
+
+    /// A manager seeded as though the phone were already found and selected.
+    @MainActor
+    private static func managerHolding(_ phone: Device) -> DeviceManager {
+        let manager = DeviceManager(startBackgroundServices: false)
+        manager.stopAutoRefresh()
+        manager.connectionMode = .wifi
+        manager.devices = [phone]
+        manager.selectedDevice = phone
+        manager.connectionState = .connected
+        return manager
+    }
+
+    @MainActor
+    func testAHeldHelperConnectionKeepsThePhoneThroughAnEmptyUsbmuxPoll() {
+        let phone = Self.heldPhone()
+        let manager = Self.managerHolding(phone)
+        manager.heldConnectionDeviceIdProvider = { Self.heldPhoneUDID }
+
+        // The poll succeeded and saw nothing: no usbmux row, no Bonjour advert, only the
+        // pairing record. The held connection is the live evidence.
+        let merged = manager.mergedDiscoverySourcesForTesting(
+            knownWiFiDevices: [phone],
+            mobdev2Devices: [],
+            usbmuxDevices: [],
+            mode: .wifi
+        )
+        manager.commitDiscoverySnapshotForTesting(
+            merged,
+            scanSucceeded: true,
+            generation: 1,
+            latestGeneration: 1,
+            errorMessage: nil
+        )
+
+        XCTAssertEqual(manager.devices.map(\.id), [Self.heldPhoneUDID],
+                       "the held connection corroborates the pairing record, so exactly one row survives")
+        XCTAssertEqual(manager.selectedDevice?.id, Self.heldPhoneUDID, "the selection must survive too")
+        XCTAssertNotEqual(manager.connectionState, .disconnected,
+                          "nothing disconnected: the helper connection is still open")
+    }
+
+    @MainActor
+    func testThePhoneIsPrunedOnceTheHeldConnectionIsGone() {
+        let phone = Self.heldPhone()
+        let manager = Self.managerHolding(phone)
+        manager.heldConnectionDeviceIdProvider = { nil }
+
+        let merged = manager.mergedDiscoverySourcesForTesting(
+            knownWiFiDevices: [phone],
+            mobdev2Devices: [],
+            usbmuxDevices: [],
+            mode: .wifi
+        )
+        manager.commitDiscoverySnapshotForTesting(
+            merged,
+            scanSucceeded: true,
+            generation: 1,
+            latestGeneration: 1,
+            errorMessage: nil
+        )
+
+        XCTAssertTrue(manager.devices.isEmpty,
+                      "retention is not blanket: with no held connection a pairing record alone is not evidence")
+    }
+
+    @MainActor
+    func testRetentionDoesNotInventADeviceNoSourceOffers() {
+        let manager = Self.managerHolding(Self.heldPhone())
+        manager.heldConnectionDeviceIdProvider = { Self.heldPhoneUDID }
+
+        let merged = manager.mergedDiscoverySourcesForTesting(
+            knownWiFiDevices: [],
+            mobdev2Devices: [],
+            usbmuxDevices: [],
+            mode: .wifi
+        )
+
+        XCTAssertTrue(merged.isEmpty,
+                      "retention corroborates an id a source already offers; it never synthesises a row")
+    }
+
+    @MainActor
+    func testAHeldConnectionStillCollapsesToOneCanonicalRow() {
+        // The four-rows gotcha: one phone arrives under several discovery identifiers
+        // (UDID plus endpoint ids). Retention must not defeat the dedup.
+        let phone = Self.heldPhone()
+        let endpointAlias = Self.heldPhone(id: "192.168.1.20", connectionType: .wifi)
+        let manager = Self.managerHolding(phone)
+        manager.heldConnectionDeviceIdProvider = { Self.heldPhoneUDID }
+
+        let merged = manager.mergedDiscoverySourcesForTesting(
+            knownWiFiDevices: [phone],
+            mobdev2Devices: [phone, endpointAlias],
+            usbmuxDevices: [],
+            mode: .wifi
+        )
+
+        XCTAssertEqual(merged.map(\.id), [Self.heldPhoneUDID],
+                       "the endpoint alias collapses into the canonical UDID row")
+    }
+
+    @MainActor
+    func testAPhoneIsNotRetainedAfterAHealthCheckFailure() {
+        // Requirement 5, proved on a real state machine rather than assumed. All three
+        // `.running` -> `.error` transitions keep `context.tunnelInfo`, and
+        // `.processStopped` may never arrive when the helper process is still alive, so
+        // a record alone would preserve a dead device for ever.
+        let phone = Self.heldPhone()
+        let manager = Self.managerHolding(phone)
+
+        let machine = TunnelStateMachine()
+        machine.testModeEnabled = true
+        let info = TunnelInfo(
+            rsdAddress: "",
+            rsdPort: 0,
+            mode: .wifi,
+            interface: nil,
+            processId: 4242,
+            channel: .helperUserspace,
+            deviceId: Self.heldPhoneUDID
+        )
+        machine.send(.startRequested(mode: .wifi))
+        machine.send(.processLaunched(pid: 4242))
+        machine.send(.connectionEstablished(info: info))
+        XCTAssertEqual(machine.currentState, .running, "precondition: the connection is held")
+
+        machine.send(.healthCheckFailed)
+        guard case .error = machine.currentState else {
+            return XCTFail("expected .error after a health-check failure, got \(machine.currentState)")
+        }
+        XCTAssertNotNil(machine.currentContext.tunnelInfo,
+                        "precondition: the record is retained, which is exactly the stale condition")
+
+        manager.heldConnectionDeviceIdProvider = {
+            TunneldManager.heldConnectionDeviceId(
+                state: machine.currentState,
+                info: machine.currentContext.tunnelInfo
+            )
+        }
+        XCTAssertNil(manager.heldConnectionDeviceIdProvider(),
+                     "a retained record in .error is not a held connection")
+
+        let merged = manager.mergedDiscoverySourcesForTesting(
+            knownWiFiDevices: [phone],
+            mobdev2Devices: [],
+            usbmuxDevices: [],
+            mode: .wifi
+        )
+        manager.commitDiscoverySnapshotForTesting(
+            merged,
+            scanSucceeded: true,
+            generation: 1,
+            latestGeneration: 1,
+            errorMessage: nil
+        )
+
+        XCTAssertFalse(manager.devices.contains(where: { $0.id == Self.heldPhoneUDID }),
+                       "the phone must be pruned once the connection is no longer held")
+    }
 }
 
 // MARK: - DeviceManager Cache Integration Tests
