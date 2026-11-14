@@ -830,7 +830,11 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
         }
 
         lastError = nil
-        lastStartDeviceId = deviceId
+        // Remember only a usable phone: a Start with no (or no valid) device must not erase
+        // the phone Reconnect and the automatic reconnector use. Another valid phone replaces it.
+        if let deviceId, ArgumentSanitizer.isValidDeviceUDID(deviceId) {
+            lastStartDeviceId = deviceId
+        }
 
         let mode = preferredMode
 
