@@ -657,6 +657,35 @@ final class TunneldManagerTests: XCTestCase {
         XCTAssertTrue(connector.disconnectCalls.isEmpty)
     }
 
+    /// D3 (Stage 2): a Start with no phone selected must not erase the phone Reconnect would use.
+    /// Reconnect is rebuilt from the tracked session identity, not from a selection that went away.
+    func testAStartWithoutADeviceKeepsTheRememberedDeviceForReconnect() async throws {
+        let connector = try installFakeConnector(mode: .wifi)
+        let udid = "00008130-000C5144019A001C"
+        connector.connectError = PersistentLocationBridge.PersistentBridgeError.bridgeError("offline")
+        await manager.startTunnel(deviceId: udid)
+        try await waitUntil { if case .error = self.manager.state { return true }; return false }
+        XCTAssertEqual(manager.reconnectDeviceId, udid)
+
+        await manager.startTunnel(deviceId: nil)
+
+        try await waitUntil { if case .error = self.manager.state { return true }; return false }
+        XCTAssertTrue((manager.lastError ?? "").lowercased().contains("device"), manager.lastError ?? "")
+        XCTAssertEqual(manager.reconnectDeviceId, udid, "a Start without a device erased the remembered phone")
+
+        connector.connectError = nil
+        await manager.reconnectTunnel(deviceId: nil)
+
+        try await waitUntil {
+            if self.manager.state == .running { return true }
+            if case .error = self.manager.state { return true }
+            return false
+        }
+        XCTAssertEqual(manager.state, .running, manager.lastError ?? "")
+        XCTAssertEqual(connector.connectCalls.map(\.deviceId), [udid, udid])
+        XCTAssertTrue(connector.disconnectCalls.isEmpty)
+    }
+
     func testAutomaticStartWaitsOnlyBrieflyForAnAbsentPhone() async throws {
         let connector = try installFakeConnector(mode: .wifi)
         manager.liftStopLatch() // no Stop since the loss
