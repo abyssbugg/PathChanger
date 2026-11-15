@@ -703,7 +703,7 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
 
     /// A Stop of the helper connection closes it in the background; quit, restart,
     /// adoption and AppState await it. The task reports whether the close was confirmed.
-    private var helperStop: (deviceId: String, task: Task<Bool, Never>)?
+    private var helperStop: (deviceIds: Set<String>, task: Task<Bool, Never>)?
 
     /// Called when Start replaced a stalled helper connection, which ended any location
     /// held on it, so AppState can report the loss and re-apply.
@@ -711,7 +711,7 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
 
     /// The in-flight close started by Stop for `deviceId`, if any.
     func pendingHelperStop(for deviceId: String) -> Task<Bool, Never>? {
-        guard let helperStop, helperStop.deviceId == deviceId else { return nil }
+        guard let helperStop, helperStop.deviceIds.contains(deviceId) else { return nil }
         return helperStop.task
     }
 
@@ -839,8 +839,162 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
     /// Device IDs DeviceManager already knows, for matching held-session hashes (C1).
     var candidateDeviceIDs: () -> [String] = { [] }
 
-    /// RED overlay: behaviour-neutral stub, replaced by the U1 fix.
-    func retryStopDisconnect() async {}
+    /// Bumped by every Stop, Retry and Start: a disconnect result whose number is no
+    /// longer current is not reported (a later Stop, Retry or Start owns the outcome).
+    private var stopDisconnectGeneration: UInt64 = 0
+    /// Set while a user Retry Disconnect runs; a second press is refused, not queued.
+    private var isRetryingStopDisconnect = false
+    /// Adoption refused while latched is logged once per latch.
+    private var hasLoggedLatchedAdoptionRefusal = false
+
+    /// The devices a Stop or Retry closes: the distinct valid UDIDs from the helper
+    /// connection, the remembered phone and the active location, plus the helper's held
+    /// sessions matched by hash against `candidateDeviceIDs` (r6 sources 1-4). Held
+    /// sessions are read when the helper is attached, or when candidates could match
+    /// them. `unmatchedSessions` is true when a held session matched no known phone.
+    private func identifyStopDevices() -> (ids: [String], unmatchedSessions: Bool) {
+        var ids: [String] = []
+        func add(_ id: String?) {
+            guard let id, ArgumentSanitizer.isValidDeviceUDID(id), !ids.contains(id) else { return }
+            ids.append(id)
+        }
+        add(currentHelperConnection?.deviceId)
+        add(reconnectDeviceId)
+        add(connector.activeLocationDeviceId)
+        let attached = connector.helperProcessIdentifierIfRunning() != nil
+        let candidates = candidateDeviceIDs().filter { ArgumentSanitizer.isValidDeviceUDID($0) }
+        var unmatchedSessions = false
+        if attached || !candidates.isEmpty {
+            for hash in Set(connector.heldSessionDeviceHashes) {
+                if ids.contains(where: { ManagedLocationHelperSession.deviceIDHash($0) == hash }) { continue }
+                if let match = candidates.first(where: { ManagedLocationHelperSession.deviceIDHash($0) == hash }) {
+                    add(match)
+                } else {
+                    unmatchedSessions = true
+                }
+            }
+        }
+        return (ids, unmatchedSessions)
+    }
+
+    private func stopTransport(for deviceId: String) -> LocationTransport {
+        if let helper = currentHelperConnection, helper.deviceId == deviceId { return helper.transport }
+        return preferredMode == .usb ? .usb : .wifi
+    }
+
+    /// Record a finished disconnect, unless a later Stop, Retry or Start owns the outcome.
+    private func finishStopDisconnect(generation: UInt64, ids: [String], allConfirmed: Bool, unmatchedSessions: Bool) {
+        guard generation == stopDisconnectGeneration else { return }
+        if !allConfirmed {
+            stopDisconnect = .failed(ids)
+            Logger.info("[Tunnel] Stop: disconnection not confirmed", category: .device)
+        } else if unmatchedSessions {
+            stopDisconnect = .unidentified
+            Logger.info("[Tunnel] Stop: a held session matches no known phone", category: .device)
+        } else {
+            stopDisconnect = .confirmed(ids)
+        }
+    }
+
+    /// Stop's single disconnect per identified device (P1). Never attaches the helper.
+    private func beginStopDisconnect() {
+        stopDisconnectGeneration &+= 1
+        let generation = stopDisconnectGeneration
+        hasLoggedLatchedAdoptionRefusal = false
+        let found = identifyStopDevices()
+        let attached = connector.helperProcessIdentifierIfRunning() != nil
+        guard !found.ids.isEmpty else {
+            // Positive evidence only: an attached helper holding no session (Step 0 (i):
+            // without attach, `hasRecordedHeldSessions == false` is not reliable).
+            let nothingHeld = attached && !found.unmatchedSessions
+                && connector.heldSessionDeviceHashes.isEmpty && !connector.hasRecordedHeldSessions
+            stopDisconnect = nothingHeld ? .nothingHeld : .unidentified
+            if !nothingHeld { Logger.info("[Tunnel] Stop: no connection could be identified", category: .device) }
+            return
+        }
+        guard attached else {
+            // PLB's disconnect answers true without asking when no helper is attached.
+            stopDisconnect = .notAsked(found.ids)
+            Logger.info("[Tunnel] Stop: the helper is not attached; disconnection not asked", category: .device)
+            return
+        }
+        let connector = connector
+        let ids = found.ids
+        let unmatchedSessions = found.unmatchedSessions
+        let transports = Dictionary(uniqueKeysWithValues: ids.map { ($0, stopTransport(for: $0)) })
+        // Block first, synchronously: an update dequeued after this point must not
+        // reopen the connection the Stop is closing.
+        for id in ids { connector.suspendLocationCommands(for: id) }
+        stopDisconnect = .pending(ids)
+        let previous = helperStop?.task
+        helperStop = (Set(ids), Task { @MainActor [weak self] in
+            _ = await previous?.value
+            var allConfirmed = true
+            for id in ids where !(await connector.disconnectDevice(id, transport: transports[id] ?? .wifi)) {
+                allConfirmed = false
+            }
+            self?.finishStopDisconnect(generation: generation, ids: ids, allConfirmed: allConfirmed,
+                                       unmatchedSessions: unmatchedSessions)
+            return allConfirmed
+        })
+    }
+
+    /// A user Retry Disconnect (H3, H4): one bounded attempt per press, at most
+    /// `retryDisconnectBudget` per latch. It waits for any outstanding disconnect first,
+    /// then checks its guards; a refused Retry consumes no budget. It may attach to or
+    /// launch the unprivileged helper, but never starts a tunnel, never lifts the latch
+    /// and never adopts. User call sites only: nothing retries in the background (P3).
+    func retryStopDisconnect() async {
+        guard !isRetryingStopDisconnect else {
+            Logger.info("[Tunnel] Retry Disconnect refused: one is already running", category: .device)
+            return
+        }
+        isRetryingStopDisconnect = true
+        defer { isRetryingStopDisconnect = false }
+        _ = await helperStop?.task.value
+        guard isStoppedByUser,
+              let outcome = stopDisconnect, outcome.isUnconfirmed,
+              retryDisconnectAttemptsRemaining > 0 else {
+            Logger.info("[Tunnel] Retry Disconnect refused: nothing unconfirmed to retry", category: .device)
+            return
+        }
+        retryDisconnectAttemptsRemaining -= 1
+        stopDisconnectGeneration &+= 1
+        let generation = stopDisconnectGeneration
+        guard await connector.attachHelperIfNeeded() else {
+            Logger.info("[Tunnel] Retry Disconnect: the helper could not be attached", category: .device)
+            return
+        }
+        guard generation == stopDisconnectGeneration, isStoppedByUser else { return }
+        let found = identifyStopDevices()
+        guard !found.ids.isEmpty else {
+            stopDisconnect = connector.heldSessionDeviceHashes.isEmpty ? .nothingHeld : .unidentified
+            return
+        }
+        let connector = connector
+        let ids = found.ids
+        let unmatchedSessions = found.unmatchedSessions
+        let transports = Dictionary(uniqueKeysWithValues: ids.map { ($0, stopTransport(for: $0)) })
+        stopDisconnect = .pending(ids)
+        // Registered in the same slot as Stop's, chained behind it: disconnects never overlap.
+        let previous = helperStop?.task
+        let task = Task { @MainActor [weak self] in
+            _ = await previous?.value
+            var allConfirmed = true
+            for id in ids {
+                let transport = transports[id] ?? .wifi
+                // The attached helper reports no connection: nothing is held to close.
+                guard await connector.deviceConnectionStatus(id, transport: transport) == .connected else { continue }
+                connector.suspendLocationCommands(for: id)
+                if !(await connector.disconnectDevice(id, transport: transport)) { allConfirmed = false }
+            }
+            self?.finishStopDisconnect(generation: generation, ids: ids, allConfirmed: allConfirmed,
+                                       unmatchedSessions: unmatchedSessions)
+            return allConfirmed
+        }
+        helperStop = (Set(ids), task)
+        _ = await task.value
+    }
 
     /// Start the tunnel in the preferred mode. There is no fallback to another mode.
     func startTunnel(deviceId: String? = nil) async {
@@ -850,6 +1004,10 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
     private func startTunnel(deviceId: String?, visibilityWait: DeviceVisibilityWait) async {
         // An explicit Start (or Move) is the only thing that lifts Stop's hold.
         isStoppedByUser = false
+        // P6: a deliberate Start also ends the Stop's disconnect outcome and its Retry budget.
+        stopDisconnectGeneration &+= 1
+        stopDisconnect = nil
+        retryDisconnectAttemptsRemaining = Self.retryDisconnectBudget
         // An explicit Start after a failure begins again: the state machine has no
         // error -> starting transition, so Start used to do nothing at all.
         if case .error = stateMachine.currentState {
@@ -891,6 +1049,8 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
 
     /// Stop the tunnel
     func stopTunnel() {
+        // H3: the Retry budget is per latch; a Stop that starts a new latch renews it.
+        if !isStoppedByUser { retryDisconnectAttemptsRemaining = Self.retryDisconnectBudget }
         isStoppedByUser = true
         stopTunnel(disconnectHelper: true)
         // From idle the state machine ignores the Stop: the reconnect learns of it here.
@@ -905,16 +1065,8 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
 
         // The helper connection has no process here; closing it is the stop. It ends
         // any location held over it (the Stop button confirms that first).
-        if disconnectHelper, let helper = currentHelperConnection {
-            let connector = connector
-            // Block first, synchronously: an update dequeued after this point must not
-            // reopen the connection the Stop is closing.
-            connector.suspendLocationCommands(for: helper.deviceId)
-            let previous = helperStop?.task
-            helperStop = (helper.deviceId, Task { @MainActor in
-                _ = await previous?.value
-                return await connector.disconnectDevice(helper.deviceId, transport: helper.transport)
-            })
+        if disconnectHelper {
+            beginStopDisconnect()
         }
 
         // Send stop event to state machine
@@ -1358,7 +1510,7 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
             _ = await previous?.value
             return await connector.disconnectDevice(deviceId, transport: transport)
         }
-        helperStop = (deviceId, close)
+        helperStop = ([deviceId], close)
         _ = await close.value
     }
 
@@ -1367,6 +1519,8 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
     func adoptHelperConnectionIfPresent(deviceId: String, transport: LocationTransport) async {
         // A Stop's disconnect may still be in flight; never re-adopt what it is closing.
         _ = await helperStop?.task.value
+        // P3: while Stop's latch holds, nothing re-adopts what the Stop asked to close.
+        guard !isStoppedByUser else { return logLatchedAdoptionRefusal() }
         guard Self.mayAdoptHelperConnection(from: stateMachine.currentState),
               ArgumentSanitizer.isValidDeviceUDID(deviceId),
               let helperPID = connector.helperProcessIdentifierIfRunning() else {
@@ -1375,6 +1529,7 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
         guard await connector.deviceConnectionStatus(deviceId, transport: transport) == .connected else {
             return
         }
+        guard !isStoppedByUser else { return logLatchedAdoptionRefusal() }
         guard Self.mayAdoptHelperConnection(from: stateMachine.currentState) else { return }
         if case .error = stateMachine.currentState {
             // Recovery reconnected through the helper after a health failure: report
@@ -1389,6 +1544,12 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
         lastStartDeviceId = deviceId
         stateMachine.send(.connectionEstablished(info: info))
         Logger.info("[Tunnel] Adopted the location helper's open device connection", category: .device)
+    }
+
+    private func logLatchedAdoptionRefusal() {
+        guard !hasLoggedLatchedAdoptionRefusal else { return }
+        hasLoggedLatchedAdoptionRefusal = true
+        Logger.info("[Tunnel] Not adopting the helper connection: Stop is still in effect", category: .device)
     }
 
     /// True only when usbmux lists a USB attachment (not Network).
