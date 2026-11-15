@@ -368,8 +368,10 @@ final class TunneldManagerTests: XCTestCase {
         await manager.startTunnel(deviceId: udid)
 
         try await waitUntil { self.manager.state == .idle }
-        try await waitUntil { connector.disconnectCalls.count == 1 }
-        XCTAssertEqual(connector.disconnectCalls, [FakeDeviceConnector.Call(deviceId: udid, transport: .wifi)])
+        // G5 (r6 source 2): Stop itself closes the remembered phone, then the connect that
+        // finished after Stop is closed too; it is never left behind.
+        try await waitUntil { connector.disconnectCalls.count == 2 }
+        XCTAssertEqual(connector.disconnectCalls, Array(repeating: FakeDeviceConnector.Call(deviceId: udid, transport: .wifi), count: 2))
     }
 
     func testALateConnectNeverClosesAConnectionAHeldLocationUses() async throws {
@@ -495,6 +497,7 @@ final class TunneldManagerTests: XCTestCase {
         // After Move (the helper opens the connection on demand) or a Preserve
         // relaunch, the tunnel pill must report the connection that really exists.
         let connector = try installFakeConnector(mode: .wifi)
+        manager.liftStopLatch() // a fresh launch: no Stop pressed (G5: adoption refuses while latched)
         connector.status = .connected
         let udid = "00008130-000C5144019A001C"
 
@@ -563,6 +566,7 @@ final class TunneldManagerTests: XCTestCase {
         // D4 G1: a device the helper is not running for is never adopted, and adoption
         // neither probes nor opens a connection.
         let connector = try installFakeConnector(mode: .wifi)
+        manager.liftStopLatch() // unlatched, so the helper check (not the G5 latch) refuses
         connector.status = .connected
         connector.helperRunning = false
 
@@ -844,6 +848,7 @@ final class TunneldManagerTests: XCTestCase {
             guard let self else { return }
             self.manager.stopTunnel()
             self.manager.liftStopLatch() // later suites start unlatched
+            self.manager.candidateDeviceIDs = { [] }
             self.manager.deviceConnector = nil
             self.manager.preferredMode = previousMode
             self.manager.deviceVisibilityWait = .standard
@@ -865,6 +870,434 @@ final class TunneldManagerTests: XCTestCase {
 
         try await waitUntil { self.manager.state == .running }
         XCTAssertFalse(manager.isStoppedByUser)
+    }
+
+    // MARK: - G5: Stop disconnect outcome, latch-guarded adoption, user Retry (scope r6)
+
+    private static let g5Phone = "00008130-000C5144019A001C"
+    private static let g5Other = "00008130-000A11112222333C"
+    private static let g5Inherited = "00008130-000B44445555666C"
+
+    private func g5Hash(_ udid: String) -> String { ManagedLocationHelperSession.deviceIDHash(udid) }
+
+    /// No phone remembered from an earlier test on the shared manager (no TM target).
+    private func g5ForgetRememberedDevice() throws {
+        #if DEBUG
+        manager.forgetRememberedDeviceForTesting()
+        #else
+        throw XCTSkip("needs the DEBUG test seam")
+        #endif
+    }
+
+    /// Start a live helper connection for the phone, then press Stop with `results`.
+    private func g5StopALiveConnection(results: [Bool]) async throws -> FakeDeviceConnector {
+        let connector = try installFakeConnector(mode: .wifi)
+        await manager.startTunnel(deviceId: Self.g5Phone)
+        try await waitUntil { self.manager.state == .running }
+        connector.disconnectResults = results
+        manager.stopTunnel()
+        _ = await manager.pendingHelperStop(for: Self.g5Phone)?.value
+        return connector
+    }
+
+    /// H4: a Retry never starts a tunnel.
+    private func g5AssertNoTunnelStarted(_ connector: FakeDeviceConnector, connectsBefore: Int,
+                                         file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(connector.connectCalls.count, connectsBefore, "Retry opened a connection", file: file, line: line)
+        XCTAssertEqual(manager.lifecycleState, .idle, "Retry changed the tunnel state", file: file, line: line)
+        XCTAssertNil(manager.tunnelInfo, file: file, line: line)
+        XCTAssertTrue(manager.isStoppedByUser, "Retry lifted the latch", file: file, line: line)
+    }
+
+    // T1
+    func testAFailedStopDisconnectKeepsTheLatchAndPollsNeverReadopt() async throws {
+        let connector = try await g5StopALiveConnection(results: [false])
+        XCTAssertEqual(manager.stopDisconnect, .failed([Self.g5Phone]))
+        XCTAssertTrue(manager.isStoppedByUser)
+        connector.status = .connected // the helper still reports the connection
+        for _ in 0..<3 {
+            await manager.adoptHelperConnectionIfPresent(deviceId: Self.g5Phone, transport: .wifi)
+        }
+        XCTAssertEqual(manager.lifecycleState, .idle, "a poll re-adopted a connection Stop asked to close")
+        XCTAssertNil(manager.tunnelInfo)
+        XCTAssertEqual(connector.disconnectCalls.map(\.deviceId), [Self.g5Phone], "P1: one disconnect only")
+    }
+
+    // T2
+    func testAConfirmedStopIsNotUndoneByAStaleConnectedStatus() async throws {
+        let connector = try await g5StopALiveConnection(results: [true])
+        XCTAssertEqual(manager.stopDisconnect, .confirmed([Self.g5Phone]))
+        connector.status = .connected
+        await manager.adoptHelperConnectionIfPresent(deviceId: Self.g5Phone, transport: .wifi)
+        XCTAssertEqual(manager.lifecycleState, .idle)
+        XCTAssertNil(manager.tunnelInfo)
+    }
+
+    // T3
+    func testStopReconnectingDisconnectsTheRememberedPhoneOnceAndNeverAdopts() async throws {
+        let connector = try installFakeConnector(mode: .wifi)
+        manager.deviceVisibilityWait = .init(timeout: 0.1, interval: 0.02)
+        connector.connectError = PersistentLocationBridge.PersistentBridgeError.bridgeError("offline")
+        await manager.startTunnel(deviceId: Self.g5Phone) // fails: only the remembered phone is known
+        try await waitUntil { if case .error = self.manager.state { return true }; return false }
+        XCTAssertEqual(manager.reconnectDeviceId, Self.g5Phone)
+
+        manager.stopTunnel()
+        _ = await manager.pendingHelperStop(for: Self.g5Phone)?.value
+
+        XCTAssertEqual(connector.disconnectCalls.map(\.deviceId), [Self.g5Phone])
+        XCTAssertTrue(connector.suspendedDevices.contains(Self.g5Phone))
+        XCTAssertEqual(manager.stopDisconnect, .confirmed([Self.g5Phone]))
+        connector.status = .connected
+        await manager.adoptHelperConnectionIfPresent(deviceId: Self.g5Phone, transport: .wifi)
+        XCTAssertEqual(manager.lifecycleState, .idle)
+    }
+
+    // T4 (+ T12)
+    func testRetryAfterAFailedStopConfirmsAndKeepsTheLatch() async throws {
+        let connector = try await g5StopALiveConnection(results: [false, true])
+        let connects = connector.connectCalls.count
+        XCTAssertEqual(manager.retryDisconnectAttemptsRemaining, 3)
+
+        await manager.retryStopDisconnect()
+
+        XCTAssertEqual(manager.stopDisconnect, .confirmed([Self.g5Phone]))
+        XCTAssertEqual(connector.disconnectCalls.map(\.deviceId), [Self.g5Phone, Self.g5Phone])
+        XCTAssertEqual(manager.retryDisconnectAttemptsRemaining, 2)
+        g5AssertNoTunnelStarted(connector, connectsBefore: connects)
+        connector.status = .connected
+        await manager.adoptHelperConnectionIfPresent(deviceId: Self.g5Phone, transport: .wifi)
+        XCTAssertEqual(manager.lifecycleState, .idle, "Retry must not re-enable adoption")
+    }
+
+    // T5 (+ T12)
+    func testRetryIsLimitedToThreeAttemptsPerLatch() async throws {
+        let connector = try await g5StopALiveConnection(results: [false, false, false, false, false])
+        let connects = connector.connectCalls.count
+        for _ in 0..<4 { await manager.retryStopDisconnect() }
+
+        XCTAssertEqual(connector.disconnectCalls.count, 4, "the Stop plus exactly three Retries")
+        XCTAssertEqual(manager.stopDisconnect, .failed([Self.g5Phone]), "P5: still unconfirmed")
+        XCTAssertEqual(manager.retryDisconnectAttemptsRemaining, 0)
+        g5AssertNoTunnelStarted(connector, connectsBefore: connects)
+    }
+
+    // T5b (review C1): the budget is per latch. A repeated Stop within the same latch keeps
+    // the remaining budget; only a Stop that starts a new latch renews it.
+    func testARepeatedStopWithinTheSameLatchDoesNotRenewTheRetryBudget() async throws {
+        let connector = try await g5StopALiveConnection(results: [false, false, false])
+        await manager.retryStopDisconnect()
+        XCTAssertEqual(manager.retryDisconnectAttemptsRemaining, 2)
+        XCTAssertTrue(manager.isStoppedByUser)
+
+        manager.stopTunnel() // pressed again while still latched: the same latch
+        _ = await manager.pendingHelperStop(for: Self.g5Phone)?.value
+        XCTAssertTrue(manager.isStoppedByUser)
+        XCTAssertEqual(manager.stopDisconnect, .failed([Self.g5Phone]))
+        XCTAssertEqual(manager.retryDisconnectAttemptsRemaining, 2, "a repeated Stop renewed the budget")
+
+        // A new latch: lifted without a Start (U1 Move path; U2 removes liftStopLatch), then Stop.
+        manager.liftStopLatch()
+        XCTAssertEqual(manager.retryDisconnectAttemptsRemaining, 2, "lifting alone must not renew")
+        connector.disconnectResults = [false]
+        manager.stopTunnel()
+        _ = await manager.pendingHelperStop(for: Self.g5Phone)?.value
+        XCTAssertTrue(manager.isStoppedByUser)
+        XCTAssertEqual(manager.retryDisconnectAttemptsRemaining, 3, "a new latch renews the budget")
+    }
+
+    // T6
+    func testRetryIsRefusedWhenUnlatchedConfirmedNothingHeldOrAlreadyRunning() async throws {
+        // Unlatched: a running tunnel after an explicit Start.
+        var connector = try installFakeConnector(mode: .wifi)
+        await manager.startTunnel(deviceId: Self.g5Phone)
+        try await waitUntil { self.manager.state == .running }
+        await manager.retryStopDisconnect()
+        XCTAssertTrue(connector.disconnectCalls.isEmpty, "unlatched")
+        XCTAssertEqual(connector.attachCalls, 0)
+        XCTAssertEqual(manager.retryDisconnectAttemptsRemaining, 3)
+
+        // Confirmed.
+        manager.stopTunnel()
+        _ = await manager.pendingHelperStop(for: Self.g5Phone)?.value
+        XCTAssertEqual(manager.stopDisconnect, .confirmed([Self.g5Phone]))
+        await manager.retryStopDisconnect()
+        XCTAssertEqual(connector.disconnectCalls.count, 1, "confirmed")
+        XCTAssertEqual(manager.retryDisconnectAttemptsRemaining, 3)
+
+        // Nothing held.
+        connector = try installFakeConnector(mode: .wifi)
+        try g5ForgetRememberedDevice()
+        manager.stopTunnel()
+        XCTAssertEqual(manager.stopDisconnect, .nothingHeld)
+        await manager.retryStopDisconnect()
+        XCTAssertTrue(connector.disconnectCalls.isEmpty, "nothing held")
+        XCTAssertEqual(connector.attachCalls, 0)
+        XCTAssertEqual(manager.retryDisconnectAttemptsRemaining, 3)
+
+        // Another Retry in flight.
+        connector = try await g5StopALiveConnection(results: [false, true])
+        let gate = DisconnectGate()
+        connector.onDisconnect = { await gate.wait() }
+        let first = Task { await self.manager.retryStopDisconnect() }
+        try await waitUntil { gate.isWaiting }
+        await manager.retryStopDisconnect()
+        XCTAssertEqual(connector.disconnectCalls.count, 2, "the second Retry sent nothing")
+        XCTAssertEqual(manager.retryDisconnectAttemptsRemaining, 2, "a refused Retry consumes no budget")
+        gate.open()
+        await first.value
+        XCTAssertEqual(manager.stopDisconnect, .confirmed([Self.g5Phone]))
+    }
+
+    // T7
+    func testStartClearsTheLatchTheOutcomeAndTheBudgetAndAdoptionWorksAgain() async throws {
+        let connector = try await g5StopALiveConnection(results: [false, false])
+        await manager.retryStopDisconnect()
+        XCTAssertEqual(manager.retryDisconnectAttemptsRemaining, 2)
+        manager.deviceVisibilityWait = .init(timeout: 0.1, interval: 0.02)
+        connector.connectError = PersistentLocationBridge.PersistentBridgeError.bridgeError("offline")
+
+        await manager.startTunnel(deviceId: Self.g5Phone) // a deliberate Start, failing here
+
+        XCTAssertFalse(manager.isStoppedByUser)
+        XCTAssertNil(manager.stopDisconnect)
+        XCTAssertEqual(manager.retryDisconnectAttemptsRemaining, 3)
+        try await waitUntil { if case .error = self.manager.state { return true }; return false }
+        connector.connectError = nil
+        connector.status = .connected
+        await manager.adoptHelperConnectionIfPresent(deviceId: Self.g5Phone, transport: .wifi)
+        XCTAssertEqual(manager.lifecycleState, .running, "adoption works again after Start")
+    }
+
+    /// T8 setup: a live connection whose helper this session no longer has attached.
+    private func g5StopWithTheHelperNotAttached() async throws -> FakeDeviceConnector {
+        let connector = try installFakeConnector(mode: .wifi)
+        await manager.startTunnel(deviceId: Self.g5Phone)
+        try await waitUntil { self.manager.state == .running }
+        connector.helperRunning = false
+        manager.stopTunnel()
+        _ = await manager.pendingHelperStop(for: Self.g5Phone)?.value
+        XCTAssertEqual(manager.stopDisconnect, .notAsked([Self.g5Phone]))
+        XCTAssertTrue(connector.disconnectCalls.isEmpty)
+        XCTAssertEqual(connector.attachCalls, 0, "Stop never attaches the helper")
+        return connector
+    }
+
+    // T8 B1 (+ T12)
+    func testRetryAttachesTheHelperThenDisconnectsAConnectedPhone() async throws {
+        let connector = try await g5StopWithTheHelperNotAttached()
+        let connects = connector.connectCalls.count
+        connector.status = .connected
+        await manager.retryStopDisconnect()
+        XCTAssertEqual(connector.attachCalls, 1)
+        XCTAssertEqual(connector.disconnectCalls.map(\.deviceId), [Self.g5Phone])
+        XCTAssertEqual(manager.stopDisconnect, .confirmed([Self.g5Phone]))
+        XCTAssertEqual(manager.retryDisconnectAttemptsRemaining, 2)
+        g5AssertNoTunnelStarted(connector, connectsBefore: connects)
+    }
+
+    // T8 B2 (C2)
+    func testRetryAfterAttachConfirmsAPhoneTheHelperIsNotConnectedTo() async throws {
+        let connector = try await g5StopWithTheHelperNotAttached()
+        connector.status = .notConnected("not connected")
+        await manager.retryStopDisconnect()
+        XCTAssertEqual(connector.attachCalls, 1)
+        XCTAssertTrue(connector.disconnectCalls.isEmpty, "nothing to close")
+        XCTAssertEqual(manager.stopDisconnect, .confirmed([Self.g5Phone]))
+        XCTAssertTrue(manager.isStoppedByUser)
+        XCTAssertEqual(manager.retryDisconnectAttemptsRemaining, 2)
+    }
+
+    // T8 B3 (r4)
+    func testRetryAfterAFailedAttachStaysUnconfirmedAndSpendsOneAttempt() async throws {
+        let connector = try await g5StopWithTheHelperNotAttached()
+        let connects = connector.connectCalls.count
+        connector.attachSucceeds = false
+        await manager.retryStopDisconnect()
+        XCTAssertEqual(connector.attachCalls, 1)
+        XCTAssertTrue(connector.disconnectCalls.isEmpty)
+        XCTAssertEqual(manager.stopDisconnect, .notAsked([Self.g5Phone]))
+        XCTAssertEqual(manager.retryDisconnectAttemptsRemaining, 2)
+        g5AssertNoTunnelStarted(connector, connectsBefore: connects)
+        await manager.retryStopDisconnect()
+        XCTAssertEqual(connector.attachCalls, 2)
+        XCTAssertEqual(manager.retryDisconnectAttemptsRemaining, 1)
+    }
+
+    // T9
+    func testAStopWithNothingHeldIsConfirmedWithoutAnyDisconnect() async throws {
+        let connector = try installFakeConnector(mode: .wifi)
+        try g5ForgetRememberedDevice()
+        manager.stopTunnel()
+        XCTAssertEqual(manager.stopDisconnect, .nothingHeld)
+        XCTAssertTrue(connector.disconnectCalls.isEmpty)
+        XCTAssertEqual(connector.attachCalls, 0)
+    }
+
+    // T10
+    func testNothingRetriesAFailedStopOverTime() async throws {
+        let connector = try await g5StopALiveConnection(results: [false])
+        connector.status = .connected
+        for _ in 0..<5 {
+            await manager.adoptHelperConnectionIfPresent(deviceId: Self.g5Phone, transport: .wifi)
+        }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(connector.disconnectCalls.count, 1, "P3: no background retry")
+        XCTAssertEqual(connector.attachCalls, 0)
+    }
+
+    // T13
+    func testReconnectTunnelIsAStartThatClearsTheLatchOutcomeAndBudget() async throws {
+        let connector = try await g5StopALiveConnection(results: [false, false])
+        await manager.retryStopDisconnect()
+        connector.status = .connected
+        await manager.reconnectTunnel(deviceId: nil)
+        try await waitUntil { self.manager.state == .running }
+        XCTAssertFalse(manager.isStoppedByUser)
+        XCTAssertNil(manager.stopDisconnect)
+        XCTAssertEqual(manager.retryDisconnectAttemptsRemaining, 3)
+    }
+
+    // T14
+    func testAnInheritedSessionMatchedToAKnownPhoneIsDisconnected() async throws {
+        for (result, expected) in [(true, StopDisconnectStatus.confirmed([Self.g5Inherited])),
+                                   (false, .failed([Self.g5Inherited]))] {
+            let connector = try installFakeConnector(mode: .wifi)
+            try g5ForgetRememberedDevice()
+            connector.heldSessionHashes = [g5Hash(Self.g5Inherited)]
+            connector.recordedHeldSessions = true
+            connector.disconnectResults = [result]
+            manager.candidateDeviceIDs = { [Self.g5Inherited, Self.g5Other] }
+            manager.stopTunnel()
+            _ = await manager.pendingHelperStop(for: Self.g5Inherited)?.value
+            XCTAssertEqual(connector.disconnectCalls.map(\.deviceId), [Self.g5Inherited])
+            XCTAssertEqual(manager.stopDisconnect, expected)
+        }
+    }
+
+    // T15 (+ T12)
+    func testAnInheritedSessionNoKnownPhoneMatchesStaysUnidentified() async throws {
+        let connector = try installFakeConnector(mode: .wifi)
+        try g5ForgetRememberedDevice()
+        connector.heldSessionHashes = [g5Hash(Self.g5Inherited)]
+        connector.recordedHeldSessions = true
+        manager.candidateDeviceIDs = { [Self.g5Other] }
+        let connects = connector.connectCalls.count
+
+        manager.stopTunnel()
+        XCTAssertEqual(manager.stopDisconnect, .unidentified, "never plain Stopped")
+        XCTAssertTrue(connector.disconnectCalls.isEmpty)
+
+        await manager.retryStopDisconnect() // still unmatched
+        XCTAssertEqual(manager.stopDisconnect, .unidentified)
+        XCTAssertTrue(connector.disconnectCalls.isEmpty)
+        XCTAssertEqual(manager.retryDisconnectAttemptsRemaining, 2)
+
+        manager.candidateDeviceIDs = { [Self.g5Other, Self.g5Inherited] }
+        connector.status = .connected
+        await manager.retryStopDisconnect()
+        XCTAssertEqual(connector.disconnectCalls.map(\.deviceId), [Self.g5Inherited])
+        XCTAssertEqual(manager.stopDisconnect, .confirmed([Self.g5Inherited]))
+        XCTAssertEqual(manager.retryDisconnectAttemptsRemaining, 1)
+        g5AssertNoTunnelStarted(connector, connectsBefore: connects)
+    }
+
+    // T16
+    func testAnUnattachedHelperWithRecordedSessionsIsNeverReportedClosed() async throws {
+        let connector = try installFakeConnector(mode: .wifi)
+        try g5ForgetRememberedDevice()
+        connector.helperRunning = false
+        connector.recordedHeldSessions = true
+        connector.heldSessionHashes = [g5Hash(Self.g5Inherited)]
+        manager.stopTunnel()
+        XCTAssertEqual(manager.stopDisconnect, .unidentified)
+        XCTAssertEqual(connector.attachCalls, 0, "Stop never attaches")
+
+        manager.candidateDeviceIDs = { [Self.g5Inherited] }
+        manager.stopTunnel()
+        XCTAssertEqual(manager.stopDisconnect, .notAsked([Self.g5Inherited]))
+        XCTAssertEqual(connector.attachCalls, 0)
+        XCTAssertTrue(connector.disconnectCalls.isEmpty)
+    }
+
+    /// T17 setup: Stop of a live connection whose disconnect waits on a gate.
+    private func g5GatedStop(result: Bool, gate: DisconnectGate) async throws -> FakeDeviceConnector {
+        let connector = try installFakeConnector(mode: .wifi)
+        await manager.startTunnel(deviceId: Self.g5Phone)
+        try await waitUntil { self.manager.state == .running }
+        connector.disconnectResults = [result, true]
+        connector.onDisconnect = { await gate.wait() }
+        manager.stopTunnel()
+        try await waitUntil { gate.isWaiting }
+        XCTAssertEqual(manager.stopDisconnect, .pending([Self.g5Phone]))
+        return connector
+    }
+
+    // T17 (a), (e)
+    func testRetryWaitsForAnOutstandingFailingStopThenRunsOnce() async throws {
+        let gate = DisconnectGate()
+        let connector = try await g5GatedStop(result: false, gate: gate)
+        let retry = Task { await self.manager.retryStopDisconnect() }
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(connector.disconnectCalls.count, 1, "(a) Retry's disconnect ran before Stop's finished")
+        gate.open()
+        await retry.value
+        XCTAssertEqual(connector.disconnectCalls.count, 2, "(e) after a failed Stop the Retry runs once")
+        XCTAssertEqual(manager.retryDisconnectAttemptsRemaining, 2)
+        XCTAssertEqual(manager.stopDisconnect, .confirmed([Self.g5Phone]))
+    }
+
+    // T17 (d)
+    func testRetryWaitsForAnOutstandingConfirmingStopThenIsRefused() async throws {
+        let gate = DisconnectGate()
+        let connector = try await g5GatedStop(result: true, gate: gate)
+        var retryReturned = false
+        let retry = Task { await self.manager.retryStopDisconnect(); retryReturned = true }
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertFalse(retryReturned, "Retry returned before the Stop's disconnect completed")
+        gate.open()
+        await retry.value
+        XCTAssertTrue(retryReturned)
+        XCTAssertEqual(connector.disconnectCalls.count, 1, "refused: no Retry disconnect")
+        XCTAssertEqual(manager.retryDisconnectAttemptsRemaining, 3, "a refused Retry consumes no budget")
+        XCTAssertEqual(manager.stopDisconnect, .confirmed([Self.g5Phone]))
+    }
+
+    // T17 (b)
+    func testALaterStopChainsBehindAnInFlightRetryDisconnect() async throws {
+        let connector = try await g5StopALiveConnection(results: [false, true, true])
+        let gate = DisconnectGate()
+        connector.onDisconnect = { await gate.wait() }
+        let retry = Task { await self.manager.retryStopDisconnect() }
+        try await waitUntil { gate.isWaiting }
+        await manager.retryStopDisconnect()
+        XCTAssertEqual(connector.disconnectCalls.count, 2, "a second Retry is refused while one is in flight")
+
+        manager.stopTunnel()
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(connector.disconnectCalls.count, 2, "the later Stop's disconnect ran before the Retry's finished")
+        gate.open()
+        await retry.value
+        _ = await manager.pendingHelperStop(for: Self.g5Phone)?.value
+        XCTAssertEqual(connector.disconnectCalls.count, 3)
+    }
+
+    // T17 (c)
+    func testAdoptionAwaitsTheChainedDisconnectAndStillRefusesWhileLatched() async throws {
+        let gate = DisconnectGate()
+        let connector = try await g5GatedStop(result: false, gate: gate)
+        connector.status = .connected
+        var adoptReturned = false
+        let adopt = Task {
+            await self.manager.adoptHelperConnectionIfPresent(deviceId: Self.g5Phone, transport: .wifi)
+            adoptReturned = true
+        }
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertFalse(adoptReturned, "adoption did not wait for the Stop's disconnect")
+        gate.open()
+        await adopt.value
+        XCTAssertEqual(manager.lifecycleState, .idle)
+        XCTAssertNil(manager.tunnelInfo)
     }
 
     private func waitUntil(
@@ -2053,6 +2486,26 @@ final class TunneldManagerTests: XCTestCase {
     }
 }
 
+/// Holds a fake disconnect open until the test releases it (G5 T17).
+@MainActor
+final class DisconnectGate {
+    private var continuation: CheckedContinuation<Void, Never>?
+    private var isOpen = false
+    private(set) var isWaiting = false
+
+    func wait() async {
+        guard !isOpen else { return }
+        await withCheckedContinuation { continuation = $0; isWaiting = true }
+    }
+
+    func open() {
+        isOpen = true
+        isWaiting = false
+        continuation?.resume()
+        continuation = nil
+    }
+}
+
 @MainActor
 final class FakeDeviceConnector: DeviceConnectionOpening {
     struct Call: Equatable {
@@ -2069,6 +2522,18 @@ final class FakeDeviceConnector: DeviceConnectionOpening {
     /// Runs inside a successful connect, before it returns.
     var onConnect: (() -> Void)?
     var status: HelperConnectionStatus = .connected
+    /// Per-device status, overriding `status` (G5).
+    var statusByDevice: [String: HelperConnectionStatus] = [:]
+    /// Per-attempt disconnect results, consumed in order before `disconnectSucceeds` (G5).
+    var disconnectResults: [Bool] = []
+    /// Awaited inside a recorded disconnect, after recording it (G5 T17).
+    var onDisconnect: (() async -> Void)?
+    /// `attachHelperIfNeeded` sets `helperRunning` to this and returns it (G5 H4).
+    var attachSucceeds = true
+    private(set) var attachCalls = 0
+    /// Held-session device hashes and the recorded-sessions flag (G5 C1).
+    var heldSessionHashes: [String] = []
+    var recordedHeldSessions = false
     private(set) var connectCalls: [Call] = []
     private(set) var disconnectCalls: [Call] = []
     private(set) var statusCalls: [Call] = []
@@ -2097,13 +2562,26 @@ final class FakeDeviceConnector: DeviceConnectionOpening {
 
     func deviceConnectionStatus(_ deviceId: String, transport: LocationTransport) async -> HelperConnectionStatus {
         statusCalls.append(Call(deviceId: deviceId, transport: transport))
-        return status
+        return statusByDevice[deviceId] ?? status
+    }
+
+    var heldSessionDeviceHashes: [String] { heldSessionHashes }
+    var hasRecordedHeldSessions: Bool { recordedHeldSessions }
+
+    func attachHelperIfNeeded() async -> Bool {
+        attachCalls += 1
+        if attachSucceeds { helperRunning = true }
+        return attachSucceeds
     }
 
     func helperProcessIdentifierIfRunning() -> Int32? { helperRunning ? helperPID : nil }
 
     func disconnectDevice(_ deviceId: String, transport: LocationTransport) async -> Bool {
+        // Mirrors PLB: with no attached helper it answers true without asking anyone.
+        guard helperRunning else { return true }
         disconnectCalls.append(Call(deviceId: deviceId, transport: transport))
+        if let onDisconnect { await onDisconnect() }
+        if !disconnectResults.isEmpty { return disconnectResults.removeFirst() }
         return disconnectSucceeds
     }
 }
