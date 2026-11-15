@@ -559,6 +559,38 @@ final class TunneldManagerTests: XCTestCase {
         try await waitUntil { self.manager.state == .running }
     }
 
+    func testIdleManagerDoesNotAdoptWhenTheHelperIsNotRunning() async throws {
+        // D4 G1: a device the helper is not running for is never adopted, and adoption
+        // neither probes nor opens a connection.
+        let connector = try installFakeConnector(mode: .wifi)
+        connector.status = .connected
+        connector.helperRunning = false
+
+        await manager.adoptHelperConnectionIfPresent(deviceId: "00008130-000C5144019A001C", transport: .wifi)
+
+        XCTAssertEqual(manager.state, .idle)
+        XCTAssertNil(manager.tunnelInfo)
+        XCTAssertTrue(connector.statusCalls.isEmpty, "no helper, no status probe")
+        XCTAssertTrue(connector.connectCalls.isEmpty, "adoption never opens a connection")
+    }
+
+    func testRunningManagerIgnoresAdoption() async throws {
+        // D4 G2: adoption is a no-op for a tunnel that is already running.
+        let connector = try installFakeConnector(mode: .wifi)
+        let udid = "00008130-000C5144019A001C"
+        await manager.startTunnel(deviceId: udid)
+        try await waitUntil { self.manager.state == .running }
+        let infoBefore = manager.tunnelInfo
+        let statusBefore = connector.statusCalls.count
+        connector.status = .connected
+
+        await manager.adoptHelperConnectionIfPresent(deviceId: udid, transport: .wifi)
+
+        XCTAssertEqual(manager.state, .running)
+        XCTAssertEqual(manager.tunnelInfo, infoBefore)
+        XCTAssertEqual(connector.statusCalls.count, statusBefore, "the first state gate returns before any probe")
+    }
+
     func testStopBlocksLocationCommandsBeforeClosingAndReportsTheOutcome() async throws {
         // A queued or in-flight Joystick update must not reopen the connection after
         // Stop; and the app may only claim the location ended once the close is confirmed.
@@ -2029,6 +2061,8 @@ final class FakeDeviceConnector: DeviceConnectionOpening {
     }
 
     let helperPID: Int32 = 4242
+    /// When false the fake reports no running helper process (D4 G1).
+    var helperRunning = true
     var connectError: Error?
     /// Thrown in order, one per connect, before `connectError` applies.
     var connectErrors: [Error] = []
@@ -2066,7 +2100,7 @@ final class FakeDeviceConnector: DeviceConnectionOpening {
         return status
     }
 
-    func helperProcessIdentifierIfRunning() -> Int32? { helperPID }
+    func helperProcessIdentifierIfRunning() -> Int32? { helperRunning ? helperPID : nil }
 
     func disconnectDevice(_ deviceId: String, transport: LocationTransport) async -> Bool {
         disconnectCalls.append(Call(deviceId: deviceId, transport: transport))
