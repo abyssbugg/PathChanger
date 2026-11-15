@@ -2033,6 +2033,19 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
         return !controller.liveRecordedSessions().isEmpty
     }
 
+    /// `DeviceConnectionOpening` (G5): the attached helper's adopted session hashes,
+    /// otherwise a live helper's recorded ones. Never attaches.
+    var heldSessionDeviceHashes: [String] {
+        if isRunning { return adoptedHelperSessions.map(\.deviceIDSHA256) }
+        return (try? resolveHelperController())?.liveRecordedSessions().map(\.deviceIDSHA256) ?? []
+    }
+
+    /// `DeviceConnectionOpening` (G5 H4): attach to or launch the unprivileged helper.
+    func attachHelperIfNeeded() async -> Bool {
+        do { try await startIfNeeded() } catch { return false }
+        return isRunning
+    }
+
     func shutdownHelper() async throws {
         guard isRunning else {
             // This session never started or adopted the helper, but one left by an

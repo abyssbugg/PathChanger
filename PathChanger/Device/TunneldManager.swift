@@ -222,6 +222,31 @@ protocol DeviceConnectionOpening: AnyObject {
     func suspendLocationCommands(for deviceId: String)
     /// Lift a Stop after an explicit user action (Start Tunnel, Move, Reconnect).
     func resumeLocationCommands(for deviceId: String)
+    /// SHA-256 device hashes of the helper's held sessions: the attached helper's adopted
+    /// sessions, otherwise a live helper's recorded ones. Never attaches.
+    var heldSessionDeviceHashes: [String] { get }
+    /// True when a live helper's record lists held sessions. Never attaches.
+    var hasRecordedHeldSessions: Bool { get }
+    /// Attach to (or launch) the unprivileged helper; never a tunnel. True when attached.
+    func attachHelperIfNeeded() async -> Bool
+}
+
+/// What Stop (or a user Retry Disconnect) learned about closing the helper's device
+/// connections (G5). Only `.confirmed` and `.nothingHeld` are positive evidence.
+enum StopDisconnectStatus: Equatable {
+    case pending([String])
+    case confirmed([String])
+    case nothingHeld
+    case failed([String])
+    case notAsked([String])
+    case unidentified
+
+    var isUnconfirmed: Bool {
+        switch self {
+        case .failed, .notAsked, .unidentified: return true
+        case .pending, .confirmed, .nothingHeld: return false
+        }
+    }
 }
 
 /// Kernel start time of a process. A PID plus its start time identifies one process
@@ -806,6 +831,17 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
     /// `TunnelAutoReconnector`, `AutomaticReconnectPolicy`).
     private(set) var isStoppedByUser = false
 
+    /// What the last Stop or Retry learned about the disconnect (G5); nil after a Start.
+    @Published private(set) var stopDisconnect: StopDisconnectStatus?
+    /// User Retry Disconnect attempts left for this latch (H3).
+    @Published private(set) var retryDisconnectAttemptsRemaining = TunneldManager.retryDisconnectBudget
+    static let retryDisconnectBudget = 3
+    /// Device IDs DeviceManager already knows, for matching held-session hashes (C1).
+    var candidateDeviceIDs: () -> [String] = { [] }
+
+    /// RED overlay: behaviour-neutral stub, replaced by the U1 fix.
+    func retryStopDisconnect() async {}
+
     /// Start the tunnel in the preferred mode. There is no fallback to another mode.
     func startTunnel(deviceId: String? = nil) async {
         await startTunnel(deviceId: deviceId, visibilityWait: deviceVisibilityWait)
@@ -1080,6 +1116,11 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
     }
 
     var adoptedTunnelIsOwnedForTesting: Bool { adoptedOwnedTunnel != nil }
+
+    /// Test seam: the shared manager forgets the phone an earlier test started.
+    func forgetRememberedDeviceForTesting() {
+        lastStartDeviceId = nil
+    }
     var hasOwnedTunnelProcessForTesting: Bool { tunneldProcess != nil }
 
 #endif
