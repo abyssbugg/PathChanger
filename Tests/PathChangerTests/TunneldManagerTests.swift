@@ -1049,6 +1049,23 @@ final class TunneldManagerTests: XCTestCase {
         XCTAssertEqual(manager.stopDisconnect, .confirmed([Self.g5Phone]))
     }
 
+    // T6b (MH6): Retry is refused once the latch is lifted without a Start, even while the
+    // outcome is still unconfirmed. A Start clears the outcome too, so only a lift reaches it.
+    func testRetryIsRefusedAfterTheLatchIsLiftedWithoutAStart() async throws {
+        let connector = try await g5StopALiveConnection(results: [false, true])
+        XCTAssertEqual(manager.stopDisconnect, .failed([Self.g5Phone]))
+        let attachesBefore = connector.attachCalls
+
+        manager.liftStopLatch() // the U1 Move path; U2 removes liftStopLatch
+        XCTAssertFalse(manager.isStoppedByUser)
+        await manager.retryStopDisconnect()
+
+        XCTAssertEqual(connector.disconnectCalls.count, 1, "an unlatched Retry sent a disconnect")
+        XCTAssertEqual(connector.attachCalls, attachesBefore, "an unlatched Retry attached the helper")
+        XCTAssertEqual(manager.retryDisconnectAttemptsRemaining, 3, "an unlatched Retry spent budget")
+        XCTAssertEqual(manager.stopDisconnect, .failed([Self.g5Phone]), "an unlatched Retry changed the outcome")
+    }
+
     // T7
     func testStartClearsTheLatchTheOutcomeAndTheBudgetAndAdoptionWorksAgain() async throws {
         let connector = try await g5StopALiveConnection(results: [false, false])
