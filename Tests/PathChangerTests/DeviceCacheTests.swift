@@ -559,6 +559,28 @@ final class DeviceManagerTestIsolationScanTests: XCTestCase {
         URL(fileURLWithPath: #filePath).deletingLastPathComponent()
     }
 
+    /// G5 Risk 1: tests reach the shared location bridge only in its own tests and in the two
+    /// read-only connect-transport checks.
+    func testNoTestNamesTheSharedLocationBridge() throws {
+        let rootPath = testsRoot.standardizedFileURL.path
+        let enumerator = try XCTUnwrap(FileManager.default.enumerator(at: testsRoot, includingPropertiesForKeys: nil))
+        var offenders: [String] = []
+        for case let url as URL in enumerator where url.pathExtension == "swift" {
+            let relative = String(url.standardizedFileURL.path.dropFirst(rootPath.count + 1))
+            guard relative != "PersistentLocationBridgeTests.swift" else { continue }
+            let stripped = Self.strip(try String(contentsOf: url, encoding: .utf8)).components(separatedBy: "\n")
+            for (index, line) in stripped.enumerated() where line.contains("PersistentLocationBridge.shared") {
+                let statement = line.trimmingCharacters(in: .whitespaces)
+                if relative == "StateManagerTests.swift",
+                   statement.hasPrefix("XCTAssertEqual(PersistentLocationBridge.shared.connectTransport(for: usbRow)") {
+                    continue
+                }
+                offenders.append("\(relative):\(index + 1)")
+            }
+        }
+        XCTAssertEqual(offenders, [], "tests naming PersistentLocationBridge.shared")
+    }
+
     func testNoTestBuildsABackgroundServicesDeviceManager() throws {
         let offenders = try Self.offenders(in: testsRoot)
         XCTAssertEqual(offenders, [], "tests building a background-services DeviceManager:\n" + offenders.joined(separator: "\n"))

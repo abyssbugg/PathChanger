@@ -2650,6 +2650,7 @@ final class StopLatchSeamSourceTests: XCTestCase {
         "resetStopLatchForTesting": "Device/TunneldManager.swift",
         "forgetRememberedDeviceForTesting": "Device/TunneldManager.swift",
         "recordKnownPairingRecordDevicesForTesting": "Device/DeviceManager.swift",
+        "usesInertTestConnectorForTesting": "Device/TunneldManager.swift",
     ]
 
     func testNoProductionCodeResetsTheStopLatchForTesting() throws {
@@ -2676,5 +2677,37 @@ final class StopLatchSeamSourceTests: XCTestCase {
             }
         }
         XCTAssertEqual(offenders, [], "a DEBUG-only test seam is named outside its own declaration")
+    }
+}
+
+/// G5 Risk 1 (R1-A): a TunneldManager with no injected connector never reaches the shared
+/// location bridge under the test host.
+@MainActor
+final class TestHostConnectorTests: XCTestCase {
+    func testAManagerWithNoInjectedConnectorUsesTheInertConnectorUnderTheTestHost() {
+        let manager = TunneldManager.shared
+        let previous = manager.deviceConnector
+        manager.deviceConnector = nil
+        defer { manager.deviceConnector = previous }
+
+        XCTAssertTrue(manager.usesInertTestConnectorForTesting(), "the test host reached the shared bridge")
+    }
+
+    func testTheInertConnectorNeverClaimsAHelperAConnectionOrAClose() async {
+        let inert = InertDeviceConnector()
+        XCTAssertNil(inert.helperProcessIdentifierIfRunning())
+        let attached = await inert.attachHelperIfNeeded()
+        XCTAssertFalse(attached, "the inert connector attached a helper")
+        let closed = await inert.disconnectDevice("00008130-0011223344556677", transport: .wifi)
+        XCTAssertFalse(closed, "the inert connector claimed a disconnect")
+        let status = await inert.deviceConnectionStatus("00008130-0011223344556677", transport: .wifi)
+        XCTAssertNotEqual(status, .connected)
+        XCTAssertNil(inert.activeLocationDeviceId)
+        XCTAssertTrue(inert.heldSessionDeviceHashes.isEmpty)
+        XCTAssertFalse(inert.hasRecordedHeldSessions)
+        do {
+            _ = try await inert.connectDevice("00008130-0011223344556677", transport: .wifi)
+            XCTFail("the inert connector opened a connection")
+        } catch {}
     }
 }

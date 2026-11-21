@@ -535,6 +535,32 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
 
     // MARK: An orphaned helper (live 2026-11-03)
 
+    // G5 Risk 1 (R1-T, G3): a controller marked for the test host neither launches nor replaces
+    // a helper. Before the fix this test launches its own helper in /private/tmp, never the real one.
+    @MainActor
+    func testAControllerMarkedForTheTestHostRefusesToLaunchOrReplaceAHelper() async throws {
+        let (paths, bridgeScript, root) = try orphanFixture("refuses-launch")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let controller = ManagedLocationHelperController(
+            paths: paths, pythonPath: PythonPathResolver.managedPythonPath, bridgePath: bridgeScript)
+        controller.refusesLaunchUnderTestHost = true
+        var launched: Set<Int32> = []
+        do {
+            launched.insert(try await controller.connectOrLaunch().record.pid)
+            XCTFail("connectOrLaunch launched a helper")
+        } catch {
+            XCTAssertEqual(error as? PersistentLocationBridge.PersistentBridgeError, .sharedHelperLaunchRefusedUnderTestHost)
+        }
+        do {
+            launched.insert(try await controller.replaceForeignHelper().record.pid)
+            XCTFail("replaceForeignHelper launched or kept a helper")
+        } catch {
+            XCTAssertEqual(error as? PersistentLocationBridge.PersistentBridgeError, .sharedHelperLaunchRefusedUnderTestHost)
+        }
+        for pid in launched { kill(pid, SIGKILL) } // only this test's own helper, if the guard is missing
+        XCTAssertTrue(launched.isEmpty, "a helper was launched")
+    }
+
     /// Live 2026-11-03: helper 95276, launched by app 94135, was adopted by the next app
     /// after 94135 exited (its parent PID was 1). macOS denied the orphan the local
     /// network (EHOSTUNREACH) and its RemotePairing tunnel dropped 0.85 s after its app
@@ -5126,4 +5152,47 @@ asyncio.run(verify())
 private final class TestClock {
     var now: Date
     init(_ now: Date) { self.now = now }
+}
+
+/// G5 Risk 1 (R1-T): every route that can launch the location helper refuses it for the shared
+/// bridge under the test host (plan r3 routes L1-L4, guards G1-G3).
+@MainActor
+final class SharedHelperLaunchGuardTests: XCTestCase {
+    func testOnlyTheSharedBridgeUnderTheTestHostRefusesALaunch() {
+        XCTAssertTrue(PersistentLocationBridge.refusesSharedHelperLaunch(isShared: true, isHostingTests: true))
+        XCTAssertFalse(PersistentLocationBridge.refusesSharedHelperLaunch(isShared: true, isHostingTests: false))
+        XCTAssertFalse(PersistentLocationBridge.refusesSharedHelperLaunch(isShared: false, isHostingTests: true))
+        XCTAssertFalse(PersistentLocationBridge.refusesSharedHelperLaunch(isShared: false, isHostingTests: false))
+    }
+
+    func testEveryHelperLaunchRouteChecksTheGuardFirst() throws {
+        let sourceURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("PathChanger/Device/PersistentLocationBridge.swift")
+        let source = try String(contentsOf: sourceURL, encoding: .utf8)
+        let lines = source.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        func firstStatements(after signature: String) -> [String] {
+            guard let index = lines.firstIndex(of: signature) else { return [] }
+            return Array(lines[(index + 1)...].filter { !$0.isEmpty && !$0.hasPrefix("//") }.prefix(2))
+        }
+        let routes = [
+            ("func start(replacingHelperFromAnotherBuild: Bool) async throws {",
+             "if Self.refusesSharedHelperLaunch(isShared: self === Self.shared"),
+            ("private func replaceForeignHelper(because reason: String) async throws {",
+             "if Self.refusesSharedHelperLaunch(isShared: self === Self.shared"),
+            ("func replaceForeignHelper() async throws -> ManagedLocationHelperConnection {",
+             "if refusesLaunchUnderTestHost {"),
+            ("func connectOrLaunch(replacingHelperFromAnotherBuild: Bool = true) async throws -> ManagedLocationHelperConnection {",
+             "if refusesLaunchUnderTestHost {"),
+        ]
+        for (signature, check) in routes {
+            let first = firstStatements(after: signature)
+            XCTAssertEqual(first.first, "#if DEBUG", "no DEBUG guard first in: \(signature)")
+            XCTAssertTrue(first.dropFirst().first?.hasPrefix(check) == true, "the guard is not the first statement of: \(signature)")
+        }
+        XCTAssertTrue(
+            source.contains("controller.refusesLaunchUnderTestHost = Self.refusesSharedHelperLaunch("),
+            "the shared bridge's controller is never marked for the test host"
+        )
+    }
 }
