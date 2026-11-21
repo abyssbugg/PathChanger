@@ -1273,6 +1273,14 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
     func forgetRememberedDeviceForTesting() {
         lastStartDeviceId = nil
     }
+
+    /// Test seam: lift Stop Tunnel's latch without a Start. It only unlatches: the Stop's
+    /// disconnect outcome and its Retry budget stay as they are (G5 U2).
+    func resetStopLatchForTesting() {
+        guard isStoppedByUser else { return }
+        isStoppedByUser = false
+        reconnectControlSubject.send()
+    }
     var hasOwnedTunnelProcessForTesting: Bool { tunneldProcess != nil }
 
 #endif

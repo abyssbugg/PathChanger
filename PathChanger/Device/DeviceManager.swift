@@ -941,10 +941,16 @@ class DeviceManager: ObservableObject {
     func deduplicatedDevicesForTesting(_ devices: [Device]) -> [Device] {
         deduplicatePhysicalDevices(devices)
     }
+
+    func recordKnownPairingRecordDevicesForTesting(_ devices: [Device]) {}
     #endif
 
     /// Discover devices known to pymobiledevice3 even before Bonjour/usbmux advertises
     /// them. Only filenames are read; pairing secrets never leave the record.
+    /// The UDIDs from the pairing-record file names, as of the last refresh (G5 U2). Only Stop
+    /// and Retry Disconnect read it; it never adds a device row.
+    private(set) var knownPairingRecordDeviceIDs: [String] = []
+
     private func discoverKnownRemotePairingDevices() -> [Device] {
         let recordsDirectory = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".pymobiledevice3", isDirectory: true)

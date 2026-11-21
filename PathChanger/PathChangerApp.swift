@@ -976,6 +976,14 @@ class AppState: ObservableObject, LocationTerminationHandling {
         return nil
     }
 
+    /// Whether Stop Tunnel's latch refuses Move (G5 H1(a)).
+    var moveBlockedByStopLatch: Bool { false }
+
+    /// The device IDs Stop and Retry Disconnect may match a held session's hash against (G5 U2).
+    static func tunnelCandidateDeviceIDs(listed: [String], selected: String?, pairingRecords: [String]) -> [String] {
+        []
+    }
+
     var simulationStatusText: String {
         simulation.statusText
     }

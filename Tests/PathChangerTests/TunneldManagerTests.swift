@@ -505,7 +505,7 @@ final class TunneldManagerTests: XCTestCase {
         // After Move (the helper opens the connection on demand) or a Preserve
         // relaunch, the tunnel pill must report the connection that really exists.
         let connector = try installFakeConnector(mode: .wifi)
-        manager.liftStopLatch() // a fresh launch: no Stop pressed (G5: adoption refuses while latched)
+        manager.resetStopLatchForTesting() // a fresh launch: no Stop pressed (G5: adoption refuses while latched)
         connector.status = .connected
         let udid = "00008130-000C5144019A001C"
 
@@ -574,7 +574,7 @@ final class TunneldManagerTests: XCTestCase {
         // D4 G1: a device the helper is not running for is never adopted, and adoption
         // neither probes nor opens a connection.
         let connector = try installFakeConnector(mode: .wifi)
-        manager.liftStopLatch() // unlatched, so the helper check (not the G5 latch) refuses
+        manager.resetStopLatchForTesting() // unlatched, so the helper check (not the G5 latch) refuses
         connector.status = .connected
         connector.helperRunning = false
 
@@ -752,7 +752,7 @@ final class TunneldManagerTests: XCTestCase {
 
     func testAutomaticStartWaitsOnlyBrieflyForAnAbsentPhone() async throws {
         let connector = try installFakeConnector(mode: .wifi)
-        manager.liftStopLatch() // no Stop since the loss
+        manager.resetStopLatchForTesting() // no Stop since the loss
         manager.deviceVisibilityWait = .init(timeout: 30, interval: 0.02)
         manager.automaticDeviceVisibilityWait = .init(timeout: 0.1, interval: 0.02)
         connector.connectError = Self.notVisible
@@ -868,7 +868,7 @@ final class TunneldManagerTests: XCTestCase {
         addTeardownBlock { @MainActor [weak self] in
             guard let self else { return }
             self.manager.stopTunnel()
-            self.manager.liftStopLatch() // later suites start unlatched
+            self.manager.resetStopLatchForTesting() // later suites start unlatched
             self.manager.candidateDeviceIDs = { [] }
             self.manager.deviceConnector = self.inertConnector // never the real bridge
             self.manager.preferredMode = previousMode
@@ -1017,8 +1017,8 @@ final class TunneldManagerTests: XCTestCase {
         XCTAssertEqual(manager.stopDisconnect, .failed([Self.g5Phone]))
         XCTAssertEqual(manager.retryDisconnectAttemptsRemaining, 2, "a repeated Stop renewed the budget")
 
-        // A new latch: lifted without a Start (U1 Move path; U2 removes liftStopLatch), then Stop.
-        manager.liftStopLatch()
+        // A new latch: lifted without a Start (test seam), then Stop.
+        manager.resetStopLatchForTesting()
         XCTAssertEqual(manager.retryDisconnectAttemptsRemaining, 2, "lifting alone must not renew")
         connector.disconnectResults = [false]
         manager.stopTunnel()
@@ -1077,7 +1077,7 @@ final class TunneldManagerTests: XCTestCase {
         XCTAssertEqual(manager.stopDisconnect, .failed([Self.g5Phone]))
         let attachesBefore = connector.attachCalls
 
-        manager.liftStopLatch() // the U1 Move path; U2 removes liftStopLatch
+        manager.resetStopLatchForTesting() // lifted without a Start (test seam)
         XCTAssertFalse(manager.isStoppedByUser)
         await manager.retryStopDisconnect()
 
