@@ -530,3 +530,199 @@ final class DeviceManagerCacheIntegrationTests: XCTestCase {
         XCTAssertTrue(true, "Concurrent cache access should be thread-safe")
     }
 }
+
+// MARK: - R2-ISO: no test builds a background-services DeviceManager
+
+/// Risk 2 (g5-followup-shared-manager-isolation.md): a DeviceManager with background services on
+/// subscribes to `TunneldManager.shared` and runs real pymobiledevice3 discovery on every tunnel-state
+/// change, so a test that builds one can reach the owner's phone. This scan applies rules S0-S2, R1-R4
+/// and X1 of wifi-stage2-risk2-test-isolation-scope-r2 §3 A3 (reference parser r2iso-step0-census.py)
+/// to every test source. Like the reference parser, it recognises direct `DeviceManager` subclasses only.
+final class DeviceManagerTestIsolationScanTests: XCTestCase {
+    private static let flag = "startBackgroundServices: false"
+
+    private var testsRoot: URL {
+        URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    }
+
+    func testNoTestBuildsABackgroundServicesDeviceManager() throws {
+        let offenders = try Self.offenders(in: testsRoot)
+        XCTAssertEqual(offenders, [], "tests building a background-services DeviceManager:\n" + offenders.joined(separator: "\n"))
+    }
+
+    private struct Source {
+        let relative: String
+        let originalLines: [String]
+        let stripped: String
+        let units: [UInt16]
+    }
+
+    private struct Subclass {
+        let source: Int
+        let bodyStart: Int
+        let body: String
+        let hasInit: Bool
+        let overridesRunPython: Bool
+    }
+
+    static func offenders(in root: URL) throws -> [String] {
+        let rootPath = root.standardizedFileURL.path
+        guard let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil) else { return [] }
+        var sources: [Source] = []
+        for case let url as URL in enumerator where url.pathExtension == "swift" {
+            let original = try String(contentsOf: url, encoding: .utf8)
+            let stripped = strip(original)
+            sources.append(Source(
+                relative: String(url.standardizedFileURL.path.dropFirst(rootPath.count + 1)),
+                originalLines: original.components(separatedBy: "\n"),
+                stripped: stripped,
+                units: Array(stripped.utf16)
+            ))
+        }
+
+        var subclasses: [String: Subclass] = [:]
+        let classPattern = try NSRegularExpression(
+            pattern: "(?<![A-Za-z0-9_])class\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*:\\s*DeviceManager\\b[^{]*\\{")
+        let initPattern = try NSRegularExpression(pattern: "(?<![A-Za-z0-9_])init\\s*\\(")
+        let runPythonPattern = try NSRegularExpression(pattern: "override\\s+func\\s+runPython\\b")
+        for (index, source) in sources.enumerated() {
+            let range = NSRange(location: 0, length: source.units.count)
+            for match in classPattern.matches(in: source.stripped, range: range) {
+                let name = (source.stripped as NSString).substring(with: match.range(at: 1))
+                let start = match.range.location + match.range.length - 1
+                let end = balancedEnd(source.units, from: start, open: 0x7B, close: 0x7D)
+                let body = String(utf16CodeUnits: Array(source.units[start...end]), count: end - start + 1)
+                let bodyRange = NSRange(location: 0, length: body.utf16.count)
+                subclasses[name] = Subclass(
+                    source: index,
+                    bodyStart: start,
+                    body: body,
+                    hasInit: initPattern.firstMatch(in: body, range: bodyRange) != nil,
+                    overridesRunPython: runPythonPattern.firstMatch(in: body, range: bodyRange) != nil
+                )
+            }
+        }
+
+        var found: [(file: String, line: Int, entry: String)] = []
+        let constructed = ["DeviceManager"] + subclasses.filter { !$0.value.hasInit && !$0.value.overridesRunPython }.map(\.key)
+        for source in sources {
+            for name in constructed {
+                for (location, text) in try constructions(of: name, in: source) where !text.contains(flag) {
+                    let line = lineNumber(of: location, in: source.units)
+                    let statement = source.originalLines[line - 1].trimmingCharacters(in: .whitespacesAndNewlines)
+                    if source.relative == "DeviceManagerIntegrationTests.swift" && statement == "deviceManager = DeviceManager()" {
+                        continue // X1: setUp, after the env-gated skip
+                    }
+                    found.append((source.relative, line, "R1 \(source.relative):\(line)"))
+                }
+            }
+            for (name, rule) in [("DeviceStateManager", "R2"), ("AppState", "R3")] {
+                for (location, text) in try constructions(of: name, in: source) where !text.contains(flag) {
+                    let line = lineNumber(of: location, in: source.units)
+                    found.append((source.relative, line, "\(rule) \(source.relative):\(line)"))
+                }
+            }
+        }
+        let superInitPattern = try NSRegularExpression(pattern: "super\\.init\\s*\\(")
+        for subclass in subclasses.values where !subclass.overridesRunPython {
+            let bodyUnits = Array(subclass.body.utf16)
+            for match in superInitPattern.matches(in: subclass.body, range: NSRange(location: 0, length: bodyUnits.count)) {
+                let open = match.range.location + match.range.length - 1
+                let end = balancedEnd(bodyUnits, from: open, open: 0x28, close: 0x29)
+                let text = String(utf16CodeUnits: Array(bodyUnits[open...end]), count: end - open + 1)
+                guard !text.contains(flag) else { continue }
+                let source = sources[subclass.source]
+                let line = lineNumber(of: subclass.bodyStart + match.range.location, in: source.units)
+                found.append((source.relative, line, "R4 \(source.relative):\(line)"))
+            }
+        }
+        return found.sorted { ($0.file, $0.line) < ($1.file, $1.line) }.map(\.entry)
+    }
+
+    /// S1 + S2: a construction is the type name at a token boundary followed by `(`; its text runs to the
+    /// balancing `)`, across lines.
+    private static func constructions(of name: String, in source: Source) throws -> [(Int, String)] {
+        let pattern = try NSRegularExpression(
+            pattern: "(?<![A-Za-z0-9_])" + NSRegularExpression.escapedPattern(for: name) + "\\s*\\(")
+        return pattern.matches(in: source.stripped, range: NSRange(location: 0, length: source.units.count)).map { match in
+            let open = match.range.location + match.range.length - 1
+            let end = balancedEnd(source.units, from: open, open: 0x28, close: 0x29)
+            return (match.range.location, String(utf16CodeUnits: Array(source.units[open...end]), count: end - open + 1))
+        }
+    }
+
+    private static func balancedEnd(_ units: [UInt16], from start: Int, open: UInt16, close: UInt16) -> Int {
+        var depth = 0
+        var index = start
+        while index < units.count {
+            if units[index] == open {
+                depth += 1
+            } else if units[index] == close {
+                depth -= 1
+                if depth == 0 { return index }
+            }
+            index += 1
+        }
+        return units.count - 1
+    }
+
+    private static func lineNumber(of location: Int, in units: [UInt16]) -> Int {
+        units[..<location].reduce(1) { $1 == 0x0A ? $0 + 1 : $0 }
+    }
+
+    /// S0: blank comments and string literals (keeping newlines) so names in them never match.
+    static func strip(_ source: String) -> String {
+        var bytes = Array(source.utf8)
+        let count = bytes.count
+        let slash = UInt8(ascii: "/"), star = UInt8(ascii: "*"), quote = UInt8(ascii: "\"")
+        let hash = UInt8(ascii: "#"), backslash = UInt8(ascii: "\\"), newline = UInt8(ascii: "\n")
+        func startsWith(_ prefix: [UInt8], at index: Int) -> Bool {
+            guard index + prefix.count <= count else { return false }
+            for (offset, byte) in prefix.enumerated() where bytes[index + offset] != byte { return false }
+            return true
+        }
+        func end(after prefix: [UInt8], closing: [UInt8], at index: Int) -> Int {
+            var cursor = index + prefix.count
+            while cursor + closing.count <= count {
+                if startsWith(closing, at: cursor) { return cursor + closing.count }
+                cursor += 1
+            }
+            return count
+        }
+        func blank(_ from: Int, _ to: Int) {
+            for index in from..<to where bytes[index] != newline { bytes[index] = UInt8(ascii: " ") }
+        }
+        var index = 0
+        while index < count {
+            if startsWith([slash, slash], at: index) {
+                var cursor = index
+                while cursor < count && bytes[cursor] != newline { cursor += 1 }
+                blank(index, cursor)
+                index = cursor
+            } else if startsWith([slash, star], at: index) {
+                let stop = end(after: [slash, star], closing: [star, slash], at: index)
+                blank(index, stop)
+                index = stop
+            } else if startsWith([quote, quote, quote], at: index) {
+                let stop = end(after: [quote, quote, quote], closing: [quote, quote, quote], at: index)
+                blank(index, stop)
+                index = stop
+            } else if startsWith([hash, quote], at: index) {
+                let stop = end(after: [hash, quote], closing: [quote, hash], at: index)
+                blank(index, stop)
+                index = stop
+            } else if bytes[index] == quote {
+                var cursor = index + 1
+                while cursor < count && bytes[cursor] != quote && bytes[cursor] != newline {
+                    cursor += bytes[cursor] == backslash ? 2 : 1
+                }
+                let stop = min(cursor + 1, count)
+                blank(index, stop)
+                index = stop
+            } else {
+                index += 1
+            }
+        }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+}
