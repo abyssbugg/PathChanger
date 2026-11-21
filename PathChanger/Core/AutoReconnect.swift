@@ -255,10 +255,8 @@ protocol TunnelReconnectControlling: AnyObject {
     var reconnectControlChanges: AnyPublisher<Void, Never> { get }
     func startTunnelAutomatically(deviceId: String) async
     func reconnectTunnel(deviceId: String?) async
-    /// Stop Tunnel: latches until an explicit Start, Move or Reconnect.
+    /// Stop Tunnel: latches until an explicit Start or Reconnect.
     func stopTunnel()
-    /// An explicit user action (Move) lifts Stop Tunnel's latch.
-    func liftStopLatch()
 }
 
 /// Whether and when PathChanger reopens the tunnel itself. Pure: the driver supplies the

@@ -1891,7 +1891,6 @@ final class FakeReconnectTunnel: TunnelReconnectControlling {
     private(set) var automaticStarts: [String] = []
     private(set) var reconnectCalls: [String?] = []
     private(set) var stopCalls = 0
-    private(set) var latchLifts = 0
     private let controlChanges = PassthroughSubject<Void, Never>()
 
     var lifecycleState: TunnelState { state }
@@ -1922,12 +1921,6 @@ final class FakeReconnectTunnel: TunnelReconnectControlling {
             state = .stopping
             state = .idle
         }
-        controlChanges.send()
-    }
-
-    func liftStopLatch() {
-        latchLifts += 1
-        isStoppedByUser = false
         controlChanges.send()
     }
 }

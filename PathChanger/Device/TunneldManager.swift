@@ -826,7 +826,7 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
 
     // MARK: - Public API
 
-    /// Set by Stop Tunnel; cleared only by an explicit Start or Move. While set, neither
+    /// Set by Stop Tunnel; cleared only by an explicit Start. While set, neither
     /// the location nor the tunnel reconnects automatically (`startTunnelAutomatically`,
     /// `TunnelAutoReconnector`, `AutomaticReconnectPolicy`).
     private(set) var isStoppedByUser = false
@@ -1002,7 +1002,7 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
     }
 
     private func startTunnel(deviceId: String?, visibilityWait: DeviceVisibilityWait) async {
-        // An explicit Start (or Move) is the only thing that lifts Stop's hold.
+        // An explicit Start is the only thing that lifts Stop's hold.
         isStoppedByUser = false
         // P6: a deliberate Start also ends the Stop's disconnect outcome and its Retry budget.
         stopDisconnectGeneration &+= 1
@@ -1306,15 +1306,6 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
 
     var reconnectControlChanges: AnyPublisher<Void, Never> {
         reconnectControlSubject.eraseToAnyPublisher()
-    }
-
-    /// Move is an explicit user action: it lifts Stop Tunnel's latch like Start does, so a
-    /// later loss reconnects the tunnel as well as the location (review 2026-11-03 issue 7).
-    func liftStopLatch() {
-        guard isStoppedByUser else { return }
-        isStoppedByUser = false
-        Logger.info("[Tunnel] Move lifted the Stop latch", category: .device)
-        reconnectControlSubject.send()
     }
 
     /// An automatic attempt (TunnelAutoReconnector): only in helper modes, never after Stop,

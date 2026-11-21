@@ -671,6 +671,7 @@ class DeviceManager: ObservableObject {
         let usbAttempt = await usbDevicesTask
         let mobdev2Devices = await mobdev2DevicesTask
         let knownWiFiDevices = discoverKnownRemotePairingDevices()
+        recordKnownPairingRecordDevices(knownWiFiDevices)
 
         let discoveredDevices = mergeDiscoverySources(
             knownWiFiDevices: knownWiFiDevices,
@@ -942,7 +943,9 @@ class DeviceManager: ObservableObject {
         deduplicatePhysicalDevices(devices)
     }
 
-    func recordKnownPairingRecordDevicesForTesting(_ devices: [Device]) {}
+    func recordKnownPairingRecordDevicesForTesting(_ devices: [Device]) {
+        recordKnownPairingRecordDevices(devices)
+    }
     #endif
 
     /// Discover devices known to pymobiledevice3 even before Bonjour/usbmux advertises
@@ -950,6 +953,10 @@ class DeviceManager: ObservableObject {
     /// The UDIDs from the pairing-record file names, as of the last refresh (G5 U2). Only Stop
     /// and Retry Disconnect read it; it never adds a device row.
     private(set) var knownPairingRecordDeviceIDs: [String] = []
+
+    private func recordKnownPairingRecordDevices(_ devices: [Device]) {
+        knownPairingRecordDeviceIDs = devices.map(\.id)
+    }
 
     private func discoverKnownRemotePairingDevices() -> [Device] {
         let recordsDirectory = FileManager.default.homeDirectoryForCurrentUser

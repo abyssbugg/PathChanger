@@ -2138,7 +2138,7 @@ final class AppStateSimulationTests: XCTestCase {
         XCTAssertEqual(tunnel.reconnectCalls, [], "no tunnel reconnect", file: file, line: line)
         XCTAssertEqual(tunnel.automaticStarts, [], "no tunnel start", file: file, line: line)
         XCTAssertEqual(tunnel.stopCalls, 0, "no tunnel stop", file: file, line: line)
-        XCTAssertEqual(tunnel.latchLifts, 0, file: file, line: line)
+        XCTAssertFalse(tunnel.isStoppedByUser, "no tunnel latch change", file: file, line: line)
     }
 
     /// The location area's Reapply location sends the held location again over the live

@@ -384,7 +384,7 @@ protocol TunnelQuitControlling: AnyObject {
     func retainTunnelForPreservedLocation()
     /// The close Stop Tunnel started for `deviceId`; true once the helper confirmed it.
     func pendingHelperStop(for deviceId: String) -> Task<Bool, Never>?
-    /// An explicit user action (Move, Reconnect) lifts a previous Stop's block.
+    /// An explicit user action (Reconnect, or a Move while Stop's latch is not set) lifts a previous Stop's block.
     func resumeLocationCommands(for deviceId: String)
 }
 
@@ -976,12 +976,17 @@ class AppState: ObservableObject, LocationTerminationHandling {
         return nil
     }
 
-    /// Whether Stop Tunnel's latch refuses Move (G5 H1(a)).
-    var moveBlockedByStopLatch: Bool { false }
+    /// Whether Stop Tunnel's latch refuses Move (G5 H1(a)). Read only when the tunnel reconnect
+    /// is enabled: under test hosts and previews the tunnel is the shared live manager.
+    var moveBlockedByStopLatch: Bool {
+        tunnelAutoReconnect.isEnabled && tunnelAutoReconnect.tunnel.isStoppedByUser
+    }
 
-    /// The device IDs Stop and Retry Disconnect may match a held session's hash against (G5 U2).
+    /// The device IDs Stop and Retry Disconnect may match a held session's hash against (G5 U2):
+    /// listed, selected and pairing-record devices, each once, in that order.
     static func tunnelCandidateDeviceIDs(listed: [String], selected: String?, pairingRecords: [String]) -> [String] {
-        []
+        var seen = Set<String>()
+        return (listed + [selected].compactMap { $0 } + pairingRecords).filter { seen.insert($0).inserted }
     }
 
     var simulationStatusText: String {
@@ -1247,6 +1252,16 @@ class AppState: ObservableObject, LocationTerminationHandling {
         // keeps its row through a successful poll that saw nothing else.
         device.deviceManager.heldConnectionDeviceIdProvider = {
             TunneldManager.shared.heldConnectionDeviceId
+        }
+
+        // Stop and Retry Disconnect match a held session's hash against the devices known here.
+        TunneldManager.shared.candidateDeviceIDs = { [weak self] in
+            guard let self else { return [] }
+            return Self.tunnelCandidateDeviceIDs(
+                listed: device.availableDevices.map(\.id),
+                selected: device.selectedDevice?.id,
+                pairingRecords: device.deviceManager.knownPairingRecordDeviceIDs
+            )
         }
 
         if !usesScriptedInjector {
@@ -1854,6 +1869,11 @@ class AppState: ObservableObject, LocationTerminationHandling {
             Logger.info("[Move] Not started (\(activeMode)): a one-shot Move is still applying", category: .session)
             return
         }
+        // Stop Tunnel's latch refuses Move before it changes anything: only a Start lifts it (G5 H1(a)).
+        guard !moveBlockedByStopLatch else {
+            Logger.info("[Location] Move refused: Stop latch active", category: .session)
+            return
+        }
         // Move is an explicit user action: it lifts a previous Stop Tunnel's block.
         if let selectedDevice {
             tunnelQuitController.resumeLocationCommands(for: selectedDevice.id)
@@ -1868,11 +1888,6 @@ class AppState: ObservableObject, LocationTerminationHandling {
         // 2026-11-03 reconnect-audit-fixes issue 2).
         locationSupersedeGeneration &+= 1
         managedLocationSessionSource.discardInheritedHeldSessions()
-        // And Stop Tunnel's latch on the tunnel reconnect (review 2026-11-03 issue 7). Not
-        // under test hosts and previews, where the tunnel is the shared live manager.
-        if tunnelAutoReconnect.isEnabled {
-            tunnelAutoReconnect.tunnel.liftStopLatch()
-        }
         await stopAutomaticReconnect(reason: "Move pressed")
         // That await can last as long as a helper command already sent (up to its own
         // timeout): the phone, a Clear or the device may have changed meanwhile.
