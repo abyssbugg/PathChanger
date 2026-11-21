@@ -2112,6 +2112,28 @@ final class AppStateSimulationTests: XCTestCase {
         return (state, session)
     }
 
+    // G5 U2 (D2): Stop and Retry Disconnect match a held session's hash against every device
+    // AppState knows: listed, selected and pairing-record devices, each once, in that order.
+    func testTunnelCandidateDeviceIDsAreTheListedSelectedAndPairingRecordDevicesOnce() {
+        XCTAssertEqual(
+            AppState.tunnelCandidateDeviceIDs(listed: ["A", "B"], selected: "C", pairingRecords: ["B", "D", "C"]),
+            ["A", "B", "C", "D"]
+        )
+        XCTAssertEqual(AppState.tunnelCandidateDeviceIDs(listed: [], selected: nil, pairingRecords: []), [])
+    }
+
+    func testTheTunnelMatchesHeldSessionsAgainstTheDevicesAppStateKnows() {
+        let state = AppState(startBackgroundServices: false, locationInjector: ScriptedLocationInjector())
+        addTeardownBlock { @MainActor in TunneldManager.shared.candidateDeviceIDs = { [] } }
+        let listed = Device(id: "00008130-0011223344556677", displayName: "Listed", connectionType: .wifi)
+        let paired = Device(id: "00008130-0099887766554433", displayName: "Paired iOS Device", connectionType: .wifi)
+        state.device.availableDevices = [listed]
+        state.device.selectedDevice = listed
+        state.device.deviceManager.recordKnownPairingRecordDevicesForTesting([paired])
+
+        XCTAssertEqual(TunneldManager.shared.candidateDeviceIDs(), [listed.id, paired.id])
+    }
+
     private func assertTunnelUntouched(_ tunnel: FakeReconnectTunnel, file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertEqual(tunnel.reconnectCalls, [], "no tunnel reconnect", file: file, line: line)
         XCTAssertEqual(tunnel.automaticStarts, [], "no tunnel start", file: file, line: line)

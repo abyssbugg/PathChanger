@@ -483,6 +483,18 @@ final class DeviceDiscoveryReconciliationTests: XCTestCase {
         XCTAssertEqual(wifiOnly.map(\.id), [wifi.id])
     }
 
+    // G5 U2 (D2): the refresh caches the pairing-record UDIDs for Stop and Retry Disconnect;
+    // the cache alone never creates a device row.
+    @MainActor
+    func testPairingRecordIDsAreCachedWithoutAddingADeviceRow() {
+        let manager = DeviceManager(startBackgroundServices: false)
+        let record = Device(id: "00008130-0099887766554433", displayName: "Paired iOS Device", connectionType: .wifi)
+        manager.recordKnownPairingRecordDevicesForTesting([record])
+
+        XCTAssertEqual(manager.knownPairingRecordDeviceIDs, [record.id])
+        XCTAssertTrue(manager.devices.isEmpty, "a pairing record alone must not create a device row")
+    }
+
     @MainActor
     func testPairingRecordWithoutLiveObservationIsNotReportedConnected() {
         let manager = DeviceManager(startBackgroundServices: false)

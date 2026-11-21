@@ -948,10 +948,10 @@ final class AutomaticReconnectTests: XCTestCase {
         XCTAssertEqual(applied, [held])
     }
 
-    /// Review 2026-11-03 reconnect-audit-fixes issue 2: Move lifts the latch, then waits for
-    /// the reconnect burst it replaces; the phone dropping out meanwhile refuses the Move
-    /// before any apply ran. That Move still superseded the location a replaced helper held.
-    func testAMoveRefusedAfterItLiftedTheLatchDropsTheLocationAReplacedHelperHeld() async throws {
+    /// Review 2026-11-03 reconnect-audit-fixes issue 2: with no Stop, Move waits for the
+    /// reconnect burst it replaces; the phone dropping out meanwhile refuses the Move before
+    /// any apply ran. That Move still superseded the location a replaced helper held.
+    func testAMoveRefusedWhileItWaitsForTheBurstDropsTheLocationAReplacedHelperHeld() async throws {
         let source = InheritingManagedSessionSource()
         let tunnel = FakeReconnectTunnel()
         let fixture = makeFixture(managedSource: source, tunnelReconnect: tunnel)
@@ -966,12 +966,14 @@ final class AutomaticReconnectTests: XCTestCase {
         fixture.state.activeMode = .teleport
 
         let move = Task { await fixture.state.startSimulation() }
-        try await waitUntil("the Move lifted the latch") { tunnel.latchLifts == 1 }
+        // The Move cancelled the wait it replaces (PathChangerApp.swift:1868,
+        // `stopAutomaticReconnect(reason: "Move pressed")`) and waits for that burst.
+        try await waitUntil("the Move cancelled the reconnect wait") { !fixture.state.isAwaitingAutomaticReconnect }
         // The phone drops out while the Move waits for the burst it replaces.
         fixture.state.device.wifiDirectDeviceIds = []
         await fixture.injector.failNextApplication(code: "No route to host")
         await move.value
-        XCTAssertFalse(fixture.state.canStartSimulation, "the Move was refused after lifting the latch")
+        XCTAssertFalse(fixture.state.canStartSimulation, "the Move was refused before any apply")
 
         // The phone and the tunnel come back.
         fixture.state.device.wifiDirectDeviceIds = [deviceID]
@@ -1148,9 +1150,11 @@ final class AutomaticReconnectTests: XCTestCase {
         XCTAssertTrue(fixture.state.isAwaitingAutomaticReconnect)
     }
 
-    // Review 2026-11-03 issue 7: Move lifted the location latch only; after Stop -> Move the
-    // tunnel reconnector still read the tunnel's Stop latch and never reopened the tunnel.
-    func testMoveLiftsTheTunnelStopLatchToo() async throws {
+    private final class Finished { var value = false }
+
+    // G5 H1(a): while Stop Tunnel's latch holds, Move is refused before it changes anything
+    // (review 2026-11-03 issue 7 had made Move lift the latch).
+    func testMoveIsRefusedWhileTheTunnelStopLatchHolds() async throws {
         let tunnel = FakeReconnectTunnel()
         tunnel.isStoppedByUser = true // Stop Tunnel earlier
         let fixture = makeFixture(tunnelReconnect: tunnel)
@@ -1158,12 +1162,69 @@ final class AutomaticReconnectTests: XCTestCase {
 
         fixture.state.activeMode = .teleport
         fixture.state.stageLocation(held, for: .teleport)
-        let move = Task { await fixture.state.startSimulation() }
-        try await waitUntil("the Move apply") { await fixture.injector.pendingApplicationCount() == 1 }
-        XCTAssertEqual(tunnel.latchLifts, 1)
-        XCTAssertFalse(tunnel.isStoppedByUser, "a later loss reconnects the tunnel too")
-        await fixture.injector.releaseNextApplication(session: try await readyIdentity(fixture.state))
+        let finished = Finished()
+        let move = Task { await fixture.state.startSimulation(); finished.value = true }
+        try await waitUntil("the Move returned or applied") {
+            let pending = await fixture.injector.pendingApplicationCount()
+            return finished.value || pending > 0
+        }
+
+        XCTAssertTrue(tunnel.isStoppedByUser, "Move lifted Stop's latch")
+        XCTAssertTrue(tunnel.automaticStarts.isEmpty, "Move started the tunnel while latched")
+        XCTAssertTrue(fixture.tunnel.resumedDevices.isEmpty, "Move resumed location commands while latched")
+        let pending = await fixture.injector.pendingApplicationCount()
+        XCTAssertEqual(pending, 0, "Move applied a location while latched")
+        if pending > 0 {
+            await fixture.injector.releaseNextApplication(session: try await readyIdentity(fixture.state))
+        }
         await move.value
+    }
+
+    // G5 H1(a): the latched refusal leaves the location a replaced helper held intact; only an
+    // explicit Start then a Move, or a Clear, supersedes it.
+    func testAMoveRefusedByTheStopLatchLeavesTheLocationAReplacedHelperHeldIntact() async throws {
+        let source = InheritingManagedSessionSource()
+        let tunnel = FakeReconnectTunnel()
+        tunnel.isStoppedByUser = true // Stop Tunnel earlier
+        let fixture = makeFixture(managedSource: source, tunnelReconnect: tunnel)
+        try seedHeldLocation(fixture)
+        let older = LocationCoordinate(latitude: 51.5074, longitude: -0.1278)
+        source.inherit(replacedHelperSession(at: older))
+
+        fixture.state.activeMode = .teleport
+        fixture.state.stageLocation(held, for: .teleport)
+        let finished = Finished()
+        let move = Task { await fixture.state.startSimulation(); finished.value = true }
+        try await waitUntil("the Move returned or applied") {
+            let pending = await fixture.injector.pendingApplicationCount()
+            return finished.value || pending > 0
+        }
+
+        XCTAssertTrue(tunnel.isStoppedByUser, "Move lifted Stop's latch")
+        XCTAssertEqual(source.discardCount, 0, "the refused Move discarded the inherited location")
+        XCTAssertNotNil(source.inheritedHeldSession(for: deviceID), "the inherited location was dropped")
+        let pending = await fixture.injector.pendingApplicationCount()
+        XCTAssertEqual(pending, 0, "the refused Move applied a location")
+        if pending > 0 {
+            await fixture.injector.releaseNextApplication(session: try await readyIdentity(fixture.state))
+        }
+        await move.value
+
+        fixture.state.device.onTunnelActiveChanged?(true)
+        await settle()
+        let applied = await appliedCoordinates(fixture.injector)
+        XCTAssertTrue(applied.allSatisfy { $0 == older }, "a different point replaced the inherited location: \(applied)")
+    }
+
+    // G5 C3 / D4: Move is blocked by Stop's latch only while it holds, and the latch is read
+    // only when the tunnel reconnect is enabled.
+    func testMoveIsBlockedByTheTunnelStopLatchOnlyWhileItHolds() {
+        let tunnel = FakeReconnectTunnel()
+        let fixture = makeFixture(tunnelReconnect: tunnel)
+        XCTAssertFalse(fixture.state.moveBlockedByStopLatch)
+        tunnel.isStoppedByUser = true
+        XCTAssertTrue(fixture.state.moveBlockedByStopLatch, "Stop's latch must block Move")
+        XCTAssertFalse(makeFixture().state.moveBlockedByStopLatch, "without the tunnel reconnect the latch is not read")
     }
 
     // Review 2026-11-03 issue 1: the pill and Settings could not stop the reconnect.

@@ -770,18 +770,18 @@ final class TunneldManagerTests: XCTestCase {
 
     // Review 2026-11-03 issues 7 and 8, on the real lifecycle owner.
 
-    func testMoveLiftsTheStopLatchSoAnAutomaticStartRunsAgain() async throws {
+    func testStopLatchHoldsUntilAnExplicitStart() async throws {
         let connector = try installFakeConnector(mode: .wifi)
         let udid = "00008130-000C5144019A001C"
         manager.stopTunnel()
         XCTAssertTrue(manager.isStoppedByUser)
 
-        manager.liftStopLatch() // Move
-
-        XCTAssertFalse(manager.isStoppedByUser)
         await manager.startTunnelAutomatically(deviceId: udid)
-        try await waitUntil { self.manager.state == .running }
-        XCTAssertEqual(connector.connectCalls.map(\.deviceId), [udid])
+
+        XCTAssertTrue(manager.isStoppedByUser, "only an explicit Start lifts Stop's latch")
+        XCTAssertTrue(connector.connectCalls.isEmpty, "an automatic start ran while latched")
+        XCTAssertNotEqual(manager.state, .running)
+        XCTAssertTrue(connector.resumedDevices.isEmpty, "location commands were resumed while latched")
     }
 
     func testAStopFromIdleAndAModeChangeAreAnnouncedToTheReconnect() throws {
@@ -2631,5 +2631,50 @@ final class FakeDeviceConnector: DeviceConnectionOpening {
         if let onDisconnect { await onDisconnect() }
         if !disconnectResults.isEmpty { return disconnectResults.removeFirst() }
         return disconnectSucceeds
+    }
+}
+
+/// G5 U2: the DEBUG-only seams that bypass production paths (the Stop latch, the remembered
+/// phone, the pairing-record cache) are never named by app code outside their own declaration.
+final class StopLatchSeamSourceTests: XCTestCase {
+    private var sourceRoot: URL {
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("PathChanger")
+    }
+
+    /// Each seam and the one file whose `#if DEBUG` block may declare it.
+    private static let seams: [String: String] = [
+        "resetStopLatchForTesting": "Device/TunneldManager.swift",
+        "forgetRememberedDeviceForTesting": "Device/TunneldManager.swift",
+        "recordKnownPairingRecordDevicesForTesting": "Device/DeviceManager.swift",
+    ]
+
+    func testNoProductionCodeResetsTheStopLatchForTesting() throws {
+        let files = try XCTUnwrap(FileManager.default.enumerator(at: sourceRoot, includingPropertiesForKeys: nil))
+        var offenders: [String] = []
+        for case let url as URL in files where url.pathExtension == "swift" {
+            let relative = String(url.path.dropFirst(sourceRoot.path.count + 1))
+            var conditions: [Bool] = []
+            let lines = try String(contentsOf: url, encoding: .utf8).components(separatedBy: "\n")
+            for (index, line) in lines.enumerated() {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.hasPrefix("#if") {
+                    conditions.append(trimmed == "#if DEBUG")
+                } else if trimmed.hasPrefix("#else"), !conditions.isEmpty {
+                    conditions[conditions.count - 1] = false
+                } else if trimmed.hasPrefix("#endif"), !conditions.isEmpty {
+                    conditions.removeLast()
+                }
+                for (seam, home) in Self.seams where line.contains(seam) {
+                    let ownDeclaration = relative == home && conditions.contains(true)
+                        && trimmed.hasPrefix("func \(seam)(")
+                    if !ownDeclaration { offenders.append("\(relative):\(index + 1): \(seam)") }
+                }
+            }
+        }
+        XCTAssertEqual(offenders, [], "a DEBUG-only test seam is named outside its own declaration")
     }
 }
