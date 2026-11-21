@@ -708,6 +708,10 @@ struct ManagedLocationHelperConnection: Sendable {
 
 @MainActor
 final class ManagedLocationHelperController {
+#if DEBUG
+    /// G5 Risk 1: set only on the shared bridge's controller under the test host. Not yet checked.
+    var refusesLaunchUnderTestHost = false
+#endif
     enum ControllerError: LocalizedError {
         case invalidRecord
         case unsafeRecord
@@ -1660,6 +1664,8 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
         /// A helper another build started is running and this start may not replace it
         /// (Refresh Devices): nothing was adopted or stopped.
         case helperFromAnotherBuildAwaitingStart(holdsLocation: Bool)
+        /// The test host never launches the shared (real) location helper (G5 Risk 1).
+        case sharedHelperLaunchRefusedUnderTestHost
 
         var errorDescription: String? {
             switch self {
@@ -1693,9 +1699,19 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
                 return holdsLocation
                     ? "A helper from an earlier PathChanger build holds a location; press Start to take over"
                     : "A helper from an earlier PathChanger build is running; press Start to take over"
+            case .sharedHelperLaunchRefusedUnderTestHost:
+                return "The test host never launches the shared location helper"
             }
         }
     }
+
+#if DEBUG
+    /// G5 Risk 1: whether a helper launch must be refused - only the shared bridge under the
+    /// test host. Not yet applied.
+    static func refusesSharedHelperLaunch(isShared: Bool, isHostingTests: Bool) -> Bool {
+        false
+    }
+#endif
 
     /// What to do with the adopted helper before opening a device connection through it.
     enum ForeignHelperDecision: Equatable {

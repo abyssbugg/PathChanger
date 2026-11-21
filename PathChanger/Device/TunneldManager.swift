@@ -231,6 +231,31 @@ protocol DeviceConnectionOpening: AnyObject {
     func attachHelperIfNeeded() async -> Bool
 }
 
+#if DEBUG
+/// G5 Risk 1: the connector an un-injected TunneldManager uses under the test host. It never
+/// reaches the shared bridge: no helper, no connection, nothing held, no disconnect claimed.
+final class InertDeviceConnector: DeviceConnectionOpening {
+    struct NoDeviceUnderTestHost: Error {}
+
+    func connectDevice(_ deviceId: String, transport: LocationTransport) async throws -> HelperDeviceConnection {
+        throw NoDeviceUnderTestHost()
+    }
+    func deviceConnectionStatus(_ deviceId: String, transport: LocationTransport) async -> HelperConnectionStatus {
+        .notConnected("test host: inert connector")
+    }
+    func helperProcessIdentifierIfRunning() -> Int32? { nil }
+    @discardableResult
+    func disconnectDevice(_ deviceId: String, transport: LocationTransport) async -> Bool { false }
+    func markDeviceConnectionUnverified(_ deviceId: String) {}
+    var activeLocationDeviceId: String? { nil }
+    func suspendLocationCommands(for deviceId: String) {}
+    func resumeLocationCommands(for deviceId: String) {}
+    var heldSessionDeviceHashes: [String] { [] }
+    var hasRecordedHeldSessions: Bool { false }
+    func attachHelperIfNeeded() async -> Bool { false }
+}
+#endif
+
 /// What Stop (or a user Retry Disconnect) learned about closing the helper's device
 /// connections (G5). Only `.confirmed` and `.nothingHeld` are positive evidence.
 enum StopDisconnectStatus: Equatable {
@@ -694,8 +719,10 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
 
     /// Opens and closes the helper-owned device connection. Injectable for tests.
     var deviceConnector: (any DeviceConnectionOpening)?
+    /// G5 Risk 1: what an un-injected manager uses instead of the shared bridge (none yet).
+    private static let testHostConnector: (any DeviceConnectionOpening)? = nil
     private var connector: any DeviceConnectionOpening {
-        deviceConnector ?? PersistentLocationBridge.shared
+        deviceConnector ?? Self.testHostConnector ?? PersistentLocationBridge.shared
     }
 
     /// Device the last explicit start targeted, so Reconnect reopens the same device.
@@ -1282,6 +1309,11 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
         reconnectControlSubject.send()
     }
     var hasOwnedTunnelProcessForTesting: Bool { tunneldProcess != nil }
+
+    /// Test seam: whether this manager's connector is the test host's inert one (G5 Risk 1).
+    func usesInertTestConnectorForTesting() -> Bool {
+        connector is InertDeviceConnector
+    }
 
 #endif
 
