@@ -16,6 +16,8 @@ final class TunneldManagerTests: XCTestCase {
     /// the app-hosted suite shares.
     private static let settingsSuiteName = "tmp_rovodev.pathchanger.tunneld-tests"
     private var settings: UserDefaults!
+    /// Default connector for every test (G5 U1 incident 2026-11-15): see `makeInertConnector`.
+    private var inertConnector: FakeDeviceConnector!
 
     override func setUp() async throws {
         // Note: Using shared singleton - tests may affect each other
@@ -23,6 +25,12 @@ final class TunneldManagerTests: XCTestCase {
         settings = try XCTUnwrap(UserDefaults(suiteName: Self.settingsSuiteName))
         settings.removePersistentDomain(forName: Self.settingsSuiteName)
         manager.settings = settings
+        // Isolation (G5 U1 incident 2026-11-15): with no connector the manager falls back
+        // to `PersistentLocationBridge.shared`, so a test that never installed a fake could
+        // launch the real helper into the user's Library (MH10 did). Every test starts on
+        // an inert fake instead; tests needing other behaviour still install their own.
+        inertConnector = Self.makeInertConnector()
+        manager.deviceConnector = inertConnector
 
         // Hermetic start: earlier suites (e.g. TunnelHealthMonitorTests) drive the shared
         // state machine into running, whose action starts this manager's health monitor.
@@ -831,6 +839,19 @@ final class TunneldManagerTests: XCTestCase {
         try await waitUntil { !reconnector.isReconnecting }
     }
 
+    /// Mirrors `PersistentLocationBridge` with no helper attached (status `.notConnected`,
+    /// no PID, disconnect answers true without asking anyone, no held sessions), except
+    /// that it never launches a helper: connect fails and attach answers false.
+    private static func makeInertConnector() -> FakeDeviceConnector {
+        let connector = FakeDeviceConnector()
+        connector.helperRunning = false
+        connector.status = .notConnected("location helper is not running")
+        connector.attachSucceeds = false
+        connector.connectError = PersistentLocationBridge.PersistentBridgeError
+            .processStartFailed("inert test connector: tests never launch the helper")
+        return connector
+    }
+
     private func installFakeConnector(mode: TunnelMode) throws -> FakeDeviceConnector {
         let connector = FakeDeviceConnector()
         let previousMode = manager.preferredMode
@@ -849,7 +870,7 @@ final class TunneldManagerTests: XCTestCase {
             self.manager.stopTunnel()
             self.manager.liftStopLatch() // later suites start unlatched
             self.manager.candidateDeviceIDs = { [] }
-            self.manager.deviceConnector = nil
+            self.manager.deviceConnector = self.inertConnector // never the real bridge
             self.manager.preferredMode = previousMode
             self.manager.deviceVisibilityWait = .standard
             self.manager.automaticDeviceVisibilityWait = .automatic
@@ -1875,11 +1896,16 @@ final class TunneldManagerTests: XCTestCase {
     }
 
     override func tearDown() async throws {
-        // Clean up any running tunnels after each test
+        // Clean up any running tunnels after each test, over the inert connector: teardown
+        // blocks have already run, and this Stop must not reach the real bridge either.
+        manager.deviceConnector = inertConnector
         await manager.stopTunnel()
 
         // Give it time to fully stop
         try? await Task.sleep(nanoseconds: 500_000_000) // 500ms
+        // Other suites share this singleton and start with no connector, as before.
+        manager.deviceConnector = nil
+        inertConnector = nil
 
         manager.settings = AppPreferences.store
         settings.removePersistentDomain(forName: Self.settingsSuiteName)
@@ -2506,20 +2532,25 @@ final class TunneldManagerTests: XCTestCase {
 /// Holds a fake disconnect open until the test releases it (G5 T17).
 @MainActor
 final class DisconnectGate {
-    private var continuation: CheckedContinuation<Void, Never>?
+    /// Every waiting disconnect (G5 MH17): a second disconnect must not overwrite the
+    /// first's continuation, or that disconnect never resumes and the run hangs.
+    private var continuations: [CheckedContinuation<Void, Never>] = []
     private var isOpen = false
-    private(set) var isWaiting = false
+    /// True while at least one disconnect waits at the gate.
+    var isWaiting: Bool { !continuations.isEmpty }
+    var waiterCount: Int { continuations.count }
 
     func wait() async {
         guard !isOpen else { return }
-        await withCheckedContinuation { continuation = $0; isWaiting = true }
+        await withCheckedContinuation { continuations.append($0) }
     }
 
+    /// Opens the gate for good and resumes every waiter, in arrival order.
     func open() {
         isOpen = true
-        isWaiting = false
-        continuation?.resume()
-        continuation = nil
+        let waiting = continuations
+        continuations = []
+        waiting.forEach { $0.resume() }
     }
 }
 
