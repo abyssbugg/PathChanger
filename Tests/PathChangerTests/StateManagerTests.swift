@@ -572,7 +572,7 @@ final class DeviceStateManagerTests: XCTestCase {
 
 
     func testPublishedDiscoverySynchronizesWrapperState() {
-        let deviceManager = DeviceManager()
+        let deviceManager = DeviceManager(startBackgroundServices: false)
         deviceManager.stopAutoRefresh()
         let manager = DeviceStateManager(
             deviceManager: deviceManager,

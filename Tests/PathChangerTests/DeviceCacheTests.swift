@@ -423,6 +423,20 @@ final class DeviceCacheTests: XCTestCase {
 
 // MARK: - DeviceManager Cache Integration Tests
 
+/// R2-ISO: background services on, as the observer test needs, but every pymobiledevice3 call throws
+/// before a process starts, so the test can never reach a device (Risk 2).
+private final class NoDeviceAccessDeviceManager: DeviceManager {
+    struct NoDeviceAccess: Error {}
+
+    init() {
+        super.init(startBackgroundServices: true)
+    }
+
+    override func runPython(arguments: [String], timeout: TimeInterval = 30.0) async throws -> String {
+        throw NoDeviceAccess()
+    }
+}
+
 final class DeviceManagerCacheIntegrationTests: XCTestCase {
 
     @MainActor
@@ -430,7 +444,7 @@ final class DeviceManagerCacheIntegrationTests: XCTestCase {
         // This test verifies the public cache API exists on DeviceManager
         // Actual functionality depends on network/device state
 
-        let manager = DeviceManager()
+        let manager = DeviceManager(startBackgroundServices: false)
 
         // Verify cache statistics method exists and returns string
         let stats = await manager.getCacheStatistics()
@@ -442,7 +456,7 @@ final class DeviceManagerCacheIntegrationTests: XCTestCase {
 
     @MainActor
     func testInvalidateCacheMethodsExist() async {
-        let manager = DeviceManager()
+        let manager = DeviceManager(startBackgroundServices: false)
 
         // Verify invalidation methods exist (won't throw)
         await manager.invalidateDeviceCache(udid: "test-udid")
@@ -458,7 +472,7 @@ final class DeviceManagerCacheIntegrationTests: XCTestCase {
         // Test that DeviceManager sets up tunnel state observer on init
         // This prevents stale cache data when device disconnects
 
-        let manager = DeviceManager()
+        let manager = NoDeviceAccessDeviceManager()
 
         // DeviceManager should successfully initialize with observer
         // If observer setup fails, init would crash

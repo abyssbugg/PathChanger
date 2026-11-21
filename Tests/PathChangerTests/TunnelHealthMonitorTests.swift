@@ -200,7 +200,7 @@ final class TunnelHealthMonitorTests: XCTestCase {
     func testDeviceStateManagerDoesNotRunASecondHealthMonitor() {
         // TunneldManager's monitor is the only one wired to the state machine. A second,
         // handler-less monitor doubled every probe and could never change state.
-        let deviceManager = DeviceManager()
+        let deviceManager = DeviceManager(startBackgroundServices: false)
         deviceManager.stopAutoRefresh()
         let manager = DeviceStateManager(deviceManager: deviceManager, startBackgroundServices: false)
 
