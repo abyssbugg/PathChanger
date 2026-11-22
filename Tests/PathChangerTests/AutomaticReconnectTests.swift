@@ -1227,6 +1227,40 @@ final class AutomaticReconnectTests: XCTestCase {
         XCTAssertFalse(makeFixture().state.moveBlockedByStopLatch, "without the tunnel reconnect the latch is not read")
     }
 
+    // GUI finding 2: automatic location recovery never starts while Stop's latch holds (bridge suspension stays as a
+    // second layer). Called directly: the fixture runs without background services, so the location-event path
+    // (automaticRecoveryEnabled) is unreachable here, and with the latch set AutoReconnect refuses before recovery.
+    func testLocationRecoveryDoesNotStartWhileTheStopLatchHolds() async throws {
+        let tunnel = FakeReconnectTunnel()
+        let fixture = makeFixture(tunnelReconnect: tunnel)
+        try seedHeldLocation(fixture)
+        fixture.state.locationSessionCoordinator.connectionLost(reason: "test")
+        tunnel.isStoppedByUser = true
+        var establishCalls = 0
+        fixture.state.startLocationRecovery(establishSession: { _, _ in
+            establishCalls += 1
+            throw CancellationError()
+        })
+        await settle()
+        XCTAssertEqual(establishCalls, 0, "recovery tried to reconnect while Stop's latch holds")
+        let pending = await fixture.injector.pendingApplicationCount()
+        XCTAssertEqual(pending, 0, "recovery reapplied a location while Stop's latch holds")
+    }
+
+    // Control: with the latch clear the same call starts the recovery burst.
+    func testLocationRecoveryStartsWhenTheStopLatchIsClear() async throws {
+        let tunnel = FakeReconnectTunnel()
+        let fixture = makeFixture(tunnelReconnect: tunnel)
+        try seedHeldLocation(fixture)
+        fixture.state.locationSessionCoordinator.connectionLost(reason: "test")
+        var establishCalls = 0
+        fixture.state.startLocationRecovery(establishSession: { _, _ in
+            establishCalls += 1
+            throw CancellationError()
+        })
+        try await waitUntil("the burst tried to reconnect") { establishCalls > 0 }
+    }
+
     // GUI finding 1: the latch reason claims an unconfirmed disconnect only when Stop's outcome is unconfirmed.
     func testTheUnconfirmedLatchReasonFollowsTheStopOutcome() {
         let tunnel = FakeReconnectTunnel()
