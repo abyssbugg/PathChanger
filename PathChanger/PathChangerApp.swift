@@ -3558,8 +3558,24 @@ class AppState: ObservableObject, LocationTerminationHandling {
     /// same hold on the location reconnect a Stop of a live tunnel sets, whose burst would
     /// otherwise reopen the helper connection behind the Stop. Start, Move or Reconnect
     /// tunnel lifts both; Reapply location lifts only the location hold.
-    /// G5 H6/D5: Retry Disconnect from the pill. Not yet reported.
-    func retryStopDisconnect() async {}
+    /// G5 H6/D5: Retry Disconnect from the pill - one bounded attempt that never clears Stop's latch.
+    /// A confirmed close of the held device's connection ends the location; anything else keeps it.
+    func retryStopDisconnect() async {
+        let heldDevice = selectedDevice?.id
+        guard let outcome = await tunnelQuitController.retryStopDisconnectForHeldLocation() else { return }
+        switch outcome {
+        case .nothingHeld:
+            break
+        case .confirmed(let ids) where heldDevice.map(ids.contains) ?? true:
+            break
+        default:
+            Logger.info("[TunnelStop] Retry Disconnect did not confirm the close: \(outcome)", category: .device)
+            return
+        }
+        locationSessionCoordinator.locationEndedByStop()
+        simulation.currentLocation = nil
+        statusMessage = "Tunnel stopped — the device is back on its real location"
+    }
 
     func stopTunnelReconnect() {
         Logger.info("[TunnelReconnect] Stop pressed while reconnecting", category: .device)

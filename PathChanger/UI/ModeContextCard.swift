@@ -27,6 +27,7 @@ enum MoveDisabledReason: Equatable {
         stopLatch: Bool = false
     ) -> MoveDisabledReason? {
         guard !canMove else { return nil }
+        if stopLatch { return .stopLatch }
         guard hasDevice else { return .noDevice }
         switch clearBlock {
         case .clearInProgress: return .clearInProgress
@@ -56,12 +57,15 @@ enum MoveDisabledReason: Equatable {
         case .addWaypoints:
             return NSLocalizedString("location.action.disabled.addWaypoints", comment: "Route mode needs waypoints")
         case .stopLatch:
-            return ""
+            return NSLocalizedString("location.action.disabled.stopLatch", comment: "Move disabled while Stop Tunnel's latch holds")
         }
     }
 
     /// A short line under the reason, where one applies (G5 C3).
-    var subtitle: String? { nil }
+    var subtitle: String? {
+        guard self == .stopLatch else { return nil }
+        return NSLocalizedString("location.action.disabled.stopLatch.subtitle", comment: "Move unavailable while stopped by request")
+    }
 }
 
 /// Takes its child's ideal height when that fits, else the height offered: a scroll view
@@ -602,6 +606,13 @@ struct ModeContextCard: View {
                     .accessibilityLabel(reason)
                     .accessibilityIdentifier("location.action.disabledReason")
             }
+            if let subtitle = disabledMoveSubtitle {
+                Text(subtitle)
+                    .font(Organic.body(10, weight: .regular))
+                    .foregroundStyle(Organic.neutral700)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("location.action.disabledSubtitle")
+            }
         }
         .padding(.horizontal, Self.gutter)
         .padding(.vertical, 12)
@@ -648,8 +659,20 @@ struct ModeContextCard: View {
             hasDevice: appState.selectedDevice != nil,
             clearBlock: appState.moveBlockedByClear,
             canStartSimulation: appState.canStartSimulation,
-            mode: mode
+            mode: mode,
+            stopLatch: appState.moveBlockedByStopLatch
         )?.text
+    }
+
+    private var disabledMoveSubtitle: String? {
+        MoveDisabledReason.select(
+            canMove: canMove,
+            hasDevice: appState.selectedDevice != nil,
+            clearBlock: appState.moveBlockedByClear,
+            canStartSimulation: appState.canStartSimulation,
+            mode: mode,
+            stopLatch: appState.moveBlockedByStopLatch
+        )?.subtitle
     }
 
     private var canMove: Bool {
@@ -657,6 +680,7 @@ struct ModeContextCard: View {
         // RemoteXPC. The old app worked over Wi-Fi through this exact `--udid` path; gating
         // only on `tunneldManager.isRunning` disabled every mode in the fixed build.
         if showsStop { return true }
+        if appState.moveBlockedByStopLatch { return false }
         if !appState.canStartSimulation { return false }
         switch mode {
         case .teleport: return appState.locationPresentation.desiredCoordinate != nil

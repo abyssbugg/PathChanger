@@ -85,7 +85,7 @@ enum TunnelPillAction: Equatable {
         if isRunning { return requiresLocationQuitDecision ? .confirmStop : .stop }
         // Between attempts (idle or error) and inside one (starting), the click stops the
         // automatic reconnect (review 2026-11-03 issue 1).
-        if isAutoReconnecting { return .stopReconnecting }
+        if isAutoReconnecting { return requiresLocationQuitDecision ? .confirmStopReconnecting : .stopReconnecting }
         if isWaitingForDevice { return .stop }
         if isStarting { return .none }
         return isError ? .reconnect : .start
@@ -227,13 +227,20 @@ struct TunnelPillModel: Equatable {
                 hasSelectedDevice: hasSelectedDevice, isWaitingForDevice: isWaitingForDevice,
                 isAutoReconnecting: isAutoReconnecting
             ),
-            hasSelectedDevice: hasSelectedDevice
+            hasSelectedDevice: hasSelectedDevice,
+            stopUnconfirmed: stopUnconfirmed,
+            retryRemaining: retryRemaining,
+            retryBudget: retryBudget
         )
     }
 
     /// G5 H6: whether the pill offers Retry Disconnect, and its words.
-    var showsRetryDisconnect: Bool { false }
-    var retryDisconnectTitle: String? { nil }
+    var showsRetryDisconnect: Bool { stopUnconfirmed && phase == .stopped && retryRemaining > 0 }
+    var retryDisconnectTitle: String? {
+        guard showsRetryDisconnect else { return nil }
+        return String(format: NSLocalizedString("tunnel.retryDisconnect.remaining", comment: "Retry Disconnect with the presses left"),
+                      retryRemaining, retryBudget)
+    }
 
     var statusText: String {
         switch phase {
@@ -242,7 +249,7 @@ struct TunnelPillModel: Equatable {
         case .reconnecting: return "Reconnecting…"
         case .live: return "Tunnel live"
         case .error: return "Tunnel failed"
-        case .stopped: return "Tunnel off"
+        case .stopped: return stopUnconfirmed ? "Stop requested — disconnection not confirmed." : "Tunnel off"
         }
     }
 

@@ -260,3 +260,8 @@
 "quit.preserveAndQuit" = "保持して終了";
 "quit.cancel" = "キャンセル";
 "quit.failed.title" = "安全に終了できません";
+
+/* G5 U3: Stop latch and Retry Disconnect */
+"location.action.disabled.stopLatch" = "停止が要求されました — 切断は未確認です。移動する前にトンネルを再度開始してください。";
+"location.action.disabled.stopLatch.subtitle" = "トンネルが要求により停止している間、移動は利用できません。";
+"tunnel.retryDisconnect.remaining" = "切断を再試行（残り %1$d/%2$d）";

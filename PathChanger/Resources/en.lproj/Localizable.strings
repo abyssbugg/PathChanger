@@ -260,3 +260,8 @@
 "quit.preserveAndQuit" = "Preserve and Quit";
 "quit.cancel" = "Cancel";
 "quit.failed.title" = "Unable to Quit Safely";
+
+/* G5 U3: Stop latch and Retry Disconnect */
+"location.action.disabled.stopLatch" = "Stop requested — disconnection not confirmed. Start the tunnel again before moving.";
+"location.action.disabled.stopLatch.subtitle" = "Move is unavailable while the tunnel is stopped by request.";
+"tunnel.retryDisconnect.remaining" = "Retry disconnect (%1$d of %2$d remaining)";

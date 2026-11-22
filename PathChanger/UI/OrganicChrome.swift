@@ -293,6 +293,8 @@ struct OrganicTitleBar: View {
     @ObservedObject private var reconnector: TunnelAutoReconnector
     @Binding var showDeviceMenu: Bool
     @State private var confirmTunnelStop = false
+    /// G5 H5: the Stop confirmation was asked for Stop Reconnecting, not Stop Tunnel.
+    @State private var confirmStopIsForReconnect = false
     @State private var pendingConnectionChange: ConnectionChoiceChange?
     @Binding var showSettings: Bool
     @Binding var appearanceRaw: String
@@ -482,12 +484,16 @@ struct OrganicTitleBar: View {
             // Computed from live state at the click, as the face it shows.
             switch tunnelPillModel.action {
             case .confirmStop:
+                confirmStopIsForReconnect = false
                 confirmTunnelStop = true
             case .stop:
                 // A live tunnel, or a wait that can run for minutes: clicking cancels it.
                 tunneldManager.stopTunnel()
-            case .stopReconnecting, .confirmStopReconnecting:
+            case .stopReconnecting:
                 appState.stopTunnelReconnect()
+            case .confirmStopReconnecting:
+                confirmStopIsForReconnect = true
+                confirmTunnelStop = true
             case .reconnect:
                 Task { await appState.reconnectTunnel() }
             case .start:
@@ -497,6 +503,14 @@ struct OrganicTitleBar: View {
             }
         } label: {
             TunnelPillFace(model: tunnelPillModel)
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if let retryTitle = tunnelPillModel.retryDisconnectTitle {
+                Button(retryTitle) { Task { await appState.retryStopDisconnect() } }
+                    .font(Organic.body(11, weight: .medium))
+                    .offset(y: 26)
+                    .accessibilityIdentifier("tunnel.retryDisconnect")
+            }
         }
         .buttonStyle(.plain)
         .disabled(!isTunnelPillEnabled)
@@ -510,7 +524,9 @@ struct OrganicTitleBar: View {
             "Stop the tunnel?",
             isPresented: $confirmTunnelStop
         ) {
-            Button("Stop Tunnel", role: .destructive) { tunneldManager.stopTunnel() }
+            Button("Stop Tunnel", role: .destructive) {
+                if confirmStopIsForReconnect { appState.stopTunnelReconnect() } else { tunneldManager.stopTunnel() }
+            }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("The simulated location is held over this tunnel. Stopping it ends the location on the device.")
@@ -572,7 +588,10 @@ struct OrganicTitleBar: View {
             isStarting: tunneldManager.isStarting,
             isError: isTunnelError,
             isAutoReconnecting: appState.isTunnelAutoReconnecting,
-            hasSelectedDevice: hasSelectedDevice
+            hasSelectedDevice: hasSelectedDevice,
+            stopUnconfirmed: tunneldManager.isStoppedByUser && (tunneldManager.stopDisconnect?.isUnconfirmed ?? false),
+            retryRemaining: tunneldManager.retryDisconnectAttemptsRemaining,
+            retryBudget: TunneldManager.retryDisconnectBudget
         )
     }
 
