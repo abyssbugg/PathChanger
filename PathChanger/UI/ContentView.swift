@@ -67,6 +67,8 @@ enum TunnelPillAction: Equatable {
     case confirmStop
     case stop
     case stopReconnecting
+    /// G5 H5: Stop Reconnecting that would end a held location asks first.
+    case confirmStopReconnecting
     /// The tunnel failed: reopen it without stopping anything (`AppState.reconnectTunnel`).
     case reconnect
     case start
@@ -193,6 +195,11 @@ struct TunnelPillModel: Equatable {
     let action: TunnelPillAction
     let isEnabled: Bool
     let hasSelectedDevice: Bool
+    /// G5 H6: Stop's latch holds and its disconnect is not confirmed.
+    var stopUnconfirmed = false
+    /// G5 H6: Retry Disconnect presses left in this latch, and the budget.
+    var retryRemaining = 0
+    var retryBudget = 0
 
     static func resolve(
         isRunning: Bool,
@@ -201,7 +208,10 @@ struct TunnelPillModel: Equatable {
         isStarting: Bool,
         isError: Bool,
         isAutoReconnecting: Bool,
-        hasSelectedDevice: Bool
+        hasSelectedDevice: Bool,
+        stopUnconfirmed: Bool = false,
+        retryRemaining: Int = 0,
+        retryBudget: Int = 0
     ) -> TunnelPillModel {
         TunnelPillModel(
             phase: TunnelPillPhase.resolve(
@@ -221,6 +231,10 @@ struct TunnelPillModel: Equatable {
         )
     }
 
+    /// G5 H6: whether the pill offers Retry Disconnect, and its words.
+    var showsRetryDisconnect: Bool { false }
+    var retryDisconnectTitle: String? { nil }
+
     var statusText: String {
         switch phase {
         case .waitingForDevice: return "Waiting for iPhone…"
@@ -236,7 +250,7 @@ struct TunnelPillModel: Equatable {
     var actionText: String? {
         switch action {
         case .confirmStop, .stop: return phase == .waitingForDevice ? "Cancel" : "Stop"
-        case .stopReconnecting: return "Stop"
+        case .stopReconnecting, .confirmStopReconnecting: return "Stop"
         case .reconnect: return "Reconnect"
         case .start: return "Start tunnel"
         case .none: return nil
@@ -247,7 +261,7 @@ struct TunnelPillModel: Equatable {
     var accessibilityLabel: String {
         switch action {
         case .confirmStop, .stop: return phase == .waitingForDevice ? "Cancel waiting for the iPhone" : "Stop tunnel"
-        case .stopReconnecting: return "Stop reconnecting"
+        case .stopReconnecting, .confirmStopReconnecting: return "Stop reconnecting"
         case .reconnect: return "Reconnect tunnel"
         case .start: return "Start tunnel"
         case .none: return statusText

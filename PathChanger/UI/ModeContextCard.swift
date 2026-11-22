@@ -15,13 +15,16 @@ enum MoveDisabledReason: Equatable {
     case notReady
     case selectLocation
     case addWaypoints
+    /// G5 C3: Stop Tunnel's latch holds; only an explicit Start lifts it.
+    case stopLatch
 
     static func select(
         canMove: Bool,
         hasDevice: Bool,
         clearBlock: LocationClearBlock?,
         canStartSimulation: Bool,
-        mode: AppMode
+        mode: AppMode,
+        stopLatch: Bool = false
     ) -> MoveDisabledReason? {
         guard !canMove else { return nil }
         guard hasDevice else { return .noDevice }
@@ -52,8 +55,13 @@ enum MoveDisabledReason: Equatable {
             return NSLocalizedString("location.action.disabled.selectLocation", comment: "Teleport or Joystick needs a location")
         case .addWaypoints:
             return NSLocalizedString("location.action.disabled.addWaypoints", comment: "Route mode needs waypoints")
+        case .stopLatch:
+            return ""
         }
     }
+
+    /// A short line under the reason, where one applies (G5 C3).
+    var subtitle: String? { nil }
 }
 
 /// Takes its child's ideal height when that fits, else the height offered: a scroll view

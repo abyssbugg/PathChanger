@@ -486,7 +486,7 @@ struct OrganicTitleBar: View {
             case .stop:
                 // A live tunnel, or a wait that can run for minutes: clicking cancels it.
                 tunneldManager.stopTunnel()
-            case .stopReconnecting:
+            case .stopReconnecting, .confirmStopReconnecting:
                 appState.stopTunnelReconnect()
             case .reconnect:
                 Task { await appState.reconnectTunnel() }

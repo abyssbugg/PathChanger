@@ -386,6 +386,20 @@ protocol TunnelQuitControlling: AnyObject {
     func pendingHelperStop(for deviceId: String) -> Task<Bool, Never>?
     /// An explicit user action (Reconnect, or a Move while Stop's latch is not set) lifts a previous Stop's block.
     func resumeLocationCommands(for deviceId: String)
+    /// G5 H6/D5: one user Retry Disconnect for Stop's held connection; the outcome after it, or nil
+    /// when this controller has no Stop outcome to retry. Never clears Stop's latch.
+    func retryStopDisconnectForHeldLocation() async -> StopDisconnectStatus?
+}
+
+extension TunnelQuitControlling {
+    func retryStopDisconnectForHeldLocation() async -> StopDisconnectStatus? { nil }
+}
+
+extension TunneldManager {
+    func retryStopDisconnectForHeldLocation() async -> StopDisconnectStatus? {
+        await retryStopDisconnect()
+        return stopDisconnect
+    }
 }
 
 // MARK: - App State
@@ -3544,6 +3558,9 @@ class AppState: ObservableObject, LocationTerminationHandling {
     /// same hold on the location reconnect a Stop of a live tunnel sets, whose burst would
     /// otherwise reopen the helper connection behind the Stop. Start, Move or Reconnect
     /// tunnel lifts both; Reapply location lifts only the location hold.
+    /// G5 H6/D5: Retry Disconnect from the pill. Not yet reported.
+    func retryStopDisconnect() async {}
+
     func stopTunnelReconnect() {
         Logger.info("[TunnelReconnect] Stop pressed while reconnecting", category: .device)
         isAutomaticReconnectLatchedByUser = true
