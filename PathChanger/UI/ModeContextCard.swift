@@ -15,8 +15,10 @@ enum MoveDisabledReason: Equatable {
     case notReady
     case selectLocation
     case addWaypoints
-    /// G5 C3: Stop Tunnel's latch holds; only an explicit Start lifts it.
+    /// G5 C3: Stop Tunnel's latch holds and its disconnect is not confirmed; only an explicit Start lifts it.
     case stopLatch
+    /// G5 U3 W1: the latch holds, but nothing says the disconnect failed.
+    case stopLatchNeutral
 
     static func select(
         canMove: Bool,
@@ -24,7 +26,8 @@ enum MoveDisabledReason: Equatable {
         clearBlock: LocationClearBlock?,
         canStartSimulation: Bool,
         mode: AppMode,
-        stopLatch: Bool = false
+        stopLatch: Bool = false,
+        stopLatchUnconfirmed: Bool = true
     ) -> MoveDisabledReason? {
         guard !canMove else { return nil }
         if stopLatch { return .stopLatch }
@@ -58,6 +61,8 @@ enum MoveDisabledReason: Equatable {
             return NSLocalizedString("location.action.disabled.addWaypoints", comment: "Route mode needs waypoints")
         case .stopLatch:
             return NSLocalizedString("location.action.disabled.stopLatch", comment: "Move disabled while Stop Tunnel's latch holds")
+        case .stopLatchNeutral:
+            return ""
         }
     }
 
@@ -660,7 +665,8 @@ struct ModeContextCard: View {
             clearBlock: appState.moveBlockedByClear,
             canStartSimulation: appState.canStartSimulation,
             mode: mode,
-            stopLatch: appState.moveBlockedByStopLatch
+            stopLatch: appState.moveBlockedByStopLatch,
+            stopLatchUnconfirmed: appState.moveBlockedByStopLatchUnconfirmed
         )?.text
     }
 
@@ -671,7 +677,8 @@ struct ModeContextCard: View {
             clearBlock: appState.moveBlockedByClear,
             canStartSimulation: appState.canStartSimulation,
             mode: mode,
-            stopLatch: appState.moveBlockedByStopLatch
+            stopLatch: appState.moveBlockedByStopLatch,
+            stopLatchUnconfirmed: appState.moveBlockedByStopLatchUnconfirmed
         )?.subtitle
     }
 

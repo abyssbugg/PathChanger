@@ -237,6 +237,10 @@ final class AutoReconnectWaiter {
 /// The tunnel lifecycle as automatic and manual reconnect see it. `TunneldManager` is the
 /// only production conformer; it stays the one lifecycle owner.
 @MainActor
+extension TunnelReconnectControlling {
+    var isStopDisconnectUnconfirmed: Bool { false }
+}
+
 protocol TunnelReconnectControlling: AnyObject {
     var preferredMode: TunnelMode { get }
     /// The state machine's state now (the published copy lags one run-loop hop).
@@ -245,6 +249,8 @@ protocol TunnelReconnectControlling: AnyObject {
     var lifecycleStatePublisher: AnyPublisher<TunnelState, Never> { get }
     /// Stop Tunnel since the last explicit Start.
     var isStoppedByUser: Bool { get }
+    /// Stop's disconnect outcome is not confirmed (failed, not asked, unidentified) (G5 U3 W1).
+    var isStopDisconnectUnconfirmed: Bool { get }
     /// The device the lost tunnel belonged to, kept when discovery deselects it.
     var reconnectDeviceId: String? { get }
     /// The last Start's failure, if any.

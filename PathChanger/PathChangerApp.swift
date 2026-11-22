@@ -396,6 +396,8 @@ extension TunnelQuitControlling {
 }
 
 extension TunneldManager {
+    var isStopDisconnectUnconfirmed: Bool { stopDisconnect?.isUnconfirmed ?? false }
+
     func retryStopDisconnectForHeldLocation() async -> StopDisconnectStatus? {
         await retryStopDisconnect()
         return stopDisconnect
@@ -995,6 +997,9 @@ class AppState: ObservableObject, LocationTerminationHandling {
     var moveBlockedByStopLatch: Bool {
         tunnelAutoReconnect.isEnabled && tunnelAutoReconnect.tunnel.isStoppedByUser
     }
+
+    /// G5 U3 W1: the latch holds and Stop's disconnect is not confirmed. Not yet read.
+    var moveBlockedByStopLatchUnconfirmed: Bool { false }
 
     /// The device IDs Stop and Retry Disconnect may match a held session's hash against (G5 U2):
     /// listed, selected and pairing-record devices, each once, in that order.
