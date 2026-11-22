@@ -1384,6 +1384,29 @@ final class LatchPresentationTests: XCTestCase {
         XCTAssertNil(MoveDisabledReason.selectLocation.subtitle)
     }
 
+    // GUI finding 1: W1 only when the disconnect is genuinely unconfirmed; otherwise the neutral W1n, with W2 either way.
+    func testALatchedStopWithoutAnUnconfirmedOutcomeUsesTheNeutralReason() {
+        let neutral = MoveDisabledReason.select(
+            canMove: false, hasDevice: true, clearBlock: nil, canStartSimulation: true, mode: .teleport,
+            stopLatch: true, stopLatchUnconfirmed: false)
+        XCTAssertEqual(neutral, .stopLatchNeutral)
+        XCTAssertEqual(neutral?.text, "Tunnel stopped by request. Start the tunnel again before moving.")
+        XCTAssertEqual(neutral?.subtitle, w2)
+        let unconfirmed = MoveDisabledReason.select(
+            canMove: false, hasDevice: true, clearBlock: nil, canStartSimulation: true, mode: .teleport,
+            stopLatch: true, stopLatchUnconfirmed: true)
+        XCTAssertEqual(unconfirmed, .stopLatch)
+        XCTAssertEqual(unconfirmed?.text, w1)
+        XCTAssertEqual(unconfirmed?.subtitle, w2)
+    }
+
+    func testTheJapaneseNeutralLatchReasonIsTheApprovedText() throws {
+        let path = try XCTUnwrap(Bundle(for: AppState.self).path(forResource: "ja", ofType: "lproj"))
+        let ja = try XCTUnwrap(Bundle(path: path))
+        XCTAssertEqual(ja.localizedString(forKey: "location.action.disabled.stopLatchNeutral", value: nil, table: nil),
+                       "トンネルは要求により停止しています。移動する前にトンネルを再度開始してください。")
+    }
+
     func testThePillReportsAnUnconfirmedStopAndOffersABoundedRetry() {
         func pill(unconfirmed: Bool, remaining: Int) -> TunnelPillModel {
             TunnelPillModel.resolve(

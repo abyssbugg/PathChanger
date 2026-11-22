@@ -1227,6 +1227,18 @@ final class AutomaticReconnectTests: XCTestCase {
         XCTAssertFalse(makeFixture().state.moveBlockedByStopLatch, "without the tunnel reconnect the latch is not read")
     }
 
+    // GUI finding 1: the latch reason claims an unconfirmed disconnect only when Stop's outcome is unconfirmed.
+    func testTheUnconfirmedLatchReasonFollowsTheStopOutcome() {
+        let tunnel = FakeReconnectTunnel()
+        let fixture = makeFixture(tunnelReconnect: tunnel)
+        tunnel.isStoppedByUser = true
+        XCTAssertFalse(fixture.state.moveBlockedByStopLatchUnconfirmed, "a confirmed or pending Stop is not unconfirmed")
+        tunnel.isStopDisconnectUnconfirmed = true
+        XCTAssertTrue(fixture.state.moveBlockedByStopLatchUnconfirmed)
+        tunnel.isStoppedByUser = false
+        XCTAssertFalse(fixture.state.moveBlockedByStopLatchUnconfirmed, "without the latch nothing is blocked")
+    }
+
     // Review 2026-11-03 issue 1: the pill and Settings could not stop the reconnect.
     func testStopWhileTheTunnelReconnectsStopsTheTunnelAndLatchesTheLocationReconnect() async throws {
         let tunnel = FakeReconnectTunnel()
@@ -1875,6 +1887,7 @@ final class AutomaticReconnectDeviceStateTests: XCTestCase {
 @MainActor
 final class FakeReconnectTunnel: TunnelReconnectControlling {
     @Published var state: TunnelState = .idle
+    var isStopDisconnectUnconfirmed = false
     var preferredMode: TunnelMode = .wifi {
         didSet { controlChanges.send() }
     }
