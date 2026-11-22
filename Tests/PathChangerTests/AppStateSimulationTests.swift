@@ -170,6 +170,13 @@ final class AppStateSimulationTests: XCTestCase {
         func resumeLocationCommands(for deviceId: String) {
             resumedDevices.append(deviceId)
         }
+
+        var retryOutcome: StopDisconnectStatus?
+        private(set) var retryCalls = 0
+        func retryStopDisconnectForHeldLocation() async -> StopDisconnectStatus? {
+            retryCalls += 1
+            return retryOutcome
+        }
         private(set) var stopCallCount = 0
         private(set) var retainCallCount = 0
 
@@ -1650,6 +1657,25 @@ final class AppStateSimulationTests: XCTestCase {
         )
         state.locationSessionCoordinator.connectionReady(session)
         return (state, session)
+    }
+
+    // G5 H6/D5: Retry Disconnect from the pill. A confirmed close of the held device's connection ends
+    // the location; an unconfirmed outcome changes nothing.
+    func testAConfirmedRetryDisconnectEndsTheHeldLocationAndAnUnconfirmedOneKeepsIt() async throws {
+        let quit = FakeTunnelQuitController()
+        let (state, _) = makeAcknowledgementState(injector: FakeLocationInjector(), mode: .teleport, tunnelQuitController: quit)
+        state.statusMessage = "before"
+
+        quit.retryOutcome = .failed(["ack-device"])
+        await state.retryStopDisconnect()
+        XCTAssertEqual(quit.retryCalls, 1)
+        XCTAssertEqual(state.statusMessage, "before", "an unconfirmed Retry claimed the location ended")
+
+        quit.retryOutcome = .confirmed(["ack-device"])
+        await state.retryStopDisconnect()
+        XCTAssertEqual(quit.retryCalls, 2)
+        XCTAssertEqual(state.statusMessage, "Tunnel stopped — the device is back on its real location")
+        XCTAssertNil(state.simulation.currentLocation)
     }
 
     func testCancelQuitPerformsNoManagedHelperOperation() async {

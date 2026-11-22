@@ -1363,3 +1363,62 @@ final class SettingsPresentationTests: XCTestCase {
         XCTAssertEqual(narrow.width, 560 - 2 * OrganicSettingsSheet.windowMargin, "a narrow window keeps the margin")
     }
 }
+
+/// G5 U3: the Stop latch's Move reason (C3/W1/W2), the pill's unconfirmed Stop and bounded Retry
+/// (H6/W3), and Stop Reconnecting asking first (H5). English is the spec of record.
+final class LatchPresentationTests: XCTestCase {
+    private let w1 = "Stop requested — disconnection not confirmed. Start the tunnel again before moving."
+    private let w2 = "Move is unavailable while the tunnel is stopped by request."
+
+    func testTheStopLatchIsTheMoveReasonWithItsSubtitle() {
+        let reason = MoveDisabledReason.select(
+            canMove: false, hasDevice: true, clearBlock: nil, canStartSimulation: true, mode: .teleport, stopLatch: true)
+        XCTAssertEqual(reason, .stopLatch)
+        XCTAssertEqual(reason?.text, w1)
+        XCTAssertEqual(reason?.subtitle, w2)
+        XCTAssertEqual(MoveDisabledReason.select(
+            canMove: false, hasDevice: false, clearBlock: .clearInProgress, canStartSimulation: false, mode: .route,
+            stopLatch: true), .stopLatch, "the latch is named before any other reason")
+        XCTAssertNil(MoveDisabledReason.select(
+            canMove: true, hasDevice: true, clearBlock: nil, canStartSimulation: true, mode: .teleport, stopLatch: true))
+        XCTAssertNil(MoveDisabledReason.selectLocation.subtitle)
+    }
+
+    func testThePillReportsAnUnconfirmedStopAndOffersABoundedRetry() {
+        func pill(unconfirmed: Bool, remaining: Int) -> TunnelPillModel {
+            TunnelPillModel.resolve(
+                isRunning: false, requiresLocationQuitDecision: false, isWaitingForDevice: false, isStarting: false,
+                isError: false, isAutoReconnecting: false, hasSelectedDevice: true,
+                stopUnconfirmed: unconfirmed, retryRemaining: remaining, retryBudget: 3)
+        }
+        XCTAssertEqual(pill(unconfirmed: true, remaining: 2).statusText, "Stop requested — disconnection not confirmed.")
+        XCTAssertTrue(pill(unconfirmed: true, remaining: 2).showsRetryDisconnect)
+        XCTAssertEqual(pill(unconfirmed: true, remaining: 2).retryDisconnectTitle, "Retry disconnect (2 of 3 remaining)")
+        XCTAssertEqual(pill(unconfirmed: true, remaining: 0).statusText, "Stop requested — disconnection not confirmed.",
+                       "at zero the text stays")
+        XCTAssertFalse(pill(unconfirmed: true, remaining: 0).showsRetryDisconnect, "at zero Retry is hidden")
+        XCTAssertNil(pill(unconfirmed: true, remaining: 0).retryDisconnectTitle)
+        XCTAssertEqual(pill(unconfirmed: false, remaining: 3).statusText, "Tunnel off")
+        XCTAssertFalse(pill(unconfirmed: false, remaining: 3).showsRetryDisconnect)
+    }
+
+    func testStopReconnectingAsksFirstOnlyWhenItWouldEndAHeldLocation() {
+        XCTAssertEqual(TunnelPillAction.resolve(
+            isRunning: false, requiresLocationQuitDecision: true, isWaitingForDevice: false, isStarting: false,
+            isAutoReconnecting: true), .confirmStopReconnecting)
+        XCTAssertEqual(TunnelPillAction.resolve(
+            isRunning: false, requiresLocationQuitDecision: false, isWaitingForDevice: false, isStarting: false,
+            isAutoReconnecting: true), .stopReconnecting)
+    }
+
+    func testTheJapaneseWordingIsTheApprovedText() throws {
+        let path = try XCTUnwrap(Bundle(for: AppState.self).path(forResource: "ja", ofType: "lproj"))
+        let ja = try XCTUnwrap(Bundle(path: path))
+        XCTAssertEqual(ja.localizedString(forKey: "location.action.disabled.stopLatch", value: nil, table: nil),
+                       "停止が要求されました — 切断は未確認です。移動する前にトンネルを再度開始してください。")
+        XCTAssertEqual(ja.localizedString(forKey: "location.action.disabled.stopLatch.subtitle", value: nil, table: nil),
+                       "トンネルが要求により停止している間、移動は利用できません。")
+        XCTAssertEqual(String(format: ja.localizedString(forKey: "tunnel.retryDisconnect.remaining", value: nil, table: nil), 2, 3),
+                       "切断を再試行（残り 2/3）")
+    }
+}
