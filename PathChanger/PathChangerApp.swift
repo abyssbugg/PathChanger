@@ -998,8 +998,10 @@ class AppState: ObservableObject, LocationTerminationHandling {
         tunnelAutoReconnect.isEnabled && tunnelAutoReconnect.tunnel.isStoppedByUser
     }
 
-    /// G5 U3 W1: the latch holds and Stop's disconnect is not confirmed. Not yet read.
-    var moveBlockedByStopLatchUnconfirmed: Bool { false }
+    /// G5 U3 W1: the latch holds and Stop's disconnect is not confirmed (only then does W1 claim it).
+    var moveBlockedByStopLatchUnconfirmed: Bool {
+        moveBlockedByStopLatch && tunnelAutoReconnect.tunnel.isStopDisconnectUnconfirmed
+    }
 
     /// The device IDs Stop and Retry Disconnect may match a held session's hash against (G5 U2):
     /// listed, selected and pairing-record devices, each once, in that order.

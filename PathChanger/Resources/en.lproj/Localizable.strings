@@ -264,4 +264,5 @@
 /* G5 U3: Stop latch and Retry Disconnect */
 "location.action.disabled.stopLatch" = "Stop requested — disconnection not confirmed. Start the tunnel again before moving.";
 "location.action.disabled.stopLatch.subtitle" = "Move is unavailable while the tunnel is stopped by request.";
+"location.action.disabled.stopLatchNeutral" = "Tunnel stopped by request. Start the tunnel again before moving.";
 "tunnel.retryDisconnect.remaining" = "Retry disconnect (%1$d of %2$d remaining)";

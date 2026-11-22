@@ -30,7 +30,7 @@ enum MoveDisabledReason: Equatable {
         stopLatchUnconfirmed: Bool = true
     ) -> MoveDisabledReason? {
         guard !canMove else { return nil }
-        if stopLatch { return .stopLatch }
+        if stopLatch { return stopLatchUnconfirmed ? .stopLatch : .stopLatchNeutral }
         guard hasDevice else { return .noDevice }
         switch clearBlock {
         case .clearInProgress: return .clearInProgress
@@ -62,13 +62,13 @@ enum MoveDisabledReason: Equatable {
         case .stopLatch:
             return NSLocalizedString("location.action.disabled.stopLatch", comment: "Move disabled while Stop Tunnel's latch holds")
         case .stopLatchNeutral:
-            return ""
+            return NSLocalizedString("location.action.disabled.stopLatchNeutral", comment: "Move disabled while stopped by request")
         }
     }
 
     /// A short line under the reason, where one applies (G5 C3).
     var subtitle: String? {
-        guard self == .stopLatch else { return nil }
+        guard self == .stopLatch || self == .stopLatchNeutral else { return nil }
         return NSLocalizedString("location.action.disabled.stopLatch.subtitle", comment: "Move unavailable while stopped by request")
     }
 }
