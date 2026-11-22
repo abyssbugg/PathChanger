@@ -5195,4 +5195,15 @@ final class SharedHelperLaunchGuardTests: XCTestCase {
             "the shared bridge's controller is never marked for the test host"
         )
     }
+
+    // Runs only with the guard in place (added with the fix): without it this would launch the real helper.
+    func testTheSharedBridgeRefusesToLaunchTheHelperUnderTheTestHost() async {
+        do {
+            try await PersistentLocationBridge.shared.start()
+            XCTFail("the test host launched the shared location helper")
+        } catch {
+            XCTAssertEqual(error as? PersistentLocationBridge.PersistentBridgeError, .sharedHelperLaunchRefusedUnderTestHost)
+        }
+        XCTAssertFalse(PersistentLocationBridge.shared.isRunning)
+    }
 }

@@ -709,7 +709,8 @@ struct ManagedLocationHelperConnection: Sendable {
 @MainActor
 final class ManagedLocationHelperController {
 #if DEBUG
-    /// G5 Risk 1: set only on the shared bridge's controller under the test host. Not yet checked.
+    /// G5 Risk 1: set only on the shared bridge's controller under the test host; checked first
+    /// by `connectOrLaunch` and `replaceForeignHelper`.
     var refusesLaunchUnderTestHost = false
 #endif
     enum ControllerError: LocalizedError {
@@ -870,6 +871,12 @@ final class ManagedLocationHelperController {
     /// Only an orphan is stopped: another PathChanger still running holds its location
     /// through the helper, so it is refused (review 2026-11-04 round 2 issue 3).
     func replaceForeignHelper() async throws -> ManagedLocationHelperConnection {
+#if DEBUG
+        if refusesLaunchUnderTestHost {
+            Logger.info("[PersistentBridge] Refused: the test host never launches the shared location helper", category: .device)
+            throw PersistentLocationBridge.PersistentBridgeError.sharedHelperLaunchRefusedUnderTestHost
+        }
+#endif
         if let foreign = activeConnection, isForeign(foreign.record) {
             if let owner = otherLiveParent(of: foreign.record) {
                 throw ControllerError.helperInUseByAnotherPathChanger(owner)
@@ -943,6 +950,12 @@ final class ManagedLocationHelperController {
     }
 
     func connectOrLaunch(replacingHelperFromAnotherBuild: Bool = true) async throws -> ManagedLocationHelperConnection {
+#if DEBUG
+        if refusesLaunchUnderTestHost {
+            Logger.info("[PersistentBridge] Refused: the test host never launches the shared location helper", category: .device)
+            throw PersistentLocationBridge.PersistentBridgeError.sharedHelperLaunchRefusedUnderTestHost
+        }
+#endif
         if let activeConnection {
             if await activeHelperIsAlive(activeConnection) {
                 return activeConnection
@@ -1707,9 +1720,9 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
 
 #if DEBUG
     /// G5 Risk 1: whether a helper launch must be refused - only the shared bridge under the
-    /// test host. Not yet applied.
+    /// test host.
     static func refusesSharedHelperLaunch(isShared: Bool, isHostingTests: Bool) -> Bool {
-        false
+        isShared && isHostingTests
     }
 #endif
 
@@ -1886,6 +1899,12 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
 
     /// See `ManagedLocationSessionSource.start(replacingHelperFromAnotherBuild:)`.
     func start(replacingHelperFromAnotherBuild: Bool) async throws {
+#if DEBUG
+        if Self.refusesSharedHelperLaunch(isShared: self === Self.shared, isHostingTests: AppRuntimeEnvironment.isHostingTests) {
+            Logger.info("[PersistentBridge] Refused: the test host never launches the shared location helper", category: .device)
+            throw PersistentBridgeError.sharedHelperLaunchRefusedUnderTestHost
+        }
+#endif
         guard !isRunning else {
             Logger.debug("[PersistentBridge] Already running", category: .device)
             return
@@ -2040,6 +2059,10 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
             bridgePath: scriptPath,
             stderrLogURL: ManagedLocationHelperStderrLog.defaultURL
         )
+#if DEBUG
+        controller.refusesLaunchUnderTestHost = Self.refusesSharedHelperLaunch(
+            isShared: self === Self.shared, isHostingTests: AppRuntimeEnvironment.isHostingTests)
+#endif
         helperController = controller
         return controller
     }
@@ -2401,6 +2424,12 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
     }
 
     private func replaceForeignHelper(because reason: String) async throws {
+#if DEBUG
+        if Self.refusesSharedHelperLaunch(isShared: self === Self.shared, isHostingTests: AppRuntimeEnvironment.isHostingTests) {
+            Logger.info("[PersistentBridge] Refused: the test host never launches the shared location helper", category: .device)
+            throw PersistentBridgeError.sharedHelperLaunchRefusedUnderTestHost
+        }
+#endif
         if let helperReplacement {
             try await helperReplacement.value
             return

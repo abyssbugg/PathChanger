@@ -719,8 +719,14 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
 
     /// Opens and closes the helper-owned device connection. Injectable for tests.
     var deviceConnector: (any DeviceConnectionOpening)?
-    /// G5 Risk 1: what an un-injected manager uses instead of the shared bridge (none yet).
+    /// G5 Risk 1: what an un-injected manager uses instead of the shared bridge - the inert
+    /// connector under the test host, so tests never reach or launch the real helper.
+#if DEBUG
+    private static let testHostConnector: (any DeviceConnectionOpening)? =
+        AppRuntimeEnvironment.isHostingTests ? InertDeviceConnector() : nil
+#else
     private static let testHostConnector: (any DeviceConnectionOpening)? = nil
+#endif
     private var connector: any DeviceConnectionOpening {
         deviceConnector ?? Self.testHostConnector ?? PersistentLocationBridge.shared
     }
