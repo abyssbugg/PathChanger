@@ -267,13 +267,20 @@ final class LocationStatusPresentationTests: XCTestCase {
     /// Review 2026-11-03 issue 1: between attempts the pill offered only Start, and was
     /// disabled once discovery dropped the lost phone; nothing could stop the reconnect.
     func testWhileReconnectingThePillStopsTheReconnectAndStaysEnabled() {
+        // G5 U3 H5: with a held location to end, Stop Reconnecting asks first; without one it stops directly.
         for isStarting in [false, true] {
             for isWaiting in [false, true] {
                 XCTAssertEqual(
                     TunnelPillAction.resolve(isRunning: false, requiresLocationQuitDecision: true,
                                              isWaitingForDevice: isWaiting, isStarting: isStarting,
                                              isAutoReconnecting: true),
-                    .stopReconnecting, "starting \(isStarting) waiting \(isWaiting)"
+                    .confirmStopReconnecting, "held location, starting \(isStarting) waiting \(isWaiting)"
+                )
+                XCTAssertEqual(
+                    TunnelPillAction.resolve(isRunning: false, requiresLocationQuitDecision: false,
+                                             isWaitingForDevice: isWaiting, isStarting: isStarting,
+                                             isAutoReconnecting: true),
+                    .stopReconnecting, "no held location, starting \(isStarting) waiting \(isWaiting)"
                 )
             }
         }
