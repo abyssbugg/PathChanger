@@ -3480,6 +3480,11 @@ class AppState: ObservableObject, LocationTerminationHandling {
               locationSessionCoordinator.state.desiredLocation != nil,
               locationSessionCoordinator.state.lastAcknowledgedReceipt != nil,
               locationRecoveryTask == nil else { return }
+        // GUI finding 2: Stop's latch holds - nothing reapplies the location until an explicit Start.
+        guard !moveBlockedByStopLatch else {
+            Logger.info("[Recovery] Not started: Stop latch active", category: .session)
+            return
+        }
         let strategy = strategy ?? ReconnectionStrategy.default
         // The same Developer Disk Image gate as every Move (`applyPlannedLocation`): a
         // phone that rebooted while away has none mounted, and the reapply would then be
