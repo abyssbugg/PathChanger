@@ -596,7 +596,7 @@ final class AppStateSimulationTests: XCTestCase {
         ))
 
         let restore = Task { await state.restoreManagedLocationSessionFromSource() }
-        while !gate.entered { await Task.yield() }
+        await waitFor({ gate.entered }, "probe gate entered")
         await state.clearLocation()
         XCTAssertEqual(state.statusMessage, "Location cleared")
         source.statusGate = nil
@@ -686,7 +686,7 @@ final class AppStateSimulationTests: XCTestCase {
         let gate = ProbeGate()
         source.statusGate = { await gate.hold() }
         await injector.releaseClear()
-        while !gate.entered { await Task.yield() }
+        await waitFor({ gate.entered }, "probe gate entered")
         // The newer loss lands while the probe is out.
         state.locationSessionCoordinator.connectionLost(reason: "Health check failed")
         source.statusGate = nil
@@ -1245,7 +1245,7 @@ final class AppStateSimulationTests: XCTestCase {
         let helperID = UUID()
 
         let restore = Task { await state.restoreManagedHelperSession(session, helperID: helperID, for: device) }
-        while !gate.entered { await Task.yield() }
+        await waitFor({ gate.entered }, "probe gate entered")
         await state.clearLocation()
         XCTAssertEqual(state.statusMessage, "Location cleared")
         gate.release()
@@ -1264,7 +1264,7 @@ final class AppStateSimulationTests: XCTestCase {
         let (state, injector, gate, device, session) = makeGatedRestoreFixture()
 
         let restore = Task { await state.restoreManagedHelperSession(session, helperID: UUID(), for: device) }
-        while !gate.entered { await Task.yield() }
+        await waitFor({ gate.entered }, "probe gate entered")
         state.locationSessionCoordinator.select(first, mode: .teleport)
         let request = try state.locationSessionCoordinator.beginApplication()
         gate.release()
@@ -1357,9 +1357,9 @@ final class AppStateSimulationTests: XCTestCase {
         state.locationSessionCoordinator.connectionReady(restoredIdentity)
 
         let restore = Task { await state.restoreManagedHelperSession(session, helperID: UUID(), for: device) }
-        while !injector.adoptionGate.entered { await Task.yield() }
+        await waitFor({ injector.adoptionGate.entered }, "adoption gate entered")
         let clear = Task { await state.clearLocation(reconcilingConnection: false) }
-        while state.moveBlockedByClear == nil { await Task.yield() }
+        await waitFor({ state.moveBlockedByClear != nil }, "Clear blocks Move")
         injector.adoptionGate.release()
         let restored = await restore.value
         await clear.value

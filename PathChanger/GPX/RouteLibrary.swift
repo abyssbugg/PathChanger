@@ -117,12 +117,25 @@ class RouteLibraryManager: ObservableObject {
     private let storageURL: URL
     private let maxRecent: Int = 10
 
-    init() {
-        let documentsPath = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        storageURL = documentsPath.appendingPathComponent("PathChanger/routes.json")
+    /// - Parameter storageURL: where routes persist. Nil picks the user's real
+    ///   `~/Documents/PathChanger/routes.json` — except under the test host, which gets
+    ///   a per-instance temp file so tests never read or write real user data (F-18).
+    init(storageURL: URL? = nil) {
+        if let storageURL {
+            self.storageURL = storageURL
+        } else if AppRuntimeEnvironment.isHostingTests {
+            self.storageURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent(
+                    "PathChangerTests-routes-\(UUID().uuidString)/routes.json",
+                    isDirectory: false
+                )
+        } else {
+            let documentsPath = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            self.storageURL = documentsPath.appendingPathComponent("PathChanger/routes.json")
+        }
 
         // Ensure directory exists
-        let directory = storageURL.deletingLastPathComponent()
+        let directory = self.storageURL.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 
         loadRoutes()

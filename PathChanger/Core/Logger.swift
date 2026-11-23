@@ -94,8 +94,19 @@ actor FileLogger {
     private var isEnabled: Bool = false
 
     init() {
-        let appSupport = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first!
-        logDirectory = appSupport.appendingPathComponent("Logs/PathChanger", isDirectory: true)
+        if AppRuntimeEnvironment.isHostingTests {
+            // F-18: the test host never creates directories under the user's real
+            // ~/Library. A per-run temp dir keeps the same path shape (the suffix
+            // still ends in Library/Logs/PathChanger) so log-path assertions hold.
+            logDirectory = FileManager.default.temporaryDirectory
+                .appendingPathComponent(
+                    "PathChangerTestLogs-\(UUID().uuidString)/Library/Logs/PathChanger",
+                    isDirectory: true
+                )
+        } else {
+            let appSupport = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first!
+            logDirectory = appSupport.appendingPathComponent("Logs/PathChanger", isDirectory: true)
+        }
 
         // Create log directory if needed
         try? FileManager.default.createDirectory(at: logDirectory, withIntermediateDirectories: true)

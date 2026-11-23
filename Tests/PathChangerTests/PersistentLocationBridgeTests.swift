@@ -187,6 +187,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
 
     @MainActor
     func testPersistentBridgeExposesAdoptedHelperSessions() async throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -389,9 +390,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
 
     @MainActor
     func testRefreshInvalidatesStateWhenVerifiedHelperIdentityRecordDisappears() async throws {
-        guard FileManager.default.isExecutableFile(atPath: PythonPathResolver.managedPythonPath) else {
-            throw XCTSkip("Managed Python runtime is unavailable")
-        }
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let repositoryRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -450,9 +449,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
 
     @MainActor
     func testProductionControllerLaunchesAndAdoptsManagedHelper() async throws {
-        guard FileManager.default.isExecutableFile(atPath: PythonPathResolver.managedPythonPath) else {
-            throw XCTSkip("Managed Python runtime is unavailable")
-        }
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let repositoryRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -493,9 +490,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
     func testNeverStartedBridgeShutsDownHelperLeftByEarlierSession() async throws {
         // Quit in a session that never used the helper must still stop a helper an
         // earlier session left running; shutdownHelper used to return early.
-        guard FileManager.default.isExecutableFile(atPath: PythonPathResolver.managedPythonPath) else {
-            throw XCTSkip("Managed Python runtime is unavailable")
-        }
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let repositoryRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -539,6 +534,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
     // a helper. Before the fix this test launches its own helper in /private/tmp, never the real one.
     @MainActor
     func testAControllerMarkedForTheTestHostRefusesToLaunchOrReplaceAHelper() async throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let (paths, bridgeScript, root) = try orphanFixture("refuses-launch")
         defer { try? FileManager.default.removeItem(at: root) }
         let controller = ManagedLocationHelperController(
@@ -569,9 +565,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
     private func orphanFixture(_ label: String) throws -> (
         paths: ManagedLocationHelperPaths, bridgeScript: String, root: URL
     ) {
-        guard FileManager.default.isExecutableFile(atPath: PythonPathResolver.managedPythonPath) else {
-            throw XCTSkip("Managed Python runtime is unavailable")
-        }
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let repositoryRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let root = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
@@ -617,6 +611,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
 
     @MainActor
     func testAnOrphanedHelperWithoutADeviceConnectionIsReplacedKeepingItsHeldSession() async throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let (paths, bridgeScript, root) = try orphanFixture("orphan-replace")
         defer { try? FileManager.default.removeItem(at: root) }
         let earlier = ManagedLocationHelperController(
@@ -664,6 +659,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
     /// adopts that helper (a Clear can come before the first adoption).
     @MainActor
     func testAForeignHelpersSessionsAreAlwaysStampedInitial() async throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let (paths, bridgeScript, root) = try orphanFixture("orphan-initial-stamp")
         defer { try? FileManager.default.removeItem(at: root) }
         let earlier = ManagedLocationHelperController(
@@ -691,6 +687,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
 
     @MainActor
     func testAHelperThisAppLaunchedIsNeverTreatedAsAnOrphan() async throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let (paths, bridgeScript, root) = try orphanFixture("own-helper")
         defer { try? FileManager.default.removeItem(at: root) }
         let controller = ManagedLocationHelperController(
@@ -715,6 +712,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
     /// the `connect_device` that proves DVT anyway. One probe per adopted helper decides.
     @MainActor
     func testAKeptOrphanIsProbedOnceNotBeforeEveryConnect() async throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let (paths, bridgeScript, root) = try orphanFixture("orphan-keep")
         defer { try? FileManager.default.removeItem(at: root) }
         let earlier = ManagedLocationHelperController(
@@ -749,6 +747,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
     /// `local_network_blocked` stayed in use. Any failed connect through it re-arms the probe.
     @MainActor
     func testAFailedConnectThroughAKeptOrphanMakesTheNextConnectProbeItAgain() async throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let (paths, bridgeScript, root) = try orphanFixture("orphan-connect-fail")
         defer { try? FileManager.default.removeItem(at: root) }
         let earlier = ManagedLocationHelperController(
@@ -794,6 +793,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
     /// The same when the status poll finds the kept orphan holding no live connection.
     @MainActor
     func testAKeptOrphanTheStatusPollFindsNotConnectedIsProbedAgainOnTheNextConnect() async throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let (paths, bridgeScript, root) = try orphanFixture("orphan-poll-lost")
         defer { try? FileManager.default.removeItem(at: root) }
         let earlier = ManagedLocationHelperController(
@@ -833,6 +833,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
     /// replaced helper and must not wipe the new helper's state.
     @MainActor
     func testALateFailureFromAReplacedHelperLeavesTheNewHelpersStateAlone() async throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let (paths, bridgeScript, root) = try orphanFixture("late-failure")
         defer { try? FileManager.default.removeItem(at: root) }
         let earlier = ManagedLocationHelperController(
@@ -877,6 +878,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
     /// PID its validated record names, and a new helper starts.
     @MainActor
     func testAnOrphanThatCannotBeAskedToQuitIsTerminatedByItsRecordedPID() async throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let (paths, bridgeScript, root) = try orphanFixture("orphan-sigterm")
         defer { try? FileManager.default.removeItem(at: root) }
         let earlier = ManagedLocationHelperController(
@@ -913,6 +915,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
 
     @MainActor
     func testAHelperFromAnotherBuildIsReplacedAndItsHeldSessionInheritedStampedInitial() async throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let (paths, bridgeScript, root) = try orphanFixture("other-build")
         defer { try? FileManager.default.removeItem(at: root) }
         let earlier = ManagedLocationHelperController(
@@ -960,6 +963,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
     /// socket is gone cannot be: SIGTERM goes only to the PID its record names.
     @MainActor
     func testAHelperFromAnotherBuildThatCannotBeAskedToQuitIsTerminatedByItsRecordedPID() async throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         for protocolVersion in [1, 0] {
             let (paths, bridgeScript, root) = try orphanFixture("other-build-sigterm-\(protocolVersion)")
             defer { try? FileManager.default.removeItem(at: root) }
@@ -990,6 +994,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
     /// The token is what proves the record was written by a helper this user's app launched.
     @MainActor
     func testARecordWithAnotherTokenIsStillRefusedAndItsHelperLeftAlone() async throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let (paths, bridgeScript, root) = try orphanFixture("other-build-token")
         defer { try? FileManager.default.removeItem(at: root) }
         let earlier = ManagedLocationHelperController(
@@ -1024,6 +1029,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
     /// 2026-11-04 issue 8).
     @MainActor
     func testAProcessThatIsNotThisSocketsHelperIsNeverSignalledAndItsRecordIsStale() async throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let (paths, bridgeScript, root) = try orphanFixture("other-build-cmdline")
         defer { try? FileManager.default.removeItem(at: root) }
         let earlier = ManagedLocationHelperController(
@@ -1065,6 +1071,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
     /// build's helper, which ends the location it held.
     @MainActor
     func testANeverStartedBridgeStopsAHelperFromAnotherBuild() async throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let (paths, bridgeScript, root) = try orphanFixture("other-build-quit")
         defer { try? FileManager.default.removeItem(at: root) }
         let earlier = ManagedLocationHelperController(
@@ -1129,6 +1136,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
     /// two instances' automatic reconnects ran (review issue 2).
     @MainActor
     func testAHelperFromAnotherBuildWhoseParentIsAliveIsRefusedAndNeverSignalled() async throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let (paths, bridgeScript, root) = try orphanFixture("other-build-live-parent")
         defer { try? FileManager.default.removeItem(at: root) }
         let (parent, old) = try await launchHelperUnderSeparateParent(
@@ -1171,6 +1179,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
     /// ending the spoof that PathChanger held through it. Only an orphan is replaced.
     @MainActor
     func testASameBuildHelperWhoseParentIsAliveIsRefusedNotReplaced() async throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let (paths, bridgeScript, root) = try orphanFixture("same-build-live-parent")
         defer { try? FileManager.default.removeItem(at: root) }
         let (parent, old) = try await launchHelperUnderSeparateParent(
@@ -1223,6 +1232,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
     /// is PID 1), so its helper is stopped and replaced.
     @MainActor
     func testAnOrphanedHelperFromAnotherBuildIsStillReplaced() async throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let (paths, bridgeScript, root) = try orphanFixture("other-build-orphan")
         defer { try? FileManager.default.removeItem(at: root) }
         let (parent, old) = try await launchHelperUnderSeparateParent(
@@ -1259,6 +1269,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
     /// location, once, instead of dropping it with only "Managed helper unavailable".
     @MainActor
     func testAFailedLaunchAfterStoppingAnotherBuildsHelperKeepsItsSessionAndReportsTheLocationEnded() async throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let (paths, bridgeScript, root) = try orphanFixture("other-build-launch-fails")
         defer { try? FileManager.default.removeItem(at: root) }
         let failingBridge = URL(fileURLWithPath: root.path + "-failing-bridge.py")
@@ -1316,6 +1327,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
     /// Start (the default) still replaces it.
     @MainActor
     func testAStartThatMayNotReplaceLeavesAHelperFromAnotherBuildRunningAndSaysSo() async throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let (paths, bridgeScript, root) = try orphanFixture("other-build-refresh")
         defer { try? FileManager.default.removeItem(at: root) }
         let earlier = ManagedLocationHelperController(
@@ -1400,6 +1412,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
     /// The refresh still cleans up after a helper that died, and reports it not running.
     @MainActor
     func testARefreshOfADeadHelperRemovesItsFilesAndReportsItNotRunning() async throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let (paths, bridgeScript, root) = try orphanFixture("stale-refresh")
         defer { try? FileManager.default.removeItem(at: root) }
         let controller = ManagedLocationHelperController(
@@ -1429,6 +1442,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
     /// helper is pinged instead, so a new helper is launched.
     @MainActor
     func testAnAdoptedHelperThatExitedIsNotHandedBackWhileItsPIDIsInUse() async throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let (paths, bridgeScript, root) = try orphanFixture("adopted-exited")
         defer { try? FileManager.default.removeItem(at: root) }
         let earlier = ManagedLocationHelperController(
@@ -1465,6 +1479,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
     /// This app's own helper is checked through its Process, not its PID.
     @MainActor
     func testThisAppsOwnHelperThatCrashedIsReplacedByANewOne() async throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let (paths, bridgeScript, root) = try orphanFixture("own-crashed")
         defer { try? FileManager.default.removeItem(at: root) }
         let controller = ManagedLocationHelperController(
@@ -1529,9 +1544,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
 
     @MainActor
     func testPersistentBridgeUsesManagedHelperForStartPingAndShutdown() async throws {
-        guard FileManager.default.isExecutableFile(atPath: PythonPathResolver.managedPythonPath) else {
-            throw XCTSkip("Managed Python runtime is unavailable")
-        }
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let repositoryRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -1562,9 +1575,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
 
     @MainActor
     func testPersistentBridgeInvalidatesStateWhenVerifiedHelperDisappears() async throws {
-        guard FileManager.default.isExecutableFile(atPath: PythonPathResolver.managedPythonPath) else {
-            throw XCTSkip("Managed Python runtime is unavailable")
-        }
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let repositoryRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -1601,9 +1612,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
     }
 
     func testSwiftClientAuthenticatesReconnectsAndQuitsManagedHelper() async throws {
-        guard FileManager.default.isExecutableFile(atPath: PythonPathResolver.managedPythonPath) else {
-            throw XCTSkip("Managed Python runtime is unavailable")
-        }
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let repositoryRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -1898,9 +1907,7 @@ final class ManagedLocationHelperStderrLogTests: XCTestCase {
 
     @MainActor
     func testRunningHelpersStderrLogIsCappedOnRefreshAndHealthProbeOncePerInterval() async throws {
-        guard FileManager.default.isExecutableFile(atPath: PythonPathResolver.managedPythonPath) else {
-            throw XCTSkip("Managed Python runtime is unavailable")
-        }
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let repositoryRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -2402,36 +2409,43 @@ final class PersistentLocationBridgeEdgeCaseTests: XCTestCase {
 
 final class PerformanceModeTests: XCTestCase {
 
-    /// Test that DevLocationBridge has performance mode setting
+    /// F-18: was `XCTAssertTrue(true)` — now asserts the flag `setPerformanceMode`
+    /// actually toggles (same Mirror seam TunneldManagerTests uses for healthMonitor).
     func testPerformanceModePropertyExists() async {
-        let bridge = DevLocationBridge()
-        // Just verify the method exists and is callable
-        await bridge.setPerformanceMode(true)
-        await bridge.setPerformanceMode(false)
-        XCTAssertTrue(true, "Performance mode methods should be callable")
-    }
-
-    /// Test that setLocation accepts usePerformanceMode parameter
-    func testSetLocationAcceptsPerformanceMode() async {
-        // This test verifies the API signature exists
-        // Actual location setting would require a device
-        let bridge = DevLocationBridge()
-        let coordinate = LocationCoordinate(latitude: 37.785834, longitude: -122.406417)
-        let device = Device(id: "TEST-DEVICE-00008030-001234567890ABCD", displayName: "Test iPhone", connectionType: .usb)
-
-        // The method should exist with the usePerformanceMode parameter
-        // We can't actually call it without a real device, but the signature should compile
-        _ = { [bridge] in
-            Task {
-                do {
-                    try await bridge.setLocation(coordinate, for: device, priority: .normal, usePerformanceMode: true)
-                } catch {
-                    // Expected to fail without a real device
-                }
-            }
+        let bridge = DevLocationBridge(pythonExecutablePath: "/usr/bin/true")
+        func persistentBridgeEnabled() -> Bool? {
+            Mirror(reflecting: bridge).children
+                .first { $0.label == "usePersistentBridge" }?.value as? Bool
         }
 
-        XCTAssertTrue(true, "setLocation should accept usePerformanceMode parameter")
+        await bridge.setPerformanceMode(false)
+        XCTAssertEqual(persistentBridgeEnabled(), false)
+        await bridge.setPerformanceMode(true)
+        XCTAssertEqual(persistentBridgeEnabled(), true)
+    }
+
+    /// F-18: was an unawaited Task (leaked, and it exec'd the real managed runtime)
+    /// plus `XCTAssertTrue(true)`. Now awaited against inert python stubs.
+    /// `usePerformanceMode` routes through the persistent bridge first; under the test
+    /// host that launch is refused, the call falls back to the subprocess path, and the
+    /// inert stub's empty output parses as success — a deterministic nil acknowledgement.
+    /// Asserting that outcome proves the parameter is accepted and dispatch completes.
+    func testSetLocationAcceptsPerformanceMode() async {
+        let bridge = DevLocationBridge(pythonExecutablePath: "/usr/bin/false")
+        let coordinate = LocationCoordinate(latitude: 37.785834, longitude: -122.406417)
+        let device = Device(id: "00008130-0011223344556677", displayName: "Test iPhone", connectionType: .usb)
+
+        do {
+            let acknowledgement = try await bridge.setLocation(
+                coordinate, for: device, priority: .normal, usePerformanceMode: true
+            )
+            XCTAssertNil(
+                acknowledgement,
+                "the subprocess fallback returns no acknowledgement; a non-nil value means the persistent path ran"
+            )
+        } catch {
+            XCTFail("setLocation threw against inert stubs: \(error)")
+        }
     }
 }
 
@@ -2448,20 +2462,20 @@ final class LocationBridgeScriptTests: XCTestCase {
             .appendingPathComponent("scripts/location_bridge.py")
             .path
 
-        // Check if script exists (may be in workspace or bundle)
-        let scriptExists = FileManager.default.fileExists(atPath: workspacePath)
-
-        // In test environment, the script should be in the workspace
-        if !scriptExists {
-            // Not a failure if running in a different context
-            print("Note: Bridge script not found at \(workspacePath)")
-        }
-
-        XCTAssertTrue(true, "Script check completed")
+        // F-18: was `XCTAssertTrue(true)` — the script's presence is a real contract:
+        // the managed helper cannot launch without it.
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: workspacePath),
+            "scripts/location_bridge.py must exist at \(workspacePath)"
+        )
     }
 
     /// Test that the bridge script is valid Python
     func testBridgeScriptSyntax() throws {
+        // F-18: shells out to a real python3 — opt-in like every other python exec.
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled(
+            "Compiles the bridge script with a real Python interpreter."
+        )
         let workspacePath = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -2475,7 +2489,13 @@ final class LocationBridgeScriptTests: XCTestCase {
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-        process.arguments = ["-m", "py_compile", workspacePath]
+        // F-18: `py_compile` writes a .pyc into scripts/__pycache__ inside the repo.
+        // The compile() builtin checks syntax without writing any bytecode.
+        process.arguments = [
+            "-B", "-c",
+            "import sys; compile(open(sys.argv[1], encoding='utf-8').read(), sys.argv[1], 'exec')",
+            workspacePath,
+        ]
 
         let pipe = Pipe()
         process.standardError = pipe
@@ -2492,6 +2512,7 @@ final class LocationBridgeScriptTests: XCTestCase {
     }
 
     func testBridgeLoadsManagedPymobiledeviceAPI() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let script = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -2507,13 +2528,14 @@ assert module.DeviceConnection()._lazy_import()
 """
         let process = Process()
         process.executableURL = URL(fileURLWithPath: PythonPathResolver.managedPythonPath)
-        process.arguments = ["-c", code]
+        process.arguments = ["-B", "-c", code] // -B: no __pycache__ into the repo (F-18)
         try process.run()
         process.waitUntilExit()
         XCTAssertEqual(process.terminationStatus, 0)
     }
 
     func testBridgeUsesAsyncPymobiledeviceLifecycle() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let script = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -2531,7 +2553,7 @@ assert inspect.iscoroutinefunction(module.DeviceConnection.close_all)
 """
         let process = Process()
         process.executableURL = URL(fileURLWithPath: PythonPathResolver.managedPythonPath)
-        process.arguments = ["-c", code]
+        process.arguments = ["-B", "-c", code] // -B: no __pycache__ into the repo (F-18)
         try process.run()
         process.waitUntilExit()
         XCTAssertEqual(process.terminationStatus, 0)
@@ -2550,6 +2572,7 @@ assert inspect.iscoroutinefunction(module.DeviceConnection.close_all)
     }
 
     func testNonObjectRequestsPreserveBridgeProtocolSession() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let script = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -2612,6 +2635,7 @@ assert not result.stderr, result.stderr
     }
 
     func testPythonCacheInvalidationRebuildsService() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let script = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -2674,6 +2698,7 @@ asyncio.run(verify())
     }
 
     func testPythonAcknowledgementReportsExplicitUsbmuxChannel() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let script = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -2725,6 +2750,7 @@ asyncio.run(verify())
     }
 
     func testPythonAcknowledgementReportsNativeFallbackChannel() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let script = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -2822,6 +2848,7 @@ asyncio.run(verify())
     /// RSD endpoint supplied by Swift, proves DVT answers before reporting a
     /// connection, and reports the connection's live state honestly.
     func testPythonHelperOwnsTheOnlyDeviceConnection() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let script = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("scripts/location_bridge.py").path
@@ -2946,6 +2973,7 @@ asyncio.run(verify())
     /// can wait for the phone, and a lane's own failure must never be hidden behind
     /// the next lane's (the GUI showed only the last lane's usbmux error).
     func testPythonHelperReportsDeviceNotVisibleAndEveryLanesError() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let script = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("scripts/location_bridge.py").path
@@ -3053,6 +3081,7 @@ asyncio.run(verify())
     /// never outlive the open (success, failure, cancellation), never leak into a
     /// concurrent open of another device, and must close the lockdown it found.
     func testPythonHelperOpensMobdev2LaneWhenUsbmuxSeesNoDevice() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let code = mobdev2LaneFixture() + """
 
         async def verify():
@@ -3151,6 +3180,7 @@ asyncio.run(verify())
     /// reason ends Start at once. The lane must also notice when pymobiledevice3 no
     /// longer reads the global it swaps, and must refuse unpaired lockdowns.
     func testPythonHelperMobdev2LaneVerdictKeepsWaitingOnlyOnTransportFailures() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let code = mobdev2LaneFixture() + """
 
         problems = []
@@ -3333,6 +3363,7 @@ asyncio.run(verify())
     /// USB must never cross to Wi-Fi: with lanes 1-3 absent, lane 4 is not attempted
     /// and the phone is reported not visible. Network and no transport hint still run it.
     func testPythonHelperMobdev2LaneNeverRunsForAUsbRequest() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let code = mobdev2LaneFixture() + """
 
         async def verify():
@@ -3377,6 +3408,7 @@ asyncio.run(verify())
     /// usbmuxd (proven live read-only). Lane 5 runs before mobdev2, picks one advertised
     /// address, closes the rest, and swaps the tunnel module's provider for one open only.
     func testPythonHelperOpensRemotePairingLaneWhenUsbmuxSeesNoDevice() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let code = mobdev2LaneFixture() + """
 
         GOOD = {"peer_alt_irk": b"k" * 16, "private_key": b"x" * 32}
@@ -3603,6 +3635,7 @@ asyncio.run(verify())
     /// missing or pre-altIRK record is its own class telling the user to refresh it over
     /// the cable; it looked at nothing, so it neither starts nor ends the wait.
     func testPythonHelperRemotePairingLaneVerdicts() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let code = mobdev2LaneFixture() + """
 
         import time
@@ -3797,6 +3830,7 @@ asyncio.run(verify())
     /// both find the phone, remote pairing is used (the lane order), and the unused mobdev2
     /// lockdown is closed.
     func testPythonHelperWiFiLanesRetryNewAdvertsAndDiscoverConcurrently() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let code = mobdev2LaneFixture() + """
 
         GOOD = {"peer_alt_irk": b"k" * 16, "private_key": b"x" * 32}
@@ -3994,6 +4028,7 @@ asyncio.run(verify())
     /// none can and the refusals are EHOSTUNREACH/EPERM, `connect_device` says so with the
     /// typed code `local_network_blocked` next to the usual text.
     func testPythonHelperReportsATypedLocalNetworkBlock() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let code = mobdev2LaneFixture() + """
 
         import errno
@@ -4095,6 +4130,7 @@ asyncio.run(verify())
     /// The local network probe is upstream's (`pymobiledevice3.bonjour`); the managed
     /// runtime must provide it and the helper must wire exactly those functions.
     func testManagedRuntimeProvidesTheLocalNetworkProbe() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let script = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("scripts/location_bridge.py").path
@@ -4117,6 +4153,7 @@ asyncio.run(verify())
     /// rolling-latest policy; the managed runtime must have them and the helper must
     /// wire exactly those objects.
     func testManagedRuntimeProvidesRemotePairingLaneAPI() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let script = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("scripts/location_bridge.py").path
@@ -4328,6 +4365,7 @@ asyncio.run(verify())
     /// over the provider DVT runs over (every lane), never open a connection, and a DDI
     /// failure never closes the device connection.
     func testPythonHelperDiskImageCommandsUseTheHeldConnection() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let code = mobdev2LaneFixture() + """
 
         import threading
@@ -4530,6 +4568,7 @@ asyncio.run(verify())
     /// download running in a worker thread, and the next attempt started a second download
     /// into the same cache at the same time.
     func testPythonHelperDiskImageMountQueueAndSharedDownload() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let code = mobdev2LaneFixture() + """
 
         import threading, time
@@ -4649,6 +4688,7 @@ asyncio.run(verify())
     /// rolling-latest policy; the managed runtime must have them and the helper must wire
     /// exactly those objects.
     func testManagedRuntimeProvidesDiskImageAPI() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let script = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("scripts/location_bridge.py").path
@@ -4717,6 +4757,7 @@ asyncio.run(verify())
     /// module-global `create_using_usbmux` lookup. The managed runtime must have both,
     /// and the helper must wire exactly those objects.
     func testManagedRuntimeProvidesMobdev2LaneAPI() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let script = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("scripts/location_bridge.py").path
@@ -4768,6 +4809,7 @@ asyncio.run(verify())
     /// gone, a probe that merely times out must not destroy a live connection, and
     /// a failure must close only the connection it happened on.
     func testPythonHelperKeepsConnectionTruthHonest() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let script = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("scripts/location_bridge.py").path
@@ -4886,6 +4928,7 @@ asyncio.run(verify())
     }
 
     func testPythonCommandLoopPropagatesConnectionType() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let script = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("scripts/location_bridge.py").path
@@ -4916,6 +4959,7 @@ asyncio.run(verify())
     }
 
     func testHelperRecordTracksAcknowledgedSessionWithoutRawDeviceIdentity() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let script = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("scripts/location_bridge.py").path
@@ -4996,6 +5040,7 @@ asyncio.run(verify())
     }
 
     func testHelperOwnershipRecordFailureDoesNotImplicitlyClearLocation() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let script = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("scripts/location_bridge.py").path
@@ -5070,6 +5115,7 @@ asyncio.run(verify())
     }
 
     func testManagedHelperSurvivesClientDisconnectAndRequiresExplicitShutdown() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let script = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("scripts/location_bridge.py").path

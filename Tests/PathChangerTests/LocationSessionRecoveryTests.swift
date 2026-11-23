@@ -24,8 +24,11 @@ private actor BlockingRecoverySleeper: RecoverySleeping {
         }
     }
 
+    /// F-18: bounded — a regression that never enters must fail, not hang the suite.
     func waitUntilEntered() async {
-        while !entered { await Task.yield() }
+        let deadline = Date().addingTimeInterval(5)
+        while !entered, Date() < deadline { await Task.yield() }
+        if !entered { XCTFail("timed out waiting for the sleeper to be entered") }
     }
 
     private func cancelPendingSleep() {

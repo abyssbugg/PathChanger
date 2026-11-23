@@ -384,7 +384,9 @@ final class GUIUpdateLoadTests: XCTestCase {
             await state.startSimulation()
             finished = true
         }
-        while !finished {
+        // F-18: bounded — a hung simulation must fail the benchmark, not hang the suite.
+        let runDeadline = Date().addingTimeInterval(120)
+        while !finished, Date() < runDeadline {
             let renders = counter.renders
             let builds = LocationStatusPresentation.debugBuildCount
             let frameStart = Self.threadCPUSeconds()
@@ -395,6 +397,10 @@ final class GUIUpdateLoadTests: XCTestCase {
                 sample.framesWithWork += 1
             }
             try await Task.sleep(nanoseconds: 16_000_000)
+        }
+        if !finished {
+            run.cancel()
+            XCTFail("harness: the benchmark run did not finish within 120s")
         }
         await run.value
         clicks.stop()
@@ -555,9 +561,7 @@ final class GUIUpdateLoadTests: XCTestCase {
 @MainActor
 final class HelperRefreshLoadTests: XCTestCase {
     func testTheHelperRefreshAfterEachPointBarelyUsesTheMainThread() async throws {
-        guard FileManager.default.isExecutableFile(atPath: PythonPathResolver.managedPythonPath) else {
-            throw XCTSkip("Managed Python runtime is unavailable")
-        }
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let repositoryRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let bridgeScript = repositoryRoot.appendingPathComponent("scripts/location_bridge.py")

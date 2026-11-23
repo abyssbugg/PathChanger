@@ -219,9 +219,7 @@ final class PersistentBridgeLifecycleTests: XCTestCase {
     }
 
     private func makeFakeHelper(_ label: String) throws -> FakeHelper {
-        guard FileManager.default.isExecutableFile(atPath: PythonPathResolver.managedPythonPath) else {
-            throw XCTSkip("Managed Python runtime is unavailable")
-        }
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         // A short /private/tmp path: a Unix socket path is limited to 104 bytes.
         let root = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
             .appendingPathComponent("pathchanger-\(label)-\(UUID().uuidString.prefix(8))")

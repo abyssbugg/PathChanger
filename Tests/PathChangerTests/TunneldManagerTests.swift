@@ -31,6 +31,9 @@ final class TunneldManagerTests: XCTestCase {
         // an inert fake instead; tests needing other behaviour still install their own.
         inertConnector = Self.makeInertConnector()
         manager.deviceConnector = inertConnector
+        // F-18: every test starts on the real kill(2); a test that injects a recorder
+        // must not leak it into the next one (the shared manager outlives the test).
+        manager.tunnelSignalSender = .system
 
         // Hermetic start: earlier suites (e.g. TunnelHealthMonitorTests) drive the shared
         // state machine into running, whose action starts this manager's health monitor.
@@ -1564,9 +1567,9 @@ final class TunneldManagerTests: XCTestCase {
     /// unknown option fails during parsing, and a known one would short-circuit
     /// on help before any connection is attempted.
     func testTheManagedRuntimeCliRejectsTheDriftedWifiConnectionsArgv() throws {
-        guard FileManager.default.isExecutableFile(atPath: PythonPathResolver.managedPythonPath) else {
-            throw XCTSkip("Managed Python runtime is unavailable")
-        }
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled(
+            "Runs the managed pymobiledevice3 CLI in parse-only mode."
+        )
 
         // What the app sends: a positional state, never a --state flag.
         let udid = "00000000-0000000000000001"
@@ -2504,18 +2507,50 @@ final class TunneldManagerTests: XCTestCase {
         XCTAssertTrue(foreign.isRunning, "a tunnel started outside PathChanger is never signalled")
     }
 
+    /// F-18: signal *intent* is proven through the injected sender — the terminator
+    /// escalates SIGTERM -> SIGKILL exactly as production would, but no real pid is
+    /// ever signalled (the recorded pid does not exist and the liveness probe is fake).
+    func testTerminatorEscalationIsRecordedByTheInjectedSender() async {
+        let recorder = SignalRecorder()
+        recorder.result = 0 // every send "succeeds"; the process simply never exits
+
+        let outcome = await TunnelProcessTerminator.stop(
+            pid: 42_424,
+            requiredCommandPattern: nil,
+            isAlive: { true },
+            termGrace: 0.05,
+            killGrace: 0.05,
+            sendSignal: SignalSending { pid, signal in recorder.send(pid, signal) }
+        )
+
+        guard case .stillRunning = outcome else {
+            return XCTFail("expected stillRunning, got \(outcome)")
+        }
+        XCTAssertEqual(recorder.pids, [42_424, 42_424])
+        XCTAssertEqual(recorder.signals, [SIGTERM, SIGKILL])
+    }
+
+    /// F-18 (was: a live root-owned `logd` was signalled for real). A leftover tunnel
+    /// PathChanger started earlier is now a test-owned process whose argv matches the
+    /// recorded tunnel pattern; an injected sender records intent and reports EPERM,
+    /// standing in for a root-owned tunnel this user may not signal. No real signal
+    /// reaches any pid — the child stays alive, which the assertions prove.
     func testFailedQuitStopKeepsTunnelStateForRetry() async throws {
-        try XCTSkipIf(getuid() == 0, "requires an unprivileged test host")
         let defaults = try isolatedOwnedTunnelDefaults()
-        // A root-owned system daemon stands in for a root-owned leftover tunnel: SIGTERM
-        // from this user fails with EPERM. Its command line is not a tunnel's, so the
-        // command-line check is skipped.
-        let rootPID = try rootOwnedDaemonPID()
-        let rootStart = try XCTUnwrap(ProcessStartTime.of(pid: rootPID))
-        TunneldManager.skipsRecordedTunnelCommandCheckForTesting = true
-        defer { TunneldManager.skipsRecordedTunnelCommandCheckForTesting = false }
-        OwnedTunnelRecord(pid: rootPID, startTime: rootStart, mode: .wifi).save(to: defaults)
-        manager.adoptTunnelForTesting(pid: rootPID)
+        let tunnel = try await launchChild(
+            "/usr/bin/perl",
+            ["-e", "$0='python3 -m \(TunnelMode.wifi.processPattern) --native'; sleep 30"]
+        )
+        defer { if tunnel.isRunning { kill(tunnel.processIdentifier, SIGKILL) } }
+        try await Task.sleep(nanoseconds: 300_000_000) // let perl rename its argv
+
+        let recorder = SignalRecorder() // EPERM: "exists, but we may not signal it"
+        manager.tunnelSignalSender = SignalSending { pid, signal in recorder.send(pid, signal) }
+        defer { manager.tunnelSignalSender = .system }
+
+        let start = try XCTUnwrap(ProcessStartTime.of(pid: tunnel.processIdentifier))
+        OwnedTunnelRecord(pid: tunnel.processIdentifier, startTime: start, mode: .wifi).save(to: defaults)
+        manager.adoptTunnelForTesting(pid: tunnel.processIdentifier)
         defer { OwnedTunnelRecord.clear(from: defaults); manager.adoptTunnelForTesting(pid: 0) }
         XCTAssertTrue(manager.adoptedTunnelIsOwnedForTesting)
 
@@ -2523,25 +2558,18 @@ final class TunneldManagerTests: XCTestCase {
         guard case .failed = first else { return XCTFail("expected failure, got \(first)") }
         XCTAssertTrue(manager.adoptedTunnelIsOwnedForTesting, "failure must not forget the survivor")
         XCTAssertNotNil(OwnedTunnelRecord.load(from: defaults))
+        XCTAssertTrue(tunnel.isRunning, "the injected sender signalled nothing: the process is untouched")
+        XCTAssertEqual(recorder.pids, [tunnel.processIdentifier])
+        XCTAssertEqual(recorder.signals, [SIGTERM], "an EPERM on SIGTERM never escalates to SIGKILL")
 
         let retry = await manager.stopTunnelForQuit()
         guard case .failed = retry else {
             return XCTFail("a retried quit must still see the surviving tunnel, got \(retry)")
         }
-    }
-
-    private func rootOwnedDaemonPID() throws -> Int32 {
-        let pgrep = Process()
-        let pipe = Pipe()
-        pgrep.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
-        pgrep.arguments = ["-U", "0", "-x", "logd"]
-        pgrep.standardOutput = pipe
-        defer { try? pipe.fileHandleForReading.close() }
-        try pgrep.run()
-        let output = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        pgrep.waitUntilExit()
-        let pid = output.split(whereSeparator: \.isNewline).compactMap { Int32($0) }.first { $0 > 1 }
-        return try XCTUnwrap(pid, "logd should always be running as root")
+        XCTAssertEqual(recorder.pids, [tunnel.processIdentifier, tunnel.processIdentifier])
+        XCTAssertEqual(recorder.signals, [SIGTERM, SIGTERM])
+        XCTAssertTrue(tunnel.isRunning, "the retry signalled nothing real either")
+        XCTAssertNotNil(OwnedTunnelRecord.load(from: defaults))
     }
 
     func testProcessStartTimeIdentifiesOneProcessInstance() async throws {
@@ -2779,5 +2807,36 @@ final class TestHostConnectorTests: XCTestCase {
             _ = try await inert.connectDevice("00008130-0011223344556677", transport: .wifi)
             XCTFail("the inert connector opened a connection")
         } catch {}
+    }
+}
+
+/// F-18: records `(pid, signal)` pairs a `SignalSending` would deliver and returns a
+/// configurable errno-style result — never touches a real process. Default `EPERM`
+/// stands in for "the process exists but we may not signal it" (the old logd test's
+/// stand-in for a root-owned leftover tunnel).
+final class SignalRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var entries: [(pid: Int32, signal: Int32)] = []
+    /// errno value returned for every send (0 = success, EPERM = not permitted).
+    var result: Int32 = EPERM
+
+    var pids: [Int32] {
+        lock.lock()
+        defer { lock.unlock() }
+        return entries.map { $0.pid }
+    }
+
+    var signals: [Int32] {
+        lock.lock()
+        defer { lock.unlock() }
+        return entries.map { $0.signal }
+    }
+
+    func send(_ pid: Int32, _ signal: Int32) -> Int32 {
+        lock.lock()
+        entries.append((pid, signal))
+        let result = self.result
+        lock.unlock()
+        return result
     }
 }

@@ -322,8 +322,11 @@ final class ModePersistenceTests: XCTestCase {
             entered = true
             await withCheckedContinuation { waiter = $0 }
         }
+        /// F-18: bounded — a regression that never enters must fail, not hang the suite.
         func waitUntilEntered() async {
-            while !entered { await Task.yield() }
+            let deadline = Date().addingTimeInterval(5)
+            while !entered, Date() < deadline { await Task.yield() }
+            if !entered { XCTFail("timed out waiting for the DDI gate to be entered") }
         }
         func release() {
             waiter?.resume()

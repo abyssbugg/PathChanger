@@ -325,6 +325,19 @@ struct OwnedTunnelRecord: Codable, Equatable, Sendable {
     }
 }
 
+/// Sends `signal` to `pid` exactly like `kill(2)`: returns 0 on success or the errno
+/// value on failure (ESRCH, EPERM, ...). Injectable so tests prove signal *intent*
+/// without ever signalling a real pid (F-18: a quit-stop test once signalled a live
+/// root-owned `logd` through this path).
+struct SignalSending: Sendable {
+    var send: @Sendable (_ pid: Int32, _ signal: Int32) -> Int32
+
+    /// The real `kill(2)`.
+    static let system = SignalSending { pid, signal in
+        kill(pid, signal) == 0 ? 0 : errno
+    }
+}
+
 /// Stops one tunnel process and waits for it to exit (SIGTERM, then SIGKILL).
 ///
 /// Quit must not return before the tunnel has exited: AppKit calls `exit()` right
@@ -354,7 +367,8 @@ enum TunnelProcessTerminator {
         requiredCommandPattern: String?,
         isAlive: @escaping () -> Bool,
         termGrace: TimeInterval = 2.0,
-        killGrace: TimeInterval = 1.0
+        killGrace: TimeInterval = 1.0,
+        sendSignal: SignalSending = .system
     ) async -> Outcome {
         guard pid > 1 else { return .refused("invalid PID \(pid)") }
         guard isAlive() else { return .notRunning }
@@ -374,18 +388,19 @@ enum TunnelProcessTerminator {
             return isAlive() ? .refused("PID \(pid) is not the recorded tunnel process") : .notRunning
         }
 
-        if kill(pid, SIGTERM) != 0 {
-            let code = errno
-            if code == ESRCH { return .notRunning }
-            let message = "PID \(pid) cannot be signalled: \(String(cString: strerror(code)))"
-            return code == EPERM ? .notPermitted(message) : .stillRunning(message)
+        let termResult = sendSignal.send(pid, SIGTERM)
+        if termResult != 0 {
+            if termResult == ESRCH { return .notRunning }
+            let message = "PID \(pid) cannot be signalled: \(String(cString: strerror(termResult)))"
+            return termResult == EPERM ? .notPermitted(message) : .stillRunning(message)
         }
         if await waitForExit(isAlive: isAlive, timeout: termGrace) { return .exited }
 
         // Re-verify before escalating: never SIGKILL a PID that was reused meanwhile.
         guard identityHolds() else { return .exited }
-        if kill(pid, SIGKILL) != 0, errno != ESRCH {
-            return .stillRunning("SIGKILL to PID \(pid) failed: \(String(cString: strerror(errno)))")
+        let killResult = sendSignal.send(pid, SIGKILL)
+        if killResult != 0, killResult != ESRCH {
+            return .stillRunning("SIGKILL to PID \(pid) failed: \(String(cString: strerror(killResult)))")
         }
         if await waitForExit(isAlive: isAlive, timeout: killGrace) { return .exited }
         return .stillRunning("PID \(pid) did not exit after SIGKILL")
@@ -393,14 +408,19 @@ enum TunnelProcessTerminator {
 
     /// Last-chance synchronous stop for `applicationWillTerminate`, where no awaited
     /// work can run. Bounded so app exit is never held up for more than `termGrace`.
-    static func stopBeforeExit(pid: Int32, isAlive: () -> Bool, termGrace: TimeInterval = 0.5) {
-        guard pid > 1, isAlive(), kill(pid, SIGTERM) == 0 else { return }
+    static func stopBeforeExit(
+        pid: Int32,
+        isAlive: () -> Bool,
+        termGrace: TimeInterval = 0.5,
+        sendSignal: SignalSending = .system
+    ) {
+        guard pid > 1, isAlive(), sendSignal.send(pid, SIGTERM) == 0 else { return }
         let deadline = Date().addingTimeInterval(termGrace)
         while isAlive(), Date() < deadline {
             usleep(20_000)
         }
         if isAlive() {
-            kill(pid, SIGKILL)
+            sendSignal.send(pid, SIGKILL)
         }
     }
 
@@ -766,6 +786,8 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
 
     /// Ensure log directory exists
     private func ensureLogDirectoryExists() {
+        // The test host must not create directories under the user's real ~/Library.
+        guard !AppRuntimeEnvironment.isHostingTests else { return }
         let logsDir = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)
             .first!.appendingPathComponent("Logs/PathChanger")
         try? FileManager.default.createDirectory(at: logsDir, withIntermediateDirectories: true)
@@ -1120,8 +1142,9 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
         // Process handle; stop it by its recorded PID + start time. Tunnels started by
         // anything else are only detached, never signalled.
         if let record = adoptedOwnedTunnel {
+            let sendSignal = tunnelSignalSender
             let stop = Task { @MainActor [weak self] () -> TunnelProcessTerminator.Outcome in
-                let outcome = await Self.stopRecordedTunnel(record)
+                let outcome = await Self.stopRecordedTunnel(record, sendSignal: sendSignal)
                 switch outcome {
                 case .notPermitted(let reason), .stillRunning(let reason):
                     self?.lastError = "Tunnel did not stop: \(reason)"
@@ -1149,6 +1172,12 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
 
     /// Where the owned-tunnel record persists. Internal so tests use an isolated suite.
     var ownedTunnelDefaults: UserDefaults = AppPreferences.store
+
+    /// Signal sender for every tunnel teardown path (quit stop, exit backstop, the
+    /// owned-process SIGKILL escalation). Internal so tests inject a recorder that
+    /// proves signal intent without signalling a real pid (F-18). Production always
+    /// uses `.system` (the real `kill(2)`).
+    var tunnelSignalSender: SignalSending = .system
 
     /// The PathChanger-started tunnel adopted from an earlier session (PID + start time
     /// matched the persisted record). Nil for tunnels started by anything else.
@@ -1193,10 +1222,11 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
             outcome = await TunnelProcessTerminator.stop(
                 pid: process.processIdentifier,
                 requiredCommandPattern: nil,
-                isAlive: { process.isRunning }
+                isAlive: { process.isRunning },
+                sendSignal: tunnelSignalSender
             )
         } else if let record = adoptedOwnedTunnel {
-            outcome = await Self.stopRecordedTunnel(record)
+            outcome = await Self.stopRecordedTunnel(record, sendSignal: tunnelSignalSender)
         } else {
             outcome = nil
         }
@@ -1233,12 +1263,14 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
         if let process = tunneldProcess {
             TunnelProcessTerminator.stopBeforeExit(
                 pid: process.processIdentifier,
-                isAlive: { process.isRunning }
+                isAlive: { process.isRunning },
+                sendSignal: tunnelSignalSender
             )
         } else if let record = adoptedOwnedTunnel, record.isLive {
             TunnelProcessTerminator.stopBeforeExit(
                 pid: record.pid,
-                isAlive: { record.isLive }
+                isAlive: { record.isLive },
+                sendSignal: tunnelSignalSender
             )
         }
         if !(tunneldProcess?.isRunning ?? false), !(adoptedOwnedTunnel?.isLive ?? false) {
@@ -1273,22 +1305,16 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
         adoptedOwnedTunnel = record
     }
 
-#if DEBUG
-    /// Test seam: a root-owned stand-in process for a leftover tunnel cannot have a real
-    /// tunnel's command line, so the quit-failure test skips that one check.
-    static var skipsRecordedTunnelCommandCheckForTesting = false
-#endif
-
-    private static func stopRecordedTunnel(_ record: OwnedTunnelRecord) async -> TunnelProcessTerminator.Outcome {
-        var requiredCommandPattern: String? = record.mode.processPattern
-#if DEBUG
-        if skipsRecordedTunnelCommandCheckForTesting { requiredCommandPattern = nil }
-#endif
-        return await TunnelProcessTerminator.stop(
+    private static func stopRecordedTunnel(
+        _ record: OwnedTunnelRecord,
+        sendSignal: SignalSending
+    ) async -> TunnelProcessTerminator.Outcome {
+        await TunnelProcessTerminator.stop(
             pid: record.pid,
             expectedStartTime: record.startTime,
-            requiredCommandPattern: requiredCommandPattern,
-            isAlive: { record.isLive }
+            requiredCommandPattern: record.mode.processPattern,
+            isAlive: { record.isLive },
+            sendSignal: sendSignal
         )
     }
 
@@ -1671,12 +1697,14 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
         }
 
         process.terminate()
+        let sendSignal = tunnelSignalSender
         Task { @MainActor [weak self, process] in
             try? await Task.sleep(nanoseconds: 200_000_000)
             guard process.isRunning else { return }
 
-            if kill(pid, SIGKILL) != 0 && errno != ESRCH {
-                let message = String(cString: strerror(errno))
+            let killResult = sendSignal.send(pid, SIGKILL)
+            if killResult != 0, killResult != ESRCH {
+                let message = String(cString: strerror(killResult))
                 self?.lastError = "Failed to force-stop owned tunnel process \(pid): \(message)"
                 Logger.error(
                     "Owned tunnel force-stop failed for PID \(pid): \(message)",

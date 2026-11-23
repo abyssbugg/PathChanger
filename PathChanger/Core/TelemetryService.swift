@@ -215,6 +215,13 @@ class TelemetryService: ObservableObject {
     private var aggregationTimer: Timer?
 
     private let storageURL: URL? = {
+        // F-18: the test host never reads or writes the user's real telemetry store.
+        if AppRuntimeEnvironment.isHostingTests {
+            let dir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("PathChangerTests-Telemetry-\(UUID().uuidString)", isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            return dir
+        }
         guard let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
             return nil
         }
