@@ -5,6 +5,9 @@
 //  iPhone Companion App for PathChanger
 //  Shows status and provides emergency stop functionality
 //
+//  UNSUPPORTED — not distributed. Experimental reference code only; see
+//  PathChangerCompanion/README.md. No pairing/authentication; do not ship.
+//
 
 import SwiftUI
 
