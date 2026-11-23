@@ -1869,11 +1869,18 @@ final class AppStateSimulationTests: XCTestCase {
     }
 
     // FixA-f: Quit Without Clearing runs the no-location quit: the helper's supported shutdown, no Clear.
-    func testQuitWithoutClearingShutsTheHelperDownWithoutAClear() async {
+    // MA3 test correction 2026-11-23: an acknowledged location over a ready connection, so a Clear would reach the injector.
+    func testQuitWithoutClearingShutsTheHelperDownWithoutAClear() async throws {
         let fake = FakeLocationInjector()
-        let source = FakeManagedLocationSessionSource(helperID: nil, sessions: [])
+        let source = FakeManagedLocationSessionSource(helperID: UUID(), sessions: [])
         let tunnel = FakeTunnelQuitController()
-        let state = AppState(startBackgroundServices: false, locationInjector: fake, managedLocationSessionSource: source, tunnelQuitController: tunnel)
+        let (state, session) = makeAcknowledgementState(injector: fake, mode: .teleport, managedSessionSource: source, tunnelQuitController: tunnel)
+        state.stageLocation(first, for: .teleport)
+        let application = Task { await state.startSimulation() }
+        await fake.waitUntilApplicationPending()
+        await fake.releaseNextApplication(session: session)
+        await application.value
+        XCTAssertNotNil(state.locationSessionCoordinator.state.lastAcknowledgedReceipt, "ready and acknowledged before the quit")
         let result = await state.prepareForQuitWithoutLocation()
         XCTAssertEqual(result, .terminate)
         XCTAssertEqual(source.shutdownCallCount, 1)
