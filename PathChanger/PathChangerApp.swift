@@ -350,6 +350,8 @@ enum LocationQuitPreparationResult: Equatable, Sendable {
     case terminate
     case cancel
     case failed(String)
+    /// Fix A: Clear and Quit's Clear was not sent (no connection); the phone may keep the spoofed location.
+    case clearNotSent(String)
 }
 
 @MainActor

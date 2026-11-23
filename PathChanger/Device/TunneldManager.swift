@@ -1916,6 +1916,20 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 sender.reply(toApplicationShouldTerminate: true)
             case .cancel:
                 sender.reply(toApplicationShouldTerminate: false)
+            case .clearNotSent(let message):
+                let alert = NSAlert()
+                alert.alertStyle = .warning
+                alert.messageText = NSLocalizedString("quit.failed.title", comment: "Quit preparation failed")
+                alert.informativeText = message
+                alert.addButton(withTitle: NSLocalizedString("quit.quitWithoutClearing", comment: "Quit without clearing"))
+                alert.addButton(withTitle: NSLocalizedString("quit.cancel", comment: "Cancel quitting"))
+                switch QuitNotSentChoice.resolve(alert.runModal()) {
+                case .quitWithoutClearing:
+                    let quit = await terminationHandler.prepareForQuitWithoutLocation()
+                    sender.reply(toApplicationShouldTerminate: quit == .terminate)
+                case .cancel:
+                    sender.reply(toApplicationShouldTerminate: false)
+                }
             case .failed(let message):
                 let errorAlert = NSAlert()
                 errorAlert.alertStyle = .critical
@@ -1946,5 +1960,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     nonisolated func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         return true
+    }
+}
+
+/// Fix A: the choice offered when Clear and Quit's Clear was not sent. Anything but the first button keeps the app open.
+enum QuitNotSentChoice: Equatable {
+    case quitWithoutClearing
+    case cancel
+    static func resolve(_ response: NSApplication.ModalResponse) -> QuitNotSentChoice {
+        response == .alertFirstButtonReturn ? .quitWithoutClearing : .cancel
     }
 }
