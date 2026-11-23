@@ -985,6 +985,9 @@ class AppState: ObservableObject, LocationTerminationHandling {
         canBeginLocationOperation && simulation.canStartSimulation
     }
 
+    /// Fix A: set only by Clear's no-connection branch; reset by quit before its Clear.
+    private var lastClearNotSent = false
+
     private var canBeginLocationOperation: Bool {
         locationClearTask == nil && unresolvedClearSession == nil
     }
@@ -1673,6 +1676,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
                             + (wasAwaitingReconnect ? "; stopped waiting for it to come back" : ""),
                         category: .session
                     )
+                    lastClearNotSent = true
                     statusMessage = (wasAwaitingReconnect ? "Stopped reconnecting. " : "")
                         + Self.clearWithoutConnectionText
                     return
@@ -2464,7 +2468,9 @@ class AppState: ObservableObject, LocationTerminationHandling {
         case .clearAndQuit:
             if hasCoordinatorHeldLocation {
                 // No post-Clear connection probe: the helper is shut down next.
+                lastClearNotSent = false
                 await clearLocation(reconcilingConnection: false)
+                if lastClearNotSent { return .clearNotSent(Self.clearWithoutConnectionText) }
                 guard locationSessionCoordinator.state.lastAcknowledgedReceipt == nil,
                       !locationSessionCoordinator.state.application.isActive,
                       canBeginLocationOperation else {
