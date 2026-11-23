@@ -15,13 +15,13 @@ import XCTest
 final class PlaceNameFormatterTests: XCTestCase {
     func testStreetAddressWithNumberAndLocality() {
         let place = PlaceDescription(
-            name: "107 Forest Retreat Rd",
-            subThoroughfare: "107",
-            thoroughfare: "Forest Retreat Rd",
-            locality: "Hendersonville",
+            name: "742 Evergreen Terrace",
+            subThoroughfare: "742",
+            thoroughfare: "Evergreen Terrace",
+            locality: "Springfield",
             administrativeArea: "NC"
         )
-        XCTAssertEqual(PlaceNameFormatter.name(for: place), "107 Forest Retreat Rd, Hendersonville")
+        XCTAssertEqual(PlaceNameFormatter.name(for: place), "742 Evergreen Terrace, Springfield")
     }
 
     func testStreetWithoutNumber() {
@@ -44,8 +44,8 @@ final class PlaceNameFormatterTests: XCTestCase {
     }
 
     func testRepeatedPartsAreNotShownTwice() {
-        let place = PlaceDescription(name: "Hendersonville", locality: "Hendersonville", administrativeArea: "NC")
-        XCTAssertEqual(PlaceNameFormatter.name(for: place), "Hendersonville, NC")
+        let place = PlaceDescription(name: "Springfield", locality: "Springfield", administrativeArea: "NC")
+        XCTAssertEqual(PlaceNameFormatter.name(for: place), "Springfield, NC")
     }
 
     func testAdministrativeAreaAlone() {
@@ -62,10 +62,10 @@ final class PlaceNameFormatterTests: XCTestCase {
 
 @MainActor
 final class PlaceNameResolverTests: XCTestCase {
-    // Hendersonville, NC. At this latitude 0.001° of latitude is about 111 m.
-    private let home = LocationCoordinate(latitude: 35.3187, longitude: -82.4610)
-    private let homePlace = PlaceDescription(subThoroughfare: "107", thoroughfare: "Forest Retreat Rd", locality: "Hendersonville")
-    private let homeName = "107 Forest Retreat Rd, Hendersonville"
+    // Springfield, IL. At this latitude 0.001° of latitude is about 111 m.
+    private let home = LocationCoordinate(latitude: 39.7817, longitude: -89.6501)
+    private let homePlace = PlaceDescription(subThoroughfare: "742", thoroughfare: "Evergreen Terrace", locality: "Springfield")
+    private let homeName = "742 Evergreen Terrace, Springfield"
 
     private func north(_ meters: Double, of point: LocationCoordinate? = nil) -> LocationCoordinate {
         let base = point ?? home
@@ -159,7 +159,7 @@ final class PlaceNameResolverTests: XCTestCase {
         let away = north(500)
         let geocoder = FakeReverseGeocoder()
         await geocoder.setResult(.success(homePlace), near: home)
-        await geocoder.setResult(.success(PlaceDescription(thoroughfare: "Church St", locality: "Hendersonville")), near: away)
+        await geocoder.setResult(.success(PlaceDescription(thoroughfare: "Church St", locality: "Springfield")), near: away)
         let clock = PlaceNameTestClock()
         let resolver = makeResolver(geocoder: geocoder, clock: clock)
         resolver.update(for: home)
@@ -170,7 +170,7 @@ final class PlaceNameResolverTests: XCTestCase {
 
         XCTAssertNil(resolver.placeName, "the old name is 500 m away: show nothing rather than the wrong street")
         await settle(resolver)
-        XCTAssertEqual(resolver.placeName, "Church St, Hendersonville")
+        XCTAssertEqual(resolver.placeName, "Church St, Springfield")
         let requests = await geocoder.requests
         XCTAssertEqual(requests, [home, away])
         XCTAssertEqual(clock.sleeps.count, 1)
@@ -341,7 +341,7 @@ final class PlaceNameResolverTests: XCTestCase {
             point = north(50, of: point)
             resolver.update(for: point)
         }
-        await geocoder.setResult(.success(PlaceDescription(thoroughfare: "Church St", locality: "Hendersonville")), near: point)
+        await geocoder.setResult(.success(PlaceDescription(thoroughfare: "Church St", locality: "Springfield")), near: point)
         await geocoder.releaseAll()
         await firstLookup?.value
 
@@ -353,7 +353,7 @@ final class PlaceNameResolverTests: XCTestCase {
         await settle(resolver)
         let requests = await geocoder.requests
         XCTAssertEqual(requests, [home, point], "one request per point that matters, the newest last")
-        XCTAssertEqual(resolver.placeName, "Church St, Hendersonville")
+        XCTAssertEqual(resolver.placeName, "Church St, Springfield")
     }
 
     func testFailedPointIsRetriedOnTheNextUpdate() async {

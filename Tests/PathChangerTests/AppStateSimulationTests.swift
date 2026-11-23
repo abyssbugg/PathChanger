@@ -1573,7 +1573,7 @@ final class AppStateSimulationTests: XCTestCase {
         let state = makeState()
         let udid = "00000000-0000000000000001"
         state.selectedDevice = Device(
-            id: "192.168.8.138",
+            id: "192.0.2.138",
             displayName: "🖇️ (iOS 27.0)",
             connectionType: .wifi,
             productType: "iPhone16,2",
@@ -2192,7 +2192,7 @@ final class AppStateSimulationTests: XCTestCase {
         let state = AppState(startBackgroundServices: false, locationInjector: ScriptedLocationInjector())
         addTeardownBlock { @MainActor in TunneldManager.shared.candidateDeviceIDs = { [] } }
         let listed = Device(id: "00008130-0011223344556677", displayName: "Listed", connectionType: .wifi)
-        let paired = Device(id: "00008130-0099887766554433", displayName: "Paired iOS Device", connectionType: .wifi)
+        let paired = Device(id: "00000000-0000000000000007", displayName: "Paired iOS Device", connectionType: .wifi)
         state.device.availableDevices = [listed]
         state.device.selectedDevice = listed
         state.device.deviceManager.recordKnownPairingRecordDevicesForTesting([paired])

@@ -686,7 +686,7 @@ final class DeviceReachabilityTests: XCTestCase {
     func testAPairedPhoneNoLiveSourceSeesIsNotReachable() {
         XCTAssertEqual(reachability(), .notReachable)
         // Another phone's evidence says nothing about this one.
-        let other: Set<String> = ["00008120-001B000E3E82002F"]
+        let other: Set<String> = ["00000000-0000000000000009"]
         XCTAssertEqual(reachability(usb: other, network: other, advertised: other), .notReachable)
     }
 }
@@ -715,7 +715,7 @@ final class DeviceStateManagerReachabilityTests: XCTestCase {
     func testOnlyTheSelectedDeviceIsConnectedByTheTunnel() {
         let manager = DeviceStateManager(startBackgroundServices: false)
         defer { manager.deviceManager.stopAutoRefresh() }
-        let other = Device(id: "00008120-001B000E3E82002F", displayName: "Other", connectionType: .wifi)
+        let other = Device(id: "00000000-0000000000000009", displayName: "Other", connectionType: .wifi)
         manager.availableDevices = [device, other]
         manager.selectedDevice = device
 
@@ -851,7 +851,7 @@ final class BonjourBrowseGateTests: XCTestCase {
 
     func testTheBrowseRunsOnlyWhenItCanChangeTheSelectedDevicesReachability() {
         let id = device.id
-        let other = "00008120-001B000E3E82002F"
+        let other = "00000000-0000000000000009"
         func decide(_ selected: String?, tunnel: Bool = false,
                     usb: Set<String> = [], network: Set<String> = []) -> Bool {
             DeviceStateManager.shouldBrowseBonjour(
@@ -996,7 +996,7 @@ final class BonjourBrowseGateTests: XCTestCase {
     func testTheReopeningDecisionAppliesOnlyToTheSelectedPhone() async {
         // The gate serves the selected device; other rows keep their discovery-cadence
         // hysteresis.
-        let other = "00008120-001B000E3E82002F"
+        let other = "00000000-0000000000000009"
         let (deviceManager, manager, start) = await closedGateWithCarriedOverBonjour()
         _ = deviceManager.applyMobdev2ObservationForTesting("""
         [{"ConnectionType": "Network", "DeviceName": "Other", "Identifier": "\(other)",

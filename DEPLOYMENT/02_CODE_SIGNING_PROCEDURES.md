@@ -104,7 +104,7 @@ Edit `Resources/PathChanger.entitlements`:
 xcode-select --install  # If needed
 
 # Navigate to project
-cd /Users/shigeo/Desktop/PathChanger
+cd /Users/example/Desktop/PathChanger
 
 # Build release version
 swift build -c release

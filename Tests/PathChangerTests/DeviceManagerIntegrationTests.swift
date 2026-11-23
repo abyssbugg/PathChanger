@@ -151,7 +151,7 @@ final class DeviceDiscoveryReconciliationTests: XCTestCase {
     private static let mobdev2Output = """
     [{"ConnectionType": "Network", "DeviceName": "iPhone", "Identifier": "00008130-0011223344556677",
       "ProductType": "iPhone17,1", "ProductVersion": "27.2", "UniqueDeviceID": "00008130-0011223344556677",
-      "ip": "192.168.1.20"}]
+      "ip": "192.0.2.20"}]
     """
 
     @MainActor
@@ -298,7 +298,7 @@ final class DeviceDiscoveryReconciliationTests: XCTestCase {
         _ = manager.applyMobdev2ObservationForTesting(Self.mobdev2Output)
         XCTAssertEqual(manager.helperConnectTransport(for: "00008130-0011223344556677"), .usb)
 
-        let usb = Device(id: "00008110-001A000E3E82001E", displayName: "USB Device", connectionType: .usb)
+        let usb = Device(id: "00000000-0000000000000008", displayName: "USB Device", connectionType: .usb)
         let paired = Device(id: "00008130-0011223344556677", displayName: "Paired iOS Device", connectionType: .wifi)
         let rows = manager.mergedDiscoverySourcesForTesting(
             knownWiFiDevices: [paired], mobdev2Devices: [paired], usbmuxDevices: [usb], mode: .usb
@@ -321,9 +321,9 @@ final class DeviceDiscoveryReconciliationTests: XCTestCase {
 
     /// The same browse shape advertising only a coworker's phone on the shared Wi-Fi.
     private static let otherPhoneMobdev2Output = """
-    [{"ConnectionType": "Network", "DeviceName": "Other", "Identifier": "00008120-001B000E3E82002F",
-      "ProductType": "iPhone16,1", "ProductVersion": "27.1", "UniqueDeviceID": "00008120-001B000E3E82002F",
-      "ip": "192.168.1.31"}]
+    [{"ConnectionType": "Network", "DeviceName": "Other", "Identifier": "00000000-0000000000000009",
+      "ProductType": "iPhone16,1", "ProductVersion": "27.1", "UniqueDeviceID": "00000000-0000000000000009",
+      "ip": "192.0.2.31"}]
     """
 
     @MainActor
@@ -332,7 +332,7 @@ final class DeviceDiscoveryReconciliationTests: XCTestCase {
         // run replaced the set, so one run that caught a coworker's phone but missed ours
         // dropped ours with no miss counted. Misses are counted per UDID.
         let ours = "00008130-0011223344556677"
-        let other = "00008120-001B000E3E82002F"
+        let other = "00000000-0000000000000009"
         let manager = DeviceManager(startBackgroundServices: false)
         _ = manager.applyMobdev2ObservationForTesting(Self.mobdev2Output)
 
@@ -347,7 +347,7 @@ final class DeviceDiscoveryReconciliationTests: XCTestCase {
     @MainActor
     func testEachDeviceKeepsItsOwnMissCount() {
         let ours = "00008130-0011223344556677"
-        let other = "00008120-001B000E3E82002F"
+        let other = "00000000-0000000000000009"
         let manager = DeviceManager(startBackgroundServices: false)
         _ = manager.applyMobdev2ObservationForTesting(Self.otherPhoneMobdev2Output)
         _ = manager.applyMobdev2ObservationForTesting("[]")          // other: 1 miss
@@ -429,7 +429,7 @@ final class DeviceDiscoveryReconciliationTests: XCTestCase {
         manager.stopAutoRefresh()
 
         let first = Device(
-            id: "00008110-001A000E3E82001E",
+            id: "00000000-0000000000000008",
             displayName: "iPhone (iOS 18.0)",
             connectionType: .usb,
             productType: "iPhone17,1",
@@ -437,7 +437,7 @@ final class DeviceDiscoveryReconciliationTests: XCTestCase {
             deviceName: "iPhone"
         )
         let second = Device(
-            id: "00008120-001B000E3E82002F",
+            id: "00000000-0000000000000009",
             displayName: "iPhone (iOS 18.0)",
             connectionType: .wifi,
             productType: "iPhone17,1",
@@ -456,12 +456,12 @@ final class DeviceDiscoveryReconciliationTests: XCTestCase {
         let manager = DeviceManager(startBackgroundServices: false)
         manager.stopAutoRefresh()
         let usb = Device(
-            id: "00008110-001A000E3E82001E",
+            id: "00000000-0000000000000008",
             displayName: "USB Device",
             connectionType: .usb
         )
         let wifi = Device(
-            id: "00008120-001B000E3E82002F",
+            id: "00000000-0000000000000009",
             displayName: "Wi-Fi Device",
             connectionType: .wifi
         )
@@ -488,7 +488,7 @@ final class DeviceDiscoveryReconciliationTests: XCTestCase {
     @MainActor
     func testPairingRecordIDsAreCachedWithoutAddingADeviceRow() {
         let manager = DeviceManager(startBackgroundServices: false)
-        let record = Device(id: "00008130-0099887766554433", displayName: "Paired iOS Device", connectionType: .wifi)
+        let record = Device(id: "00000000-0000000000000007", displayName: "Paired iOS Device", connectionType: .wifi)
         manager.recordKnownPairingRecordDevicesForTesting([record])
 
         XCTAssertEqual(manager.knownPairingRecordDeviceIDs, [record.id])
@@ -499,7 +499,7 @@ final class DeviceDiscoveryReconciliationTests: XCTestCase {
     func testPairingRecordWithoutLiveObservationIsNotReportedConnected() {
         let manager = DeviceManager(startBackgroundServices: false)
         let remembered = Device(
-            id: "00008120-001B000E3E82002F",
+            id: "00000000-0000000000000009",
             displayName: "Remembered Wi-Fi Device",
             connectionType: .wifi
         )
@@ -518,7 +518,7 @@ final class DeviceDiscoveryReconciliationTests: XCTestCase {
     func testFailedScanPreservesLastKnownDevicesAndPublishesError() {
         let manager = DeviceManager(startBackgroundServices: false)
         let existing = Device(
-            id: "00008110-001A000E3E82001E",
+            id: "00000000-0000000000000008",
             displayName: "Existing USB Device",
             connectionType: .usb
         )
@@ -542,12 +542,12 @@ final class DeviceDiscoveryReconciliationTests: XCTestCase {
     func testOlderRefreshGenerationCannotOverwriteNewerSnapshot() {
         let manager = DeviceManager(startBackgroundServices: false)
         let current = Device(
-            id: "00008120-001B000E3E82002F",
+            id: "00000000-0000000000000009",
             displayName: "Current Network Device",
             connectionType: .wifi
         )
         let stale = Device(
-            id: "00008110-001A000E3E82001E",
+            id: "00000000-0000000000000008",
             displayName: "Stale USB Device",
             connectionType: .usb
         )

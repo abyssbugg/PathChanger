@@ -13,12 +13,12 @@ import SwiftUI
 
 final class MapFollowTests: XCTestCase {
     private let visible = MKCoordinateRegion(
-        center: CLLocationCoordinate2D(latitude: 35.3187, longitude: -82.4610),
+        center: CLLocationCoordinate2D(latitude: 39.7817, longitude: -89.6501),
         span: MKCoordinateSpan(latitudeDelta: 0.004, longitudeDelta: 0.006)
     )
 
     func testFollowRegionCentersOnThePointAndKeepsTheUsersSpan() {
-        let point = CLLocationCoordinate2D(latitude: 35.4000, longitude: -82.5000)
+        let point = CLLocationCoordinate2D(latitude: 39.9000, longitude: -89.7000)
 
         let region = MapFollow.region(centeredOn: point, keeping: visible)
 
@@ -31,7 +31,7 @@ final class MapFollowTests: XCTestCase {
     func testRepeatedFollowNeverDriftsTheZoom() {
         var region = visible
         for step in 1...200 {
-            let point = CLLocationCoordinate2D(latitude: 35.3187 + Double(step) * 0.001, longitude: -82.4610)
+            let point = CLLocationCoordinate2D(latitude: 39.7817 + Double(step) * 0.001, longitude: -89.6501)
             region = MapFollow.region(centeredOn: point, keeping: region)
         }
         XCTAssertEqual(region.span.latitudeDelta, visible.span.latitudeDelta, accuracy: 1e-12)

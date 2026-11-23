@@ -53,7 +53,7 @@ final class TunnelStateMachineTests: XCTestCase {
         defer { stateMachine.testModeEnabled = true }
         let info = TunnelInfo(
             rsdAddress: "", rsdPort: 0, mode: .wifi, interface: nil, processId: 4242,
-            channel: .helperUserspace, deviceId: "00008130-000C5144019A001C"
+            channel: .helperUserspace, deviceId: "00000000-0000000000000002"
         )
 
         stateMachine.send(.startRequested(mode: .wifi))
@@ -152,7 +152,7 @@ final class TunnelStateMachineTests: XCTestCase {
         stateMachine.send(.startRequested(mode: .usb))
 
         let tunnelInfo = TunnelInfo(
-            rsdAddress: "192.168.1.100",
+            rsdAddress: "192.0.2.100",
             rsdPort: 55000,
             mode: .usb,
             interface: "en0",
@@ -583,7 +583,7 @@ final class TunnelStateMachineTests: XCTestCase {
 
         // Connection established
         let info = TunnelInfo(
-            rsdAddress: "192.168.1.1",
+            rsdAddress: "192.0.2.1",
             rsdPort: 62078,
             mode: .usb,
             interface: "en0",

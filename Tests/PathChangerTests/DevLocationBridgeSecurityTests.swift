@@ -52,7 +52,7 @@ final class DevLocationBridgeSecurityTests: XCTestCase {
 
     func testClassifyProviderOutputRecognizesModernDeviceGoneWording() {
         guard case .deviceNotFound? = DevLocationBridge.classifyProviderOutput(
-            "Device not found: usbmux has no device matching udid 00008130-000C5144019A001C"
+            "Device not found: usbmux has no device matching udid 00000000-0000000000000002"
         ) else {
             return XCTFail("Expected deviceNotFound for usbmux-has-no-device wording")
         }

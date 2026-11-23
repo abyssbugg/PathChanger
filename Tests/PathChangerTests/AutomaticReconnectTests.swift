@@ -254,7 +254,7 @@ final class AutomaticReconnectPolicyTests: XCTestCase {
         XCTAssertEqual(AutoReconnectPolicy.evaluate(inputs(application: .clearing)), .refuse(.nothingHeld))
         XCTAssertEqual(AutoReconnectPolicy.evaluate(inputs(application: .failed("x"))), .refuse(.nothingHeld))
         XCTAssertEqual(AutoReconnectPolicy.evaluate(inputs(awaited: .some(nil))), .refuse(.noDevice))
-        XCTAssertEqual(AutoReconnectPolicy.evaluate(inputs(selected: "00008120-001B000E3E82002F")),
+        XCTAssertEqual(AutoReconnectPolicy.evaluate(inputs(selected: "00000000-0000000000000009")),
                        .refuse(.otherDeviceSelected))
     }
 
@@ -729,7 +729,7 @@ final class AutomaticReconnectTests: XCTestCase {
         let source = InheritingManagedSessionSource()
         let fixture = makeFixture(managedSource: source)
         source.inherit(replacedHelperSession(at: held))
-        let other = Device(id: "00008120-001B000E3E82002F", displayName: "Other iPhone", connectionType: .wifi,
+        let other = Device(id: "00000000-0000000000000009", displayName: "Other iPhone", connectionType: .wifi,
                            productType: "iPhone16,1", productVersion: "27.2", deviceName: "Other iPhone")
 
         fixture.state.device.onTunnelActiveChanged?(true)
@@ -1312,7 +1312,7 @@ final class AutomaticReconnectTests: XCTestCase {
         fixture.state.selectDevice(phone)
         XCTAssertEqual(tunnel.stopCalls, 0)
 
-        let other = Device(id: "00008120-001B000E3E82002F", displayName: "Second iPhone", connectionType: .usb,
+        let other = Device(id: "00000000-0000000000000009", displayName: "Second iPhone", connectionType: .usb,
                            productType: "iPhone16,2", productVersion: "18.0", deviceName: "Second iPhone")
         fixture.state.device.availableDevices = [phone, other]
         fixture.state.selectDevice(other)
@@ -1753,7 +1753,7 @@ final class AutomaticReconnectTests: XCTestCase {
 
     /// Finding 7: a wait whose session moved to another device waits for that device.
     func testAWaitRearmsForANewlyLostDevice() async throws {
-        let otherID = "00008120-001B000E3E82002F"
+        let otherID = "00000000-0000000000000009"
         let other = Device(id: otherID, displayName: "Second iPhone", connectionType: .wifi,
                            productType: "iPhone16,1", productVersion: "27.2", deviceName: "Second iPhone")
         let fixture = makeFixture()
@@ -1998,7 +1998,7 @@ final class TunnelAutoReconnectPolicyTests: XCTestCase {
         XCTAssertEqual(TunnelAutoReconnectPolicy.evaluate(inputs(stopped: true)), .stop(.stoppedByUser))
         XCTAssertEqual(TunnelAutoReconnectPolicy.evaluate(inputs(tunnel: .running)), .stop(.connected))
         XCTAssertEqual(TunnelAutoReconnectPolicy.evaluate(inputs(device: .some(nil))), .stop(.noDevice))
-        XCTAssertEqual(TunnelAutoReconnectPolicy.evaluate(inputs(device: "192.168.0.177")), .stop(.noDevice),
+        XCTAssertEqual(TunnelAutoReconnectPolicy.evaluate(inputs(device: "192.0.2.177")), .stop(.noDevice),
                        "an endpoint alias is not a UDID the helper can open")
     }
 

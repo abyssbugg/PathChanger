@@ -1947,7 +1947,7 @@ final class ManagedLocationHelperStderrLogTests: XCTestCase {
             // caps it too, under the same interval.
             try appendOversizedEpisode("probe-tail")
             clock.now += 61
-            _ = await bridge.deviceConnectionStatus("00008130-000C5144019A0000", transport: .wifi)
+            _ = await bridge.deviceConnectionStatus("00000000-0000000000000003", transport: .wifi)
             XCTAssertTrue(try String(contentsOf: rotatedURL, encoding: .utf8).hasSuffix("probe-tail\n"))
         } catch {
             try? await controller.shutdown()
@@ -3346,7 +3346,7 @@ asyncio.run(verify())
             assert "mobdev2" not in result["error"], result
             # The remote pairing lane reaches the phone over Wi-Fi too: never for USB.
             rp_records["dev"] = {"peer_alt_irk": b"k" * 16}
-            rp_adverts["dev"] = ["192.168.0.177"]
+            rp_adverts["dev"] = ["192.0.2.177"]
             c = make_connection()
             result = await connect(c, connection_type="USB")
             await c.close_all()
@@ -3394,8 +3394,8 @@ asyncio.run(verify())
             pick = bridge.DeviceConnection._preferred_remote_pairing_service
             def hosts(*names): return [types.SimpleNamespace(hostname=name) for name in names]
             for names, expected in [
-                (("fe80::1%anri0", "169.254.10.2", "fe80::2%en7", "192.168.0.177"), "192.168.0.177"),
-                (("fe80::1%anri0", "169.254.10.2", "10.0.0.5", "192.168.0.177"), "10.0.0.5"),
+                (("fe80::1%anri0", "169.254.10.2", "fe80::2%en7", "192.0.2.177"), "192.0.2.177"),
+                (("fe80::1%anri0", "169.254.10.2", "198.51.100.5", "192.0.2.177"), "198.51.100.5"),
                 (("fe80::1%anri0", "169.254.10.2"), "169.254.10.2"),
                 (("fe80::1%en0", "2001:db8::1"), "fe80::1%en0"),
                 (("not-an-address", "fe80::1%en0"), "not-an-address"),
@@ -3409,7 +3409,7 @@ asyncio.run(verify())
             # Wi-Fi one; the others are closed at once; mobdev2 is never browsed.
             reset()
             rp_records["dev"] = GOOD
-            rp_adverts["dev"] = ["fe80::1%anri0", "169.254.10.2", "fe80::2%en7", "192.168.0.177"]
+            rp_adverts["dev"] = ["fe80::1%anri0", "169.254.10.2", "fe80::2%en7", "192.0.2.177"]
             mobdev2_visible.add("dev")
             c = make_connection()
             result = await connect(c)
@@ -3421,7 +3421,7 @@ asyncio.run(verify())
                 "a mobdev2 lockdown discovered at the same time is closed"
             assert rp_calls == [{"udid": "dev", "bonjour_timeout": bridge.REMOTE_PAIRING_BROWSE_SLICE_SECONDS}], rp_calls
             chosen = providers[-1]
-            assert chosen.source == "remotepairing" and chosen.hostname == "192.168.0.177", chosen
+            assert chosen.source == "remotepairing" and chosen.hostname == "192.0.2.177", chosen
             assert chosen.closed == 0, "the open connection keeps its service"
             assert all(s.closed >= 1 for s in rp_services if s is not chosen), [(s.hostname, s.closed) for s in rp_services]
             assert_restored("after success")
@@ -3437,7 +3437,7 @@ asyncio.run(verify())
             # No transport hint also runs the lane.
             reset()
             rp_records["dev"] = GOOD
-            rp_adverts["dev"] = ["192.168.0.177"]
+            rp_adverts["dev"] = ["192.0.2.177"]
             c = make_connection()
             result = await connect(c, connection_type=None)
             await c.close_all()
@@ -3447,7 +3447,7 @@ asyncio.run(verify())
             # real failure; every service closed; the provider restored.
             reset()
             rp_records["dev"] = GOOD
-            rp_adverts["dev"] = ["fe80::1%anri0", "192.168.0.177"]
+            rp_adverts["dev"] = ["fe80::1%anri0", "192.0.2.177"]
             state["tunnel_error"] = UserspaceTunnelUnavailableError("CoreDeviceProxy refused")
             c = make_connection()
             result = await connect(c)
@@ -3461,7 +3461,7 @@ asyncio.run(verify())
             # (c) Cancellation mid-open restores the provider and closes every service.
             reset()
             rp_records["dev"] = GOOD
-            rp_adverts["dev"] = ["fe80::1%anri0", "192.168.0.177"]
+            rp_adverts["dev"] = ["fe80::1%anri0", "192.0.2.177"]
             state["hold"], state["entered"] = asyncio.Event(), asyncio.Event()
             c = make_connection()
             task = asyncio.create_task(connect(c))
@@ -3498,7 +3498,7 @@ asyncio.run(verify())
             # (d) The swap never leaks into a concurrent open of another device.
             reset()
             rp_records["dev"] = GOOD
-            rp_adverts["dev"] = ["192.168.0.177"]
+            rp_adverts["dev"] = ["192.0.2.177"]
             usbmux_visible.add("other")
             state["hold"], state["entered"] = asyncio.Event(), asyncio.Event()
             c = make_connection()
@@ -3520,7 +3520,7 @@ asyncio.run(verify())
             for mode in ("ignores-global", "ignores-global-returns"):
                 reset()
                 rp_records["dev"] = GOOD
-                rp_adverts["dev"] = ["192.168.0.177"]
+                rp_adverts["dev"] = ["192.0.2.177"]
                 state["upstream"], state["usbmux_now"] = mode, set()
                 closed_before = state["aclosed"]
                 c = make_connection()
@@ -3543,7 +3543,7 @@ asyncio.run(verify())
             # guard) is upstream's verdict, re-raised as is.
             reset()
             rp_records["dev"] = GOOD
-            rp_adverts["dev"] = ["192.168.0.177"]
+            rp_adverts["dev"] = ["192.0.2.177"]
             state["pre_provider_error"] = PyMobileDevice3Exception(
                 "A userspace tunnel is already active in this process; only one userspace tunnel per "
                 "process is supported.")
@@ -3562,7 +3562,7 @@ asyncio.run(verify())
             for broken in ("services", "records", "module"):
                 reset()
                 rp_records["dev"] = GOOD
-                rp_adverts["dev"] = ["192.168.0.177"]
+                rp_adverts["dev"] = ["192.0.2.177"]
                 mobdev2_visible.add("dev")
                 c = make_connection()
                 if broken == "services":
@@ -3702,7 +3702,7 @@ asyncio.run(verify())
                           ConnectionTerminatedError("TLS handshake reset"), ConnectionFailedError("could not connect")):
                 reset()
                 rp_records["dev"] = GOOD
-                rp_adverts["dev"] = ["192.168.0.177", "fe80::1%en0"]
+                rp_adverts["dev"] = ["192.0.2.177", "fe80::1%en0"]
                 state["tunnel_error"] = error
                 result = await attempt()
                 name = type(error).__name__
@@ -3717,7 +3717,7 @@ asyncio.run(verify())
             try:
                 reset()
                 rp_records["dev"] = GOOD
-                rp_adverts["dev"] = ["192.168.0.177", "fe80::1%en0"]
+                rp_adverts["dev"] = ["192.0.2.177", "fe80::1%en0"]
                 state["hold"], state["entered"] = asyncio.Event(), asyncio.Event()
                 result = await attempt()
                 check("outer timeout keeps waiting", result.get("reason") == "device_not_visible", result)
@@ -3747,7 +3747,7 @@ asyncio.run(verify())
                 for mobdev2_answers in (True, False):
                     reset()
                     rp_records["dev"] = GOOD
-                    rp_adverts["dev"] = ["192.168.0.177"]
+                    rp_adverts["dev"] = ["192.0.2.177"]
                     rp_state["browse_hold"], rp_state["browse_entered"] = asyncio.Event(), asyncio.Event()
                     if mobdev2_answers:
                         mobdev2_visible.add("dev")
@@ -3864,10 +3864,10 @@ asyncio.run(verify())
             # new address during the window: tried again, connected over remote pairing.
             reset()
             rp_records["dev"] = GOOD
-            live_adverts[:] = [{"name": "X", "host": "192.168.0.10", "ok": False}]
+            live_adverts[:] = [{"name": "X", "host": "192.0.2.10", "ok": False}]
             c = make()
             def readvertise():
-                live_adverts[:] = [{"name": "X", "host": "192.168.0.11", "ok": True}]
+                live_adverts[:] = [{"name": "X", "host": "192.0.2.11", "ok": True}]
             mover = asyncio.ensure_future(later(0.3, readvertise))
             result, elapsed, _ = await timed_connect(c)
             await mover
@@ -3880,10 +3880,10 @@ asyncio.run(verify())
             # A new instance name appearing during the window is tried too.
             reset()
             rp_records["dev"] = GOOD
-            live_adverts[:] = [{"name": "X", "host": "192.168.0.10", "ok": False}]
+            live_adverts[:] = [{"name": "X", "host": "192.0.2.10", "ok": False}]
             c = make()
             def new_instance():
-                live_adverts[:] = [{"name": "Y", "host": "192.168.0.12", "ok": True}]
+                live_adverts[:] = [{"name": "Y", "host": "192.0.2.12", "ok": True}]
             mover = asyncio.ensure_future(later(0.3, new_instance))
             result, _, _ = await timed_connect(c)
             await mover
@@ -3924,7 +3924,7 @@ asyncio.run(verify())
             live_adverts[:] = []
             c = make(mobdev2_delay=0.0, mobdev2_found=True)
             def phone_answers():
-                live_adverts[:] = [{"name": "X", "host": "192.168.0.11", "ok": True}]
+                live_adverts[:] = [{"name": "X", "host": "192.0.2.11", "ok": True}]
             mover = asyncio.ensure_future(later(0.15, phone_answers))
             result, _, _ = await timed_connect(c)
             await mover
@@ -3940,7 +3940,7 @@ asyncio.run(verify())
             # meanwhile is used.
             reset()
             rp_records["dev"] = GOOD
-            live_adverts[:] = [{"name": "X", "host": "192.168.0.11", "ok": True}]
+            live_adverts[:] = [{"name": "X", "host": "192.0.2.11", "ok": True}]
             c = make(mobdev2_delay=0.0, mobdev2_found=True)
             class RemotePairingTunnelFails(Userspace):
                 async def aopen(self):
@@ -4399,7 +4399,7 @@ asyncio.run(verify())
             async def lane_remote_pairing(c):
                 usbmux_visible.discard("dev")
                 rp_records["dev"] = {"peer_alt_irk": b"irk"}
-                rp_adverts["dev"] = ["192.168.0.177"]
+                rp_adverts["dev"] = ["192.0.2.177"]
             async def lane_mobdev2(c):
                 usbmux_visible.discard("dev")
                 rp_records.pop("dev", None)

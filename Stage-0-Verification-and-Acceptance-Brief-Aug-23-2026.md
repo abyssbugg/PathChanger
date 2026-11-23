@@ -60,18 +60,18 @@ Stage 0 does not:
 
 | Function | Assigned identity | Status and boundary |
 |---|---|---|
-| Stage 0 operator | Shigeo (`datamatics`; GitHub `abyssbugg`) | **AUTHORIZED** to execute only the bounded packets in this brief on local hardware. |
-| Product owner | Shigeo (`datamatics`; GitHub `abyssbugg`) | **AUTHORIZED** to assess the bounded GUI/hardware observations; cannot convert them into release certification. |
+| Stage 0 operator | the owner (GitHub `abyssbugg`) | **AUTHORIZED** to execute only the bounded packets in this brief on local hardware. |
+| Product owner | the owner (GitHub `abyssbugg`) | **AUTHORIZED** to assess the bounded GUI/hardware observations; cannot convert them into release certification. |
 | Automated technical reviewer | Oz agent | **AUTHORIZED** to generate an archived completeness/hash/criteria review. This is automated evidence, not independent human accountability. |
-| Accountable engineering approver | Shigeo in a separate review session | **STAGE-0 WAIVER**; may decide only after Oz’s report and fresh-checkout verification are complete. |
-| Stage 0 security-waiver approver | Shigeo in the same later review session | **STAGE-0 WAIVER**; must use the exit checklist verbatim and cannot approve Stage 1 or release/security gates. |
+| Accountable engineering approver | the owner in a separate review session | **STAGE-0 WAIVER**; may decide only after Oz’s report and fresh-checkout verification are complete. |
+| Stage 0 security-waiver approver | the owner in the same later review session | **STAGE-0 WAIVER**; must use the exit checklist verbatim and cannot approve Stage 1 or release/security gates. |
 
 ### 3.2 Mandatory compensating controls
 
 1. Collection and approval occur in separate sessions; no acceptance is allowed during the collection session.
 2. Oz writes a review artifact into the evidence packet; chat-only review is invalid.
 3. The later session retrieves a fresh checkout and reproduces packet and manifest hashes before approval.
-4. Shigeo completes the exit checklist verbatim and records every result, deviation, and waiver.
+4. The owner completes the exit checklist verbatim and records every result, deviation, and waiver.
 5. Final acceptance is a distinct commit whose GitHub API `commit.verification.verified` value is `true`; the initial provisioning commits are unsigned and cannot serve as acceptance.
 6. Each accepted packet receives an annotated tag `stage0-packet-0.N-accepted-<UTC-run-id>` pointing to the accepted commit.
 7. This governance waiver expires after Stage 0. Stage 1 and release/security gates require a newly approved governance model and may not cite this waiver as independent review.
@@ -82,9 +82,9 @@ Stage 0 does not:
 
 | Purpose | Absolute path |
 |---|---|
-| Per-run staging | `/Users/datamatics/.rovodev/pathchanger-stage0/<run-id>/` |
-| Per-run FlowDeck DerivedData | `/Users/datamatics/.rovodev/pathchanger-stage0/<run-id>/DerivedData` |
-| Evidence repository checkout | `/Users/datamatics/.rovodev/evidence-checkouts/PathChanger-Evidence` |
+| Per-run staging | `/Users/example/.rovodev/pathchanger-stage0/<run-id>/` |
+| Per-run FlowDeck DerivedData | `/Users/example/.rovodev/pathchanger-stage0/<run-id>/DerivedData` |
+| Evidence repository checkout | `/Users/example/.rovodev/evidence-checkouts/PathChanger-Evidence` |
 
 Resolve `<run-id>` once as `stage0-YYYYMMDDTHHMMSSZ-<short-commit>` and record the absolute path in `manifest.json`. No evidence, temporary config, DerivedData, log, screenshot, or manifest may be written under the audited PathChanger repository root.
 
@@ -96,7 +96,7 @@ Resolve `<run-id>` once as `stage0-YYYYMMDDTHHMMSSZ-<short-commit>` and record t
 | Repository | `https://github.com/abyssbugg/PathChanger-Evidence` |
 | Packet path | `stage-0/<UTC-run-id>/packet-0.N/` |
 | Governance contract | `governance/stage-0-contract.json` at provisioning commit `1913b180ac595634db81e285be40a46f621ddd3b` |
-| Access | Shigeo/`abyssbugg` is owner/admin; Oz uses the delegated GitHub connection for automated review. There is no independent second principal. |
+| Access | the owner account (`abyssbugg`) is owner/admin; Oz uses the delegated GitHub connection for automated review. There is no independent second principal. |
 | Retention | Policy minimum 365 days after the Stage 0 decision; no automated expiry is configured. Owner/GitHub administrators retain ultimate deletion capability. |
 | Branch controls | `main`; admin enforcement enabled; linear history required; force-push disabled; branch deletion disabled; conversation resolution required. |
 | Upload | Copy only redacted packet files into the non-existing packet path in the external checkout, write `MANIFEST.sha256`, verify Git status contains only that packet, commit append-only, and push `main`. The path was proven by governance commit `1913b180ac595634db81e285be40a46f621ddd3b`. |
@@ -110,7 +110,7 @@ This repository is off-machine durable and tamper-evident; it is **not immutable
 Create one manifested logical bundle in the external staging directory:
 
 ```text
-/Users/datamatics/.rovodev/pathchanger-stage0/<run-id>/
+/Users/example/.rovodev/pathchanger-stage0/<run-id>/
   manifest.json
   approvals.json
   repository/
@@ -172,9 +172,9 @@ Every JSON record must include: run ID, UTC timestamp, repository commit, dirty-
 Execution must not begin until all checks are true:
 
 - [x] The user explicitly authorized **Stage 0 execution only** under the single-maintainer waiver.
-- [x] Section 3.1 records Shigeo as operator/product owner/accountable later-session approver and Oz as the automated reviewer; section 3.2 records the lack of independent human review and all compensating controls.
+- [x] Section 3.1 records the owner as operator/product owner/accountable later-session approver and Oz as the automated reviewer; section 3.2 records the lack of independent human review and all compensating controls.
 - [x] Section 4.2 records the provisioned private evidence repository, packet path, access limitation, 365-day policy, tested upload path, branch controls, and fresh-checkout verification method.
-- [x] The staging root and unique DerivedData directory are under `/Users/datamatics/.rovodev/pathchanger-stage0/<run-id>/`, outside the audited repository.
+- [x] The staging root and unique DerivedData directory are under `/Users/example/.rovodev/pathchanger-stage0/<run-id>/`, outside the audited repository.
 - [x] The existing dirty workspace is acknowledged; no cleanup or reset is authorized.
 - [x] Physical-device observation is approved only where the packet requires it; device mutation and location injection remain prohibited.
 - [ ] FlowDeck availability, license, saved configuration, and external per-run configuration are verified at packet execution.
@@ -187,7 +187,7 @@ Failure of either remaining runtime check produces a blocked Stage 0 result; it 
 
 **Purpose:** Establish the exact baseline being observed.
 
-- [ ] Allocate the run ID, create `/Users/datamatics/.rovodev/pathchanger-stage0/<run-id>/`, and initialize the evidence manifest there.
+- [ ] Allocate the run ID, create `/Users/example/.rovodev/pathchanger-stage0/<run-id>/`, and initialize the evidence manifest there.
 - [ ] Resolve both repository root and staging root to absolute canonical paths; stop unless the staging root is outside and not nested under the repository.
 - [ ] Record current branch, commit SHA, remotes, submodule state if present, and complete dirty/untracked status using read-only Git operations.
 - [ ] Hash tracked source, project, script, resource, package-lock, and documentation files without modifying timestamps or content.
@@ -202,7 +202,7 @@ Failure of either remaining runtime check produces a blocked Stage 0 result; it 
 
 - [ ] Record macOS version, CPU architecture, available storage, locale, time zone, and relevant accessibility/screen-recording permission status.
 - [ ] Run `flowdeck config get --json` first and write its unmodified JSON to `environment/flowdeck-saved-config.json`. If no saved configuration exists, stop; Stage 0 may not create or overwrite the user’s saved configuration.
-- [ ] Create `environment/flowdeck-stage0-config.json` in external staging by copying the saved workspace, scheme, configuration, and selected target and adding only `derivedDataPath: "/Users/datamatics/.rovodev/pathchanger-stage0/<run-id>/DerivedData"`. Record both config hashes and do not call `flowdeck config set` or `reset`.
+- [ ] Create `environment/flowdeck-stage0-config.json` in external staging by copying the saved workspace, scheme, configuration, and selected target and adding only `derivedDataPath: "/Users/example/.rovodev/pathchanger-stage0/<run-id>/DerivedData"`. Record both config hashes and do not call `flowdeck config set` or `reset`.
 - [ ] Record `flowdeck context --json` and `flowdeck license status --json`; if a required command lacks JSON support, wrap its exact stdout, stderr, exit status, and version in a JSON evidence record rather than leaving free-form output.
 - [ ] Inventory installed Python candidates, ownership, architecture, version, hashes, import roots, and pymobiledevice3 versions without privilege.
 - [ ] Inventory connected device models, redacted identifiers, iOS versions, connector types, observed USB/Wi-Fi paths, and available one-/two-device combinations without changing device state.
@@ -328,11 +328,11 @@ Cleanup may stop only Stage 0-owned FlowDeck sessions, the Stage 0-owned dev app
 - [ ] Confirm no privileged tunnel operation occurred.
 - [ ] Confirm installed-app isolation and evidence-bundle integrity.
 - [ ] Redact prohibited data, finalize every artifact hash, close `manifest.json`, and generate a bundle-level SHA-256.
-- [ ] Copy only the redacted packet into the non-existing `stage-0/<UTC-run-id>/packet-0.N/` path in `/Users/datamatics/.rovodev/evidence-checkouts/PathChanger-Evidence`; write `MANIFEST.sha256`; verify Git status contains only that packet; commit append-only; push protected `main`; and record the remote commit SHA and URL in `conclusion/upload-receipt.json`.
-- [ ] Clone/fetch the remote into a new temporary checkout under `/Users/datamatics/.rovodev/evidence-checkouts/verification/<run-id>/`, reproduce every manifest hash, and archive Oz’s automated review report in the packet.
-- [ ] In a separate later session, Shigeo completes the exit checklist verbatim, records product-owner observations and the Stage-0 engineering/security waiver decision, and creates a distinct acceptance commit whose GitHub API verification value is `true`.
+- [ ] Copy only the redacted packet into the non-existing `stage-0/<UTC-run-id>/packet-0.N/` path in `/Users/example/.rovodev/evidence-checkouts/PathChanger-Evidence`; write `MANIFEST.sha256`; verify Git status contains only that packet; commit append-only; push protected `main`; and record the remote commit SHA and URL in `conclusion/upload-receipt.json`.
+- [ ] Clone/fetch the remote into a new temporary checkout under `/Users/example/.rovodev/evidence-checkouts/verification/<run-id>/`, reproduce every manifest hash, and archive Oz’s automated review report in the packet.
+- [ ] In a separate later session, the owner completes the exit checklist verbatim, records product-owner observations and the Stage-0 engineering/security waiver decision, and creates a distinct acceptance commit whose GitHub API verification value is `true`.
 - [ ] Create and push the annotated tag `stage0-packet-0.N-accepted-<UTC-run-id>` only after the verified acceptance commit exists.
-- [ ] Remove only `/Users/datamatics/.rovodev/pathchanger-stage0/<run-id>/` and the temporary verification checkout after remote and fresh-checkout verification. Preserve staging on upload/verification failure and report its path; never broaden either deletion target.
+- [ ] Remove only `/Users/example/.rovodev/pathchanger-stage0/<run-id>/` and the temporary verification checkout after remote and fresh-checkout verification. Preserve staging on upload/verification failure and report its path; never broaden either deletion target.
 - [ ] Update the canonical claimed-vs-verified ledger only in a separately authorized documentation step after evidence approval.
 
 ## 13. Stage 0 exit gate
@@ -347,7 +347,7 @@ Stage 0 passes only when:
 - [ ] No privileged operation, code change, dependency change, project-setting change, or device mutation occurred.
 - [ ] All evidence hashes match `MANIFEST.sha256`, the recorded remote commit tree, and the fresh-checkout copy.
 - [ ] Cleanup evidence proves the log stream, UI session, and Stage 0 app stopped and no pre-existing workspace/app artifact was touched.
-- [ ] Oz’s automated review artifact is present, and Shigeo’s later-session verified acceptance commit records the checklist, product observations, and Stage-0 engineering/security waiver decision.
+- [ ] Oz’s automated review artifact is present, and the owner’s later-session verified acceptance commit records the checklist, product observations, and Stage-0 engineering/security waiver decision.
 
 A Stage 0 pass means only that the baseline is trustworthy enough to plan Stage 1. It does not mean the tunnel works, the GUI defects are architecturally fixed, or release is permitted.
 

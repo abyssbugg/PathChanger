@@ -194,7 +194,7 @@ flowdeck project create PathChanger \
   --platforms macos \
   --macos-target 14.0 \
   --bundle-id com.pathchanger.app \
-  --path /Users/datamatics/Documents.worktrees/PathChanger/flowdeck-preview \
+  --path /Users/example/Documents.worktrees/PathChanger/flowdeck-preview \
   --dry-run
 ```
 

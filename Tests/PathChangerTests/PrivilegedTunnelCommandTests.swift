@@ -82,7 +82,7 @@ final class PrivilegedTunnelCommandTests: XCTestCase {
         let result = PrivilegedTunnelCommand.startShellCommand(
             pythonPath: PythonPathResolver.managedPythonPath,
             arguments: Self.fixtureArguments,
-            logFilePath: "/Users/datamatics/Library/Logs/PathChanger/tunnel.log",
+            logFilePath: "/Users/test/Library/Logs/PathChanger/tunnel.log",
             allowing: Self.fixtureAllowlist
         )
 
@@ -92,7 +92,7 @@ final class PrivilegedTunnelCommandTests: XCTestCase {
 
         XCTAssertEqual(
             command,
-            "HOME='\(NSHomeDirectory())' '\(PythonPathResolver.managedPythonPath)' '-m' 'pymobiledevice3' 'remote' 'tunneld' > '/Users/datamatics/Library/Logs/PathChanger/tunnel.log' 2>&1 & echo $!"
+            "HOME='\(NSHomeDirectory())' '\(PythonPathResolver.managedPythonPath)' '-m' 'pymobiledevice3' 'remote' 'tunneld' > '/Users/test/Library/Logs/PathChanger/tunnel.log' 2>&1 & echo $!"
         )
         XCTAssertFalse(command.contains("pip"))
         XCTAssertFalse(command.contains("sudo"))
@@ -120,7 +120,7 @@ final class PrivilegedTunnelCommandTests: XCTestCase {
 
     func testStartCommandRejectsUnknownPython() {
         let result = PrivilegedTunnelCommand.startShellCommand(
-            pythonPath: "/Users/datamatics/.pyenv/shims/python3",
+            pythonPath: "/Users/test/.pyenv/shims/python3",
             arguments: Self.fixtureArguments,
             logFilePath: "/tmp/tunnel.log",
             allowing: Self.fixtureAllowlist
@@ -129,7 +129,7 @@ final class PrivilegedTunnelCommandTests: XCTestCase {
         guard case .failure(.unapprovedPythonPath(let path)) = result else {
             return XCTFail("expected pyenv path to be rejected")
         }
-        XCTAssertEqual(path, "/Users/datamatics/.pyenv/shims/python3")
+        XCTAssertEqual(path, "/Users/test/.pyenv/shims/python3")
     }
 
     func testStartCommandRejectsInstallArguments() {

@@ -216,7 +216,7 @@ lsof -p $PID | wc -l
 #!/bin/zsh
 # run_performance_baseline.sh
 
-PROJECT_ROOT="/Users/shigeo/Desktop/PathChanger"
+PROJECT_ROOT="/Users/example/Desktop/PathChanger"
 REPORT_FILE="DEPLOYMENT/PERFORMANCE_REPORT_$(date +%Y%m%d_%H%M%S).txt"
 
 echo "PathChanger Performance Baseline Report"

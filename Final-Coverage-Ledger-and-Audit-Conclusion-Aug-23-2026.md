@@ -339,6 +339,6 @@ The ten minimum prerequisite product/policy decisions and Decision 11 governance
 8. strictly serialized persistent-bridge requests initially,
 9. certification across the declared support matrix, and
 10. a private tamper-evident GitHub evidence repository with protected history, fresh-checkout verification, and minimum 365-day retention policy, and
-11. Shigeo as operator/product owner/accountable later-session approver, with Oz as the automated reviewer and explicit acknowledgement that no independent second human exists.
+11. The owner as operator/product owner/accountable later-session approver, with Oz as the automated reviewer and explicit acknowledgement that no independent second human exists.
 
 `Stage-0-Verification-and-Acceptance-Brief-Aug-23-2026.md` is approved and **Stage 0 execution is authorized exactly as written**, beginning with packet 0.1. Collection must stop after bounded cleanup, evidence upload, fresh-checkout hash verification, and Oz’s archived report; final acceptance occurs only in the required separate session through a commit GitHub reports as verified. The waiver is invalid for Stage 1 and release/security gates. No code change, privileged tunnel testing, hardware mutation, location injection, or unrestricted implementation is authorized.

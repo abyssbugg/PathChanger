@@ -163,7 +163,7 @@ final class TunnelHealthMonitorTests: XCTestCase {
         // the helper's own bounded DVT probe (Option A, 2026-11-01).
         let info = TunnelInfo(
             rsdAddress: "", rsdPort: 0, mode: .wifi, interface: nil, processId: nil,
-            channel: .helperUserspace, deviceId: "00008130-000C5144019A001C"
+            channel: .helperUserspace, deviceId: "00000000-0000000000000002"
         )
         makeSharedTunnelRunning(with: info)
         try await settleSharedManagerSync(expect: info)

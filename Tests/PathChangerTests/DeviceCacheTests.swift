@@ -346,7 +346,7 @@ final class DeviceCacheTests: XCTestCase {
         // The four-rows gotcha: one phone arrives under several discovery identifiers
         // (UDID plus endpoint ids). Retention must not defeat the dedup.
         let phone = Self.heldPhone()
-        let endpointAlias = Self.heldPhone(id: "192.168.1.20", connectionType: .wifi)
+        let endpointAlias = Self.heldPhone(id: "192.0.2.20", connectionType: .wifi)
         let manager = Self.managerHolding(phone)
         manager.heldConnectionDeviceIdProvider = { Self.heldPhoneUDID }
 

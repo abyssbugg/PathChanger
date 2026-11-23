@@ -34,7 +34,7 @@ protocol ReverseGeocoding: Sendable {
 }
 
 enum PlaceNameFormatter {
-    /// "107 Forest Retreat Rd, Hendersonville" when a street is known, else the place
+    /// "742 Evergreen Terrace, Springfield" when a street is known, else the place
     /// name and its town or region, e.g. "Central Park, New York". Nil when nothing is usable.
     static func name(for place: PlaceDescription) -> String? {
         let street = [place.subThoroughfare, place.thoroughfare].compactMap(cleaned).joined(separator: " ")

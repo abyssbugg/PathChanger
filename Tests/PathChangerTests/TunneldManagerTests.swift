@@ -47,7 +47,7 @@ final class TunneldManagerTests: XCTestCase {
 
     func testStartTunnelOpensTheHelperConnectionForTheSelectedDevice() async throws {
         let connector = try installFakeConnector(mode: .wifi)
-        let udid = "00008130-000C5144019A001C"
+        let udid = "00000000-0000000000000002"
 
         await manager.startTunnel(deviceId: udid)
 
@@ -82,7 +82,7 @@ final class TunneldManagerTests: XCTestCase {
         let connector = try installFakeConnector(mode: .wifi)
         manager.deviceVisibilityWait = .init(timeout: 5, interval: 0.02)
         connector.connectErrors = [Self.notVisible, Self.notVisible]
-        let udid = "00008130-000C5144019A001C"
+        let udid = "00000000-0000000000000002"
 
         await manager.startTunnel(deviceId: udid)
 
@@ -97,7 +97,7 @@ final class TunneldManagerTests: XCTestCase {
         manager.deviceVisibilityWait = .init(timeout: 0.15, interval: 0.02)
         connector.connectError = Self.notVisible
 
-        await manager.startTunnel(deviceId: "00008130-000C5144019A001C")
+        await manager.startTunnel(deviceId: "00000000-0000000000000002")
 
         try await waitUntil { if case .error = self.manager.state { return true }; return false }
         guard case .error = manager.state else {
@@ -118,7 +118,7 @@ final class TunneldManagerTests: XCTestCase {
         manager.deviceVisibilityWait = .init(timeout: 0.15, interval: 0.02)
         connector.connectError = Self.notVisible
 
-        await manager.startTunnel(deviceId: "00008130-000C5144019A001C")
+        await manager.startTunnel(deviceId: "00000000-0000000000000002")
 
         try await waitUntil { if case .error = self.manager.state { return true }; return false }
         XCTAssertFalse(connector.connectCalls.isEmpty)
@@ -133,9 +133,9 @@ final class TunneldManagerTests: XCTestCase {
 
     private static let usbmuxUnlistedDetail =
         "DeviceLanesUnavailable: DVT lanes unavailable ("
-        + "userspace tunnel: DeviceNotFoundError: Device not found: usbmux has no device matching udid 00008130-000C5144019A001C; "
-        + "usbmux direct: DeviceNotFoundError: Device not found: usbmux has no device matching udid 00008130-000C5144019A001C; "
-        + "preferred RSD: DeviceNotFoundError: Device not found: usbmux has no device matching udid 00008130-000C5144019A001C; "
+        + "userspace tunnel: DeviceNotFoundError: Device not found: usbmux has no device matching udid 00000000-0000000000000002; "
+        + "usbmux direct: DeviceNotFoundError: Device not found: usbmux has no device matching udid 00000000-0000000000000002; "
+        + "preferred RSD: DeviceNotFoundError: Device not found: usbmux has no device matching udid 00000000-0000000000000002; "
         + "mobdev2: ConnectionTerminatedError: Connection was terminated abruptly.)"
 
     func testWiFiStartGivesUpNamingTheUsbmuxGapWhenMobdev2ReachedThePhone() async throws {
@@ -144,14 +144,14 @@ final class TunneldManagerTests: XCTestCase {
         connector.connectError = PersistentLocationBridge.PersistentBridgeError
             .deviceNotVisible(Self.usbmuxUnlistedDetail)
 
-        await manager.startTunnel(deviceId: "00008130-000C5144019A001C")
+        await manager.startTunnel(deviceId: "00000000-0000000000000002")
 
         try await waitUntil { if case .error = self.manager.state { return true }; return false }
         let message = manager.lastError ?? ""
         XCTAssertTrue(message.contains("Your iPhone answers on this Mac's network"), message)
         XCTAssertTrue(message.contains("cable"), message)
         XCTAssertTrue(message.contains("unlocked"), "keep the unlock advice: a locked phone looks the same. \(message)")
-        XCTAssertFalse(message.contains("00008130"), message)
+        XCTAssertFalse(message.contains("00000000"), message)
     }
 
     /// Review 2026-11-02-173842 issue 3: an earlier attempt proved the phone answers; a
@@ -161,12 +161,12 @@ final class TunneldManagerTests: XCTestCase {
         manager.deviceVisibilityWait = .init(timeout: 0.15, interval: 0.02)
         let missed = Self.lanes(
             Self.usbmuxAbsentLanes[0], Self.usbmuxAbsentLanes[1], Self.usbmuxAbsentLanes[2],
-            "mobdev2: Mobdev2DeviceNotFoundError: mobdev2 Bonjour found no paired lockdown for udid 00008130… within 8s"
+            "mobdev2: Mobdev2DeviceNotFoundError: mobdev2 Bonjour found no paired lockdown for udid 00000000… within 8s"
         )
         connector.connectErrors = [PersistentLocationBridge.PersistentBridgeError.deviceNotVisible(Self.usbmuxUnlistedDetail)]
         connector.connectError = PersistentLocationBridge.PersistentBridgeError.deviceNotVisible(missed)
 
-        await manager.startTunnel(deviceId: "00008130-000C5144019A001C")
+        await manager.startTunnel(deviceId: "00000000-0000000000000002")
 
         try await waitUntil { if case .error = self.manager.state { return true }; return false }
         XCTAssertEqual(manager.lastError, TunneldManager.wifiUnlistedByUsbmuxMessage)
@@ -177,9 +177,9 @@ final class TunneldManagerTests: XCTestCase {
     }
 
     private static let usbmuxAbsentLanes = [
-        "userspace tunnel: DeviceNotFoundError: Device not found: usbmux has no device matching udid 00008130…",
+        "userspace tunnel: DeviceNotFoundError: Device not found: usbmux has no device matching udid 00000000…",
         "usbmux direct: NoDeviceConnectedError: ",
-        "preferred RSD: DeviceNotFoundError: Device not found: usbmux has no device matching udid 00008130…",
+        "preferred RSD: DeviceNotFoundError: Device not found: usbmux has no device matching udid 00000000…",
     ]
 
     func testGaveUpMessageNamesTheUsbmuxGapForTheLiveDetail() {
@@ -206,17 +206,17 @@ final class TunneldManagerTests: XCTestCase {
         }
         // The redacted, wrapped form the error description carries is still read.
         let wrapped = "The iPhone is not visible to this Mac right now (\(Self.usbmuxUnlistedDetail))"
-            .replacingOccurrences(of: "00008130-000C5144019A001C", with: "00008130…")
+            .replacingOccurrences(of: "00000000-0000000000000002", with: "00000000…")
         XCTAssertEqual(TunneldManager.wifiGaveUpMessage(detail: wrapped), TunneldManager.wifiUnlistedByUsbmuxMessage)
     }
 
     func testGaveUpMessageKeepsTheReachabilityAdviceWhenMobdev2DidNotReachThePhone() {
         for mobdev2 in [
-            "mobdev2: Mobdev2DeviceNotFoundError: mobdev2 Bonjour found no paired lockdown for udid 00008130… within 8s",
+            "mobdev2: Mobdev2DeviceNotFoundError: mobdev2 Bonjour found no paired lockdown for udid 00000000… within 8s",
             "mobdev2: Mobdev2BrowseError: OSError: [Errno 65] No route to host",
             "mobdev2: LanesTimedOutError: no lane opened within 20s",
             "mobdev2: LaneUnsupportedError: pymobiledevice3 no longer reads userspace_tunnel.create_using_usbmux "
-                + "(the open failed with DeviceNotFoundError: usbmux has no device matching udid 00008130…)",
+                + "(the open failed with DeviceNotFoundError: usbmux has no device matching udid 00000000…)",
         ] {
             let detail = Self.lanes(Self.usbmuxAbsentLanes[0], Self.usbmuxAbsentLanes[1], Self.usbmuxAbsentLanes[2], mobdev2)
             XCTAssertEqual(TunneldManager.wifiGaveUpMessage(detail: detail),
@@ -239,7 +239,7 @@ final class TunneldManagerTests: XCTestCase {
     func testGaveUpMessageAsksForAWiFiPairingRefreshWhenTheRemotePairingRecordIsStale() {
         for mobdev2 in [
             "mobdev2: ConnectionTerminatedError: Connection was terminated abruptly.",
-            "mobdev2: Mobdev2DeviceNotFoundError: mobdev2 Bonjour found no paired lockdown for udid 00008130… within 8s",
+            "mobdev2: Mobdev2DeviceNotFoundError: mobdev2 Bonjour found no paired lockdown for udid 00000000… within 8s",
         ] {
             for remotePairing in [
                 Self.staleRemotePairingLane,
@@ -268,7 +268,7 @@ final class TunneldManagerTests: XCTestCase {
         ] {
             let detail = Self.lanes(
                 Self.usbmuxAbsentLanes[0], Self.usbmuxAbsentLanes[1], Self.usbmuxAbsentLanes[2], remotePairing,
-                "mobdev2: Mobdev2DeviceNotFoundError: mobdev2 Bonjour found no paired lockdown for udid 00008130… within 8s"
+                "mobdev2: Mobdev2DeviceNotFoundError: mobdev2 Bonjour found no paired lockdown for udid 00000000… within 8s"
             )
             XCTAssertEqual(TunneldManager.wifiGaveUpMessage(detail: detail),
                            TunneldManager.wifiUnlistedByUsbmuxMessage, detail)
@@ -284,7 +284,7 @@ final class TunneldManagerTests: XCTestCase {
         ] {
             let detail = Self.lanes(
                 Self.usbmuxAbsentLanes[0], Self.usbmuxAbsentLanes[1], Self.usbmuxAbsentLanes[2], remotePairing,
-                "mobdev2: Mobdev2DeviceNotFoundError: mobdev2 Bonjour found no paired lockdown for udid 00008130… within 8s"
+                "mobdev2: Mobdev2DeviceNotFoundError: mobdev2 Bonjour found no paired lockdown for udid 00000000… within 8s"
             )
             XCTAssertEqual(TunneldManager.wifiGaveUpMessage(detail: detail),
                            TunneldManager.wifiDeviceNotReachableMessage, detail)
@@ -306,12 +306,12 @@ final class TunneldManagerTests: XCTestCase {
         let stale = Self.lanes(
             Self.usbmuxAbsentLanes[0], Self.usbmuxAbsentLanes[1], Self.usbmuxAbsentLanes[2],
             Self.staleRemotePairingLane,
-            "mobdev2: Mobdev2DeviceNotFoundError: mobdev2 Bonjour found no paired lockdown for udid 00008130… within 8s"
+            "mobdev2: Mobdev2DeviceNotFoundError: mobdev2 Bonjour found no paired lockdown for udid 00000000… within 8s"
         )
         connector.connectErrors = [PersistentLocationBridge.PersistentBridgeError.deviceNotVisible(Self.usbmuxUnlistedDetail)]
         connector.connectError = PersistentLocationBridge.PersistentBridgeError.deviceNotVisible(stale)
 
-        await manager.startTunnel(deviceId: "00008130-000C5144019A001C")
+        await manager.startTunnel(deviceId: "00000000-0000000000000002")
 
         try await waitUntil { if case .error = self.manager.state { return true }; return false }
         XCTAssertEqual(manager.lastError, Self.remotePairingRefreshMessage)
@@ -355,7 +355,7 @@ final class TunneldManagerTests: XCTestCase {
         manager.deviceVisibilityWait = .init(timeout: 30, interval: 0.02)
         connector.connectError = Self.notVisible
 
-        let start = Task { await self.manager.startTunnel(deviceId: "00008130-000C5144019A001C") }
+        let start = Task { await self.manager.startTunnel(deviceId: "00000000-0000000000000002") }
         try await waitUntil { self.manager.isWaitingForDevice }
         manager.stopTunnel()
         await start.value
@@ -370,7 +370,7 @@ final class TunneldManagerTests: XCTestCase {
     func testAConnectionThatOpensAfterStopIsClosedNotLeftBehind() async throws {
         let connector = try installFakeConnector(mode: .wifi)
         manager.deviceVisibilityWait = .init(timeout: 30, interval: 0.02)
-        let udid = "00008130-000C5144019A001C"
+        let udid = "00000000-0000000000000002"
         connector.onConnect = { [weak self] in self?.manager.stopTunnel() }
 
         await manager.startTunnel(deviceId: udid)
@@ -386,7 +386,7 @@ final class TunneldManagerTests: XCTestCase {
         // Stop during the connect, then a Move applied a location over the same
         // per-device helper connection: the stale Start must not close it.
         let connector = try installFakeConnector(mode: .wifi)
-        let udid = "00008130-000C5144019A001C"
+        let udid = "00000000-0000000000000002"
         connector.onConnect = { [weak self] in
             self?.manager.stopTunnel()
             connector.activeLocationDeviceId = udid
@@ -403,7 +403,7 @@ final class TunneldManagerTests: XCTestCase {
         manager.deviceVisibilityWait = .init(timeout: 5, interval: 0.02)
         connector.connectError = PersistentLocationBridge.PersistentBridgeError.bridgeError("pairing rejected")
 
-        await manager.startTunnel(deviceId: "00008130-000C5144019A001C")
+        await manager.startTunnel(deviceId: "00000000-0000000000000002")
 
         try await waitUntil { if case .error = self.manager.state { return true }; return false }
         guard case .error = manager.state else { return XCTFail("expected error, got \(manager.state)") }
@@ -448,7 +448,7 @@ final class TunneldManagerTests: XCTestCase {
             "DeviceLanesUnavailable: DVT lanes unavailable (remote pairing: RemotePairingDeviceNotFoundError: x)"
         )
 
-        await manager.startTunnel(deviceId: "00008130-000C5144019A001C")
+        await manager.startTunnel(deviceId: "00000000-0000000000000002")
 
         try await waitUntil { if case .error = self.manager.state { return true }; return false }
         XCTAssertEqual(connector.connectCalls.count, 1, "waiting cannot help while macOS blocks the network")
@@ -478,7 +478,7 @@ final class TunneldManagerTests: XCTestCase {
             "UserspaceTunnelUnavailableError: device not reachable"
         )
 
-        await manager.startTunnel(deviceId: "00008130-000C5144019A001C")
+        await manager.startTunnel(deviceId: "00000000-0000000000000002")
 
         try await waitUntil { if case .error = self.manager.state { return true }; return false }
         guard case .error = manager.state else {
@@ -489,7 +489,7 @@ final class TunneldManagerTests: XCTestCase {
 
     func testRestartTunnelReconnectsTheSameDevice() async throws {
         let connector = try installFakeConnector(mode: .wifi)
-        let udid = "00008130-000C5144019A001C"
+        let udid = "00000000-0000000000000002"
         await manager.startTunnel(deviceId: udid)
 
         await manager.restartTunnel()
@@ -507,7 +507,7 @@ final class TunneldManagerTests: XCTestCase {
         let connector = try installFakeConnector(mode: .wifi)
         manager.resetStopLatchForTesting() // a fresh launch: no Stop pressed (G5: adoption refuses while latched)
         connector.status = .connected
-        let udid = "00008130-000C5144019A001C"
+        let udid = "00000000-0000000000000002"
 
         await manager.adoptHelperConnectionIfPresent(deviceId: udid, transport: .wifi)
 
@@ -522,14 +522,14 @@ final class TunneldManagerTests: XCTestCase {
         let connector = try installFakeConnector(mode: .wifi)
         connector.status = .notConnected("not connected")
 
-        await manager.adoptHelperConnectionIfPresent(deviceId: "00008130-000C5144019A001C", transport: .wifi)
+        await manager.adoptHelperConnectionIfPresent(deviceId: "00000000-0000000000000002", transport: .wifi)
 
         try await waitUntil { self.manager.state == .idle }
     }
 
     func testQuitClosesTheHelperConnectionWithoutKillingAProcess() async throws {
         let connector = try installFakeConnector(mode: .wifi)
-        let udid = "00008130-000C5144019A001C"
+        let udid = "00000000-0000000000000002"
         await manager.startTunnel(deviceId: udid)
 
         let result = await manager.stopTunnelForQuit()
@@ -544,7 +544,7 @@ final class TunneldManagerTests: XCTestCase {
         // transition, so Start silently did nothing after any failure.
         let connector = try installFakeConnector(mode: .wifi)
         connector.connectError = PersistentLocationBridge.PersistentBridgeError.bridgeError("offline")
-        let udid = "00008130-000C5144019A001C"
+        let udid = "00000000-0000000000000002"
         await manager.startTunnel(deviceId: udid)
         try await waitUntil { if case .error = self.manager.state { return true }; return false }
 
@@ -560,7 +560,7 @@ final class TunneldManagerTests: XCTestCase {
         // pill must not stay "Error" over a live connection.
         let connector = try installFakeConnector(mode: .wifi)
         connector.connectError = PersistentLocationBridge.PersistentBridgeError.bridgeError("offline")
-        let udid = "00008130-000C5144019A001C"
+        let udid = "00000000-0000000000000002"
         await manager.startTunnel(deviceId: udid)
         try await waitUntil { if case .error = self.manager.state { return true }; return false }
         connector.status = .connected
@@ -578,7 +578,7 @@ final class TunneldManagerTests: XCTestCase {
         connector.status = .connected
         connector.helperRunning = false
 
-        await manager.adoptHelperConnectionIfPresent(deviceId: "00008130-000C5144019A001C", transport: .wifi)
+        await manager.adoptHelperConnectionIfPresent(deviceId: "00000000-0000000000000002", transport: .wifi)
 
         XCTAssertEqual(manager.state, .idle)
         XCTAssertNil(manager.tunnelInfo)
@@ -589,7 +589,7 @@ final class TunneldManagerTests: XCTestCase {
     func testRunningManagerIgnoresAdoption() async throws {
         // D4 G2: adoption is a no-op for a tunnel that is already running.
         let connector = try installFakeConnector(mode: .wifi)
-        let udid = "00008130-000C5144019A001C"
+        let udid = "00000000-0000000000000002"
         await manager.startTunnel(deviceId: udid)
         try await waitUntil { self.manager.state == .running }
         let infoBefore = manager.tunnelInfo
@@ -607,7 +607,7 @@ final class TunneldManagerTests: XCTestCase {
         // A queued or in-flight Joystick update must not reopen the connection after
         // Stop; and the app may only claim the location ended once the close is confirmed.
         let connector = try installFakeConnector(mode: .wifi)
-        let udid = "00008130-000C5144019A001C"
+        let udid = "00000000-0000000000000002"
         await manager.startTunnel(deviceId: udid)
         try await waitUntil { self.manager.state == .running }
         XCTAssertEqual(connector.resumedDevices, [udid], "an explicit Start lifts a previous Stop")
@@ -629,17 +629,17 @@ final class TunneldManagerTests: XCTestCase {
         manager.onHelperConnectionReplaced = { replacedDevices.append($0) }
         defer { manager.onHelperConnectionReplaced = nil }
 
-        await manager.startTunnel(deviceId: "00008130-000C5144019A001C")
+        await manager.startTunnel(deviceId: "00000000-0000000000000002")
         try await waitUntil { self.manager.state == .running }
 
-        XCTAssertEqual(replacedDevices, ["00008130-000C5144019A001C"])
+        XCTAssertEqual(replacedDevices, ["00000000-0000000000000002"])
     }
 
     func testFailedHealthProbeMakesTheNextMoveReconnectFirst() async throws {
         // A connection the probe found dead must be reopened under the connect budget
         // before the next location command, not on demand inside its reply window.
         let connector = try installFakeConnector(mode: .wifi)
-        let udid = "00008130-000C5144019A001C"
+        let udid = "00000000-0000000000000002"
         await manager.startTunnel(deviceId: udid)
         try await waitUntil { self.manager.state == .running }
         connector.status = .notConnected("TimeoutError")
@@ -657,7 +657,7 @@ final class TunneldManagerTests: XCTestCase {
     func testHelperConnectionExposesNoRSDEndpoint() {
         let helper = TunnelInfo(
             rsdAddress: "", rsdPort: 0, mode: .wifi, interface: nil, processId: 4242,
-            channel: .helperUserspace, deviceId: "00008130-000C5144019A001C"
+            channel: .helperUserspace, deviceId: "00000000-0000000000000002"
         )
         XCTAssertTrue(helper.isUsable)
         XCTAssertFalse(helper.exposesRSDEndpoint)
@@ -674,7 +674,7 @@ final class TunneldManagerTests: XCTestCase {
 
     func testReconnectNeverStopsARunningTunnel() async throws {
         let connector = try installFakeConnector(mode: .wifi)
-        let udid = "00008130-000C5144019A001C"
+        let udid = "00000000-0000000000000002"
         await manager.startTunnel(deviceId: udid)
         try await waitUntil { self.manager.state == .running }
 
@@ -688,7 +688,7 @@ final class TunneldManagerTests: XCTestCase {
 
     func testReconnectFromErrorStartsTheRememberedDeviceWithoutStoppingFirst() async throws {
         let connector = try installFakeConnector(mode: .wifi)
-        let udid = "00008130-000C5144019A001C"
+        let udid = "00000000-0000000000000002"
         connector.connectError = PersistentLocationBridge.PersistentBridgeError.bridgeError("offline")
         await manager.startTunnel(deviceId: udid)
         try await waitUntil { if case .error = self.manager.state { return true }; return false }
@@ -705,7 +705,7 @@ final class TunneldManagerTests: XCTestCase {
     /// Reconnect is rebuilt from the tracked session identity, not from a selection that went away.
     func testAStartWithoutADeviceKeepsTheRememberedDeviceForReconnect() async throws {
         let connector = try installFakeConnector(mode: .wifi)
-        let udid = "00008130-000C5144019A001C"
+        let udid = "00000000-0000000000000002"
         connector.connectError = PersistentLocationBridge.PersistentBridgeError.bridgeError("offline")
         await manager.startTunnel(deviceId: udid)
         try await waitUntil { if case .error = self.manager.state { return true }; return false }
@@ -729,8 +729,8 @@ final class TunneldManagerTests: XCTestCase {
     /// D3 companion: a Start for a different valid phone still replaces the remembered phone.
     func testAStartForAnotherPhoneReplacesTheRememberedDevice() async throws {
         let connector = try installFakeConnector(mode: .wifi)
-        let firstUDID = "00008130-000C5144019A001C"
-        let secondUDID = "00008130-000C5144019A002D"
+        let firstUDID = "00000000-0000000000000002"
+        let secondUDID = "00000000-0000000000000004"
         connector.connectError = PersistentLocationBridge.PersistentBridgeError.bridgeError("offline")
         await manager.startTunnel(deviceId: firstUDID)
         try await waitUntil { if case .error = self.manager.state { return true }; return false }
@@ -758,7 +758,7 @@ final class TunneldManagerTests: XCTestCase {
         connector.connectError = Self.notVisible
         let started = Date()
 
-        await manager.startTunnelAutomatically(deviceId: "00008130-000C5144019A001C")
+        await manager.startTunnelAutomatically(deviceId: "00000000-0000000000000002")
 
         XCTAssertLessThan(Date().timeIntervalSince(started), 5, "an automatic attempt sat in starting")
         guard case .error = manager.lifecycleState else {
@@ -772,7 +772,7 @@ final class TunneldManagerTests: XCTestCase {
 
     func testStopLatchHoldsUntilAnExplicitStart() async throws {
         let connector = try installFakeConnector(mode: .wifi)
-        let udid = "00008130-000C5144019A001C"
+        let udid = "00000000-0000000000000002"
         manager.stopTunnel()
         XCTAssertTrue(manager.isStoppedByUser)
 
@@ -803,7 +803,7 @@ final class TunneldManagerTests: XCTestCase {
 
     func testAutomaticStartNeverRunsAfterStop() async throws {
         let connector = try installFakeConnector(mode: .wifi)
-        let udid = "00008130-000C5144019A001C"
+        let udid = "00000000-0000000000000002"
         XCTAssertTrue(manager.isStoppedByUser, "setup pressed Stop")
 
         await manager.startTunnelAutomatically(deviceId: udid)
@@ -813,7 +813,7 @@ final class TunneldManagerTests: XCTestCase {
 
     func testAHealthFailureReopensTheHelperConnectionWhenThePhoneReturns() async throws {
         let connector = try installFakeConnector(mode: .wifi)
-        let udid = "00008130-000C5144019A001C"
+        let udid = "00000000-0000000000000002"
         await manager.startTunnel(deviceId: udid)
         try await waitUntil { self.manager.state == .running }
         let sleeper = ControlledReconnectSleeper()
@@ -887,7 +887,7 @@ final class TunneldManagerTests: XCTestCase {
         _ = try installFakeConnector(mode: .wifi) // stops first, like a user Stop
         XCTAssertTrue(manager.isStoppedByUser)
 
-        await manager.startTunnel(deviceId: "00008130-000C5144019A001C")
+        await manager.startTunnel(deviceId: "00000000-0000000000000002")
 
         try await waitUntil { self.manager.state == .running }
         XCTAssertFalse(manager.isStoppedByUser)
@@ -895,9 +895,9 @@ final class TunneldManagerTests: XCTestCase {
 
     // MARK: - G5: Stop disconnect outcome, latch-guarded adoption, user Retry (scope r6)
 
-    private static let g5Phone = "00008130-000C5144019A001C"
-    private static let g5Other = "00008130-000A11112222333C"
-    private static let g5Inherited = "00008130-000B44445555666C"
+    private static let g5Phone = "00000000-0000000000000002"
+    private static let g5Other = "00000000-0000000000000005"
+    private static let g5Inherited = "00000000-0000000000000006"
 
     private func g5Hash(_ udid: String) -> String { ManagedLocationHelperSession.deviceIDHash(udid) }
 
@@ -1696,7 +1696,7 @@ final class TunneldManagerTests: XCTestCase {
     // such a record into the pairing archive before `--pair` (owner approved re-pairing
     // 2026-11-02) and checks the record afterwards.
 
-    private let pairingUDID = "00008130-000C5144019A001C"
+    private let pairingUDID = "00000000-0000000000000002"
 
     private func makePairingRecordStore() throws -> RemotePairingRecordStore {
         let root = FileManager.default.temporaryDirectory
@@ -1881,7 +1881,7 @@ final class TunneldManagerTests: XCTestCase {
             .appendingPathComponent("remote_x.plist")
         try pairingRecordData(withAltIRK: false).write(to: outside)
 
-        for bad in ["../x", "../remote_x", "00008130-000C5144019A001C/../../x", "", "a b"] {
+        for bad in ["../x", "../remote_x", "00000000-0000000000000002/../../x", "", "a b"] {
             XCTAssertThrowsError(try store.recordURL(for: bad), bad)
             XCTAssertThrowsError(try store.state(for: bad), bad)
             XCTAssertThrowsError(try store.archiveIfMissingAltIRK(udid: bad), bad)

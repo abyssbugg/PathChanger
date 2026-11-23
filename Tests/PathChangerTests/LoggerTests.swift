@@ -489,14 +489,14 @@ final class LogRedactionTests: XCTestCase {
     func testUDIDShapedTokensKeepOnlyTheirFirstEightCharacters() {
         // Review 2026-11-01: provider errors can carry the full device UDID.
         XCTAssertEqual(
-            LogRedaction.redactingDeviceIdentifiers("Device 00008130-000C5144019A001C not found"),
-            "Device 00008130… not found"
+            LogRedaction.redactingDeviceIdentifiers("Device 00000000-0000000000000002 not found"),
+            "Device 00000000… not found"
         )
         XCTAssertEqual(
             LogRedaction.redactingDeviceIdentifiers(
-                "udid=a1b2c3d4e5f60718293a4b5c6d7e8f9012345678, again 00008130-000C5144019A001C."
+                "udid=a1b2c3d4e5f60718293a4b5c6d7e8f9012345678, again 00000000-0000000000000002."
             ),
-            "udid=a1b2c3d4…, again 00008130…."
+            "udid=a1b2c3d4…, again 00000000…."
         )
     }
 
