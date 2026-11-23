@@ -499,6 +499,9 @@ class AppState: ObservableObject, LocationTerminationHandling {
         "The phone is not connected, so it could not be cleared. It may keep the spoofed location until it reconnects or restarts. To clear it, wait until the phone is back (press Reconnect tunnel on the tunnel button if the tunnel failed), then press Clear."
     /// A Clear of a session this Mac never held, after the helper confirmed it holds no
     /// connection to the phone: the held session ended with that connection.
+    /// Finding 3 (owner-approved C1 text): a Clear over a connection that was not live.
+    static let clearConnectionNotLiveText = NSLocalizedString(
+        "clear.connectionNotLive.status", comment: "Clear could not confirm the phone ended the spoofed location")
     static let clearAfterConnectionEndedText =
         "The connection to the phone had ended, which ends the spoofed location. If the phone still shows it, reconnect and press Clear again."
     /// A Clear of a session this Mac never held when this app session could not start or
@@ -1640,7 +1643,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
                 case .clearedOverConnection:
                     locationSessionCoordinator.commitConfirmedClear()
                     clearError = nil
-                case .connectionEnded:
+                case .connectionEnded, .connectionNotLive:
                     locationSessionCoordinator.commitClearWithoutHeldSession(
                         reason: "The connection to the phone had ended"
                     )
@@ -1727,12 +1730,14 @@ class AppState: ObservableObject, LocationTerminationHandling {
         statusMessage = "Location cleared. The last spot is staged for the next mode."
     }
 
-    private enum UnheldClearOutcome {
+    private enum UnheldClearOutcome: Equatable {
         /// The helper cleared the phone over its open connection (device truth).
         case clearedOverConnection
         /// The helper holds no connection to the phone (or confirmed it closed one that
         /// no longer answered): the held session ended with it; unconfirmed on the phone.
         case connectionEnded
+        /// Finding 3: the helper's connection was not live when it was closed (not used until the fix).
+        case connectionNotLive
         /// The helper did not confirm either: a real Clear failure, retried by Clear.
         /// `status` replaces the generic "Press Clear again" message when a retry is not
         /// the advice.

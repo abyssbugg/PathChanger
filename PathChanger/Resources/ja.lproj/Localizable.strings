@@ -266,3 +266,4 @@
 "location.action.disabled.stopLatch.subtitle" = "トンネルが要求により停止している間、移動は利用できません。";
 "location.action.disabled.stopLatchNeutral" = "トンネルは要求により停止しています。移動する前にトンネルを再度開始してください。";
 "tunnel.retryDisconnect.remaining" = "切断を再試行（残り %1$d/%2$d）";
+"clear.connectionNotLive.status" = "PathChanger は iPhone で模擬位置情報が終了したことを確認できませんでした。再接続してから、もう一度「Clear」を押してください。";

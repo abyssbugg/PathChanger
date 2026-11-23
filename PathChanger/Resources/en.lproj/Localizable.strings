@@ -266,3 +266,4 @@
 "location.action.disabled.stopLatch.subtitle" = "Move is unavailable while the tunnel is stopped by request.";
 "location.action.disabled.stopLatchNeutral" = "Tunnel stopped by request. Start the tunnel again before moving.";
 "tunnel.retryDisconnect.remaining" = "Retry disconnect (%1$d of %2$d remaining)";
+"clear.connectionNotLive.status" = "PathChanger could not confirm that the phone ended the spoofed location. Reconnect and press Clear again.";
