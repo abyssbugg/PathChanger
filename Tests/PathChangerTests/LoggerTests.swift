@@ -506,3 +506,318 @@ final class LogRedactionTests: XCTestCase {
         XCTAssertEqual(LogRedaction.redactingDeviceIdentifiers(""), "")
     }
 }
+
+// MARK: - F-09 Central Redaction Tests
+
+final class LogRedactionPrivacyTests: XCTestCase {
+
+    func testDeviceIdentifiersAreRedacted() {
+        // Modern UDID keeps its 8-char prefix (existing LogRedaction contract).
+        XCTAssertEqual(
+            LogRedaction.redact("device 00000000-0000000000000002 missing"),
+            "device 00000000… missing"
+        )
+        XCTAssertEqual(
+            LogRedaction.redact("legacy a1b2c3d4e5f60718293a4b5c6d7e8f9012345678 end"),
+            "legacy a1b2c3d4… end"
+        )
+    }
+
+    func testCoordinatesAreRedacted() {
+        XCTAssertEqual(
+            LogRedaction.redact("set latitude: 35.6762 longitude=139.6503 done"),
+            "set latitude: [redacted] longitude=[redacted] done"
+        )
+        XCTAssertEqual(
+            LogRedaction.redact("LocationCoordinate(latitude: 1.5, longitude: 2.5)"),
+            "LocationCoordinate(latitude: [redacted], longitude: [redacted])"
+        )
+    }
+
+    func testIPAddressesAreRedacted() {
+        XCTAssertEqual(
+            LogRedaction.redact("rsd at 192.168.1.10 failed"),
+            "rsd at [redacted] failed"
+        )
+        XCTAssertEqual(
+            LogRedaction.redact("link-local fe80::1abc gone"),
+            "link-local [redacted] gone"
+        )
+        XCTAssertEqual(
+            LogRedaction.redact("v6 2001:db8::ff00:42:8329 x"),
+            "v6 [redacted] x"
+        )
+    }
+
+    func testMACAddressesAreRedacted() {
+        XCTAssertEqual(
+            LogRedaction.redact("mac aa:bb:cc:dd:ee:ff seen"),
+            "mac [redacted] seen"
+        )
+    }
+
+    func testEmailAddressesAreRedacted() {
+        XCTAssertEqual(
+            LogRedaction.redact("contact user@example.com now"),
+            "contact [redacted] now"
+        )
+    }
+
+    func testBearerTokensAreRedacted() {
+        XCTAssertEqual(
+            LogRedaction.redact("Authorization: Bearer abcdef1234567890 rejected"),
+            "Authorization: Bearer [redacted] rejected"
+        )
+    }
+
+    func testHomePathsAreRedacted() {
+        XCTAssertEqual(
+            LogRedaction.redact("wrote /Users/alice/Library/Logs/x"),
+            "wrote /Users/[redacted]/Library/Logs/x"
+        )
+    }
+
+    func testBenignLogTextIsUnchanged() {
+        let text = "Queue utilization warning: 82% session=abc123 ios=17.4 duration_ms=12.500"
+        XCTAssertEqual(LogRedaction.redact(text), text)
+    }
+}
+
+// MARK: - F-09 FileLogger Hardening Tests
+
+final class FileLoggerHardeningTests: XCTestCase {
+
+    private var tempDirs: [URL] = []
+
+    override func tearDown() {
+        for dir in tempDirs {
+            try? FileManager.default.removeItem(at: dir)
+        }
+        tempDirs = []
+        super.tearDown()
+    }
+
+    private func makeLogDirectory(_ label: String) -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FileLoggerHardening-\(label)-\(UUID().uuidString)", isDirectory: true)
+        tempDirs.append(dir)
+        return dir
+    }
+
+    private func logFiles(in dir: URL) -> [URL] {
+        (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil))?
+            .filter { $0.pathExtension == "log" } ?? []
+    }
+
+    private func makeEntry(_ message: String) -> LogEntry {
+        LogEntry(timestamp: Date(), level: "info", category: "general", message: message, metadata: nil)
+    }
+
+    private func posixPermissions(of url: URL) -> Int? {
+        let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+        return (attrs?[.posixPermissions] as? NSNumber)?.intValue
+    }
+
+    /// F-09: log directory must be 0700 and log files 0600 regardless of umask.
+    func testFileLoggerCreatesOwnerOnlyDirectoryAndFiles() async throws {
+        let dir = makeLogDirectory("perms")
+        let logger = FileLogger(logDirectory: dir, maxLogSize: 1_000_000, maxLogAge: 86_400, now: { Date() })
+        await logger.setEnabled(true)
+        await logger.write(makeEntry("hello"))
+
+        XCTAssertEqual(posixPermissions(of: dir), 0o700, "log directory must be owner-only")
+        let files = logFiles(in: dir)
+        XCTAssertEqual(files.count, 1)
+        XCTAssertEqual(posixPermissions(of: files[0]), 0o600, "log file must be owner-only")
+    }
+
+    /// F-09: writing while disabled must produce no files at all.
+    func testFileLoggerWritesNothingWhenDisabled() async {
+        let dir = makeLogDirectory("disabled")
+        let logger = FileLogger(logDirectory: dir, maxLogSize: 1_000_000, maxLogAge: 86_400, now: { Date() })
+        await logger.write(makeEntry("must not appear"))
+        XCTAssertTrue(logFiles(in: dir).isEmpty)
+    }
+
+    /// F-09: exceeding maxLogSize must rotate to a new file.
+    func testFileLoggerRotatesWhenLogExceedsMaxSize() async {
+        let dir = makeLogDirectory("size-rotation")
+        let logger = FileLogger(logDirectory: dir, maxLogSize: 400, maxLogAge: 86_400, now: { Date() })
+        await logger.setEnabled(true)
+        let payload = String(repeating: "x", count: 300)
+        for _ in 0..<6 {
+            await logger.write(makeEntry(payload))
+        }
+        XCTAssertGreaterThanOrEqual(
+            logFiles(in: dir).count, 2,
+            "an oversized log must rotate to a new file"
+        )
+    }
+
+    /// F-09: crossing a calendar day must roll to a new file during writes.
+    func testFileLoggerStartsNewFileWhenDayChanges() async {
+        let dir = makeLogDirectory("daily-rollover")
+        var now = Date()
+        // maxLogAge must exceed the clock jump below: file creationDate is real
+        // wall-clock time while `now` is injected, so a jump larger than
+        // maxLogAge would make the retention sweep delete both files.
+        let logger = FileLogger(logDirectory: dir, maxLogSize: 1_000_000, maxLogAge: 48 * 60 * 60, now: { now })
+        await logger.setEnabled(true)
+        await logger.write(makeEntry("day one"))
+        // Advance to just after the next calendar-day boundary (always < 48 h).
+        let calendar = Calendar.current
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now))!
+        now = tomorrow.addingTimeInterval(60)
+        await logger.write(makeEntry("day two"))
+        XCTAssertEqual(
+            logFiles(in: dir).count, 2,
+            "a new calendar day must roll to a new file"
+        )
+    }
+
+    /// F-09: age-based retention sweep (regression guard for existing behavior).
+    func testFileLoggerPrunesLogsOlderThanMaxAge() async throws {
+        let dir = makeLogDirectory("age-prune")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let stale = dir.appendingPathComponent("PathChanger-2000-01-01.log")
+        FileManager.default.createFile(atPath: stale.path, contents: Data("old".utf8))
+        try FileManager.default.setAttributes(
+            [.creationDate: Date().addingTimeInterval(-30 * 86_400)],
+            ofItemAtPath: stale.path
+        )
+
+        let logger = FileLogger(logDirectory: dir, maxLogSize: 1_000_000, maxLogAge: 7 * 86_400, now: { Date() })
+        await logger.setEnabled(true) // runs the retention sweep
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: stale.path),
+            "logs older than maxLogAge must be pruned"
+        )
+    }
+
+    /// F-09: retention must also bound total retained bytes, evicting oldest first.
+    func testFileLoggerBoundsTotalRetainedLogBytes() async throws {
+        let dir = makeLogDirectory("byte-budget")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let fm = FileManager.default
+        // Six 1 KB logs = 6 KB > 5 * 1 KB budget; the oldest must be evicted.
+        for index in 0..<6 {
+            let file = dir.appendingPathComponent("PathChanger-old-\(index).log")
+            fm.createFile(atPath: file.path, contents: Data(repeating: 0x61, count: 1024))
+            try fm.setAttributes(
+                [.creationDate: Date().addingTimeInterval(-Double(index) * 60)],
+                ofItemAtPath: file.path
+            )
+        }
+
+        let logger = FileLogger(logDirectory: dir, maxLogSize: 1024, maxLogAge: 86_400, now: { Date() })
+        await logger.setEnabled(true)
+
+        let survivors = logFiles(in: dir).filter { $0.lastPathComponent.hasPrefix("PathChanger-old-") }
+        XCTAssertLessThanOrEqual(
+            survivors.count, 5,
+            "retention must bound total log bytes (oldest evicted first)"
+        )
+    }
+
+    /// F-09: export must produce a real zip at a unique temp path per call.
+    func testExportLogsProducesUniqueZipArchives() async throws {
+        let dir = makeLogDirectory("export")
+        let logger = FileLogger(logDirectory: dir, maxLogSize: 1_000_000, maxLogAge: 86_400, now: { Date() })
+        await logger.setEnabled(true)
+        await logger.write(makeEntry("export me"))
+
+        guard let first = await logger.exportLogs(), let second = await logger.exportLogs() else {
+            XCTFail("exportLogs should return archive URLs when logs exist")
+            return
+        }
+        XCTAssertNotEqual(
+            first.lastPathComponent, second.lastPathComponent,
+            "export must use a unique temp path, not a predictable one"
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: first.path))
+        let data = try Data(contentsOf: first)
+        XCTAssertEqual(Array(data.prefix(2)), [0x50, 0x4B], "archive must be a zip (PK signature)")
+        try? FileManager.default.removeItem(at: first)
+        try? FileManager.default.removeItem(at: second)
+    }
+
+    /// F-09: export failure must return nil, never crash.
+    func testExportLogsReturnsNilWhenLogPathIsNotADirectory() async {
+        let dir = makeLogDirectory("export-notdir")
+        // A regular file where the log directory should be.
+        FileManager.default.createFile(atPath: dir.path, contents: Data("x".utf8))
+        let logger = FileLogger(logDirectory: dir, maxLogSize: 1_000_000, maxLogAge: 86_400, now: { Date() })
+        let url = await logger.exportLogs()
+        XCTAssertNil(url, "export failure must return nil, not crash")
+    }
+
+    /// F-09: export with no logs returns nil.
+    func testExportLogsReturnsNilWithoutLogFiles() async {
+        let dir = makeLogDirectory("export-empty")
+        let logger = FileLogger(logDirectory: dir, maxLogSize: 1_000_000, maxLogAge: 86_400, now: { Date() })
+        let url = await logger.exportLogs()
+        XCTAssertNil(url)
+    }
+}
+
+// MARK: - F-09 Logger Privacy Integration Tests
+
+final class LoggerPrivacyIntegrationTests: XCTestCase {
+
+    /// F-09: the exact string handed to `os_log` must already be redacted —
+    /// this is the unified-log-bound payload.
+    func testUnifiedLogMessageIsRedacted() {
+        let text = Logger.unifiedLogMessage(
+            "applied spoof for 00000000-0000000000000002 via 192.0.2.10",
+            metadata: LogMetadata(
+                deviceUDID: "00008030-001234567890ABCD",
+                additionalInfo: ["note": "mail ops@example.com", "latitude": "35.6762", "attempt": "3"]
+            )
+        )
+        XCTAssertFalse(text.contains("00000000-0000000000000002"), "full UDID must not reach os_log")
+        XCTAssertFalse(text.contains("192.0.2.10"), "IP must not reach os_log")
+        XCTAssertFalse(text.contains("ops@example.com"), "email must not reach os_log")
+        XCTAssertFalse(text.contains("35.6762"), "coordinate must not reach os_log")
+        XCTAssertTrue(text.contains("device=00008030"), "UDID stays truncated")
+        XCTAssertTrue(text.contains("[redacted]"))
+    }
+
+    /// F-09: file output passes through the same central redaction.
+    func testFileLogOutputIsRedacted() async throws {
+        Logger.setFileLoggingEnabled(false)
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        let dir = await Logger.getLogDirectory()
+        Logger.setFileLoggingEnabled(true)
+        try? await Task.sleep(nanoseconds: 250_000_000)
+
+        Logger.error("F09PROBE device 00000000-0000000000000002 at 192.0.2.10", category: .device)
+        try? await Task.sleep(nanoseconds: 400_000_000)
+        Logger.setFileLoggingEnabled(false)
+
+        let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil))?
+            .filter { $0.pathExtension == "log" } ?? []
+        XCTAssertFalse(files.isEmpty, "file logging should have produced a log file")
+
+        let probeLines = files.flatMap { url -> [String] in
+            let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+            return text.split(separator: "\n").map(String.init).filter { $0.contains("F09PROBE") }
+        }
+        XCTAssertEqual(probeLines.count, 1, "expected exactly one probe line in file logs")
+        let line = try XCTUnwrap(probeLines.first)
+        XCTAssertTrue(line.contains("[redacted]"), "IP must be redacted in file output: \(line)")
+        XCTAssertFalse(line.contains("192.0.2.10"))
+        XCTAssertFalse(line.contains("00000000-0000000000000002"))
+        XCTAssertTrue(line.contains("00000000…"), "UDID keeps its 8-char prefix")
+    }
+
+    /// F-09: Logger must see the file-logging gate synchronously so it can skip
+    /// the per-line Task hop when file logging is disabled.
+    func testFileLoggingEnabledSnapshotTracksActorState() async {
+        Logger.setFileLoggingEnabled(true)
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertTrue(FileLogger.shared.isEnabledSnapshot)
+        Logger.setFileLoggingEnabled(false)
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertFalse(FileLogger.shared.isEnabledSnapshot)
+    }
+}
