@@ -876,7 +876,7 @@ final class AppStateSimulationTests: XCTestCase {
         XCTAssertEqual(appliesAfterClear, appliesBeforeClear, "a Clear applies nothing")
         XCTAssertEqual(source.clearOverConnectionCallCount, 0, "the helper holds no connection to clear over")
         XCTAssertEqual(source.disconnectCallCount, 1, "the helper confirms it holds nothing for the phone")
-        XCTAssertEqual(state.statusMessage, AppState.clearAfterConnectionEndedText)
+        XCTAssertEqual(state.statusMessage, AppState.clearConnectionNotLiveText)
         XCTAssertNil(state.locationSessionCoordinator.state.lastAcknowledgedReceipt)
         XCTAssertFalse(state.locationPresentation.isSpoofing, "nothing is claimed held")
         guard case .uncertain(nil, _) = state.locationSessionCoordinator.state.application else {
@@ -1008,7 +1008,7 @@ final class AppStateSimulationTests: XCTestCase {
             helperConnection: .notConnected("not connected")
         )
         XCTAssertEqual(source.disconnectCallCount, 1, "the helper was asked about the session the coordinator cleared")
-        XCTAssertEqual(state.statusMessage, AppState.clearAfterConnectionEndedText)
+        XCTAssertEqual(state.statusMessage, AppState.clearConnectionNotLiveText)
         guard case .uncertain(nil, _) = state.locationSessionCoordinator.state.application else {
             return XCTFail("Uncertain, no receipt; got \(state.locationSessionCoordinator.state.application)")
         }

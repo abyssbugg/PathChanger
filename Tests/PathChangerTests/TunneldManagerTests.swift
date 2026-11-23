@@ -991,6 +991,75 @@ final class TunneldManagerTests: XCTestCase {
         XCTAssertEqual(manager.lifecycleState, .idle, "Retry must not re-enable adoption")
     }
 
+    // Finding 3 (plan r2): confirmed only if the connection was live when it was closed.
+    private func f3StopWithStatus(_ status: HelperConnectionStatus, results: [Bool]) async throws -> FakeDeviceConnector {
+        let connector = try installFakeConnector(mode: .wifi)
+        await manager.startTunnel(deviceId: Self.g5Phone)
+        try await waitUntil { self.manager.state == .running }
+        connector.disconnectResults = results
+        connector.status = status
+        manager.stopTunnel()
+        _ = await manager.pendingHelperStop(for: Self.g5Phone)?.value
+        return connector
+    }
+
+    // F3-T1
+    func testAStopOverADeadLinkIsUnconfirmedEvenWhenTheHelperDropsItsConnection() async throws {
+        let connector = try await f3StopWithStatus(.notConnected("not connected"), results: [true])
+        XCTAssertEqual(manager.stopDisconnect, .failed([Self.g5Phone]))
+        XCTAssertEqual(connector.disconnectCalls.map(\.deviceId), [Self.g5Phone], "the dead connection is still closed")
+        XCTAssertTrue(manager.isStoppedByUser)
+    }
+
+    // F3-T2 (control)
+    func testAStopOverALiveLinkStaysConfirmed() async throws {
+        _ = try await f3StopWithStatus(.connected, results: [true])
+        XCTAssertEqual(manager.stopDisconnect, .confirmed([Self.g5Phone]))
+    }
+
+    // F3-T3
+    func testAStopWhoseProbeTimesOutIsUnconfirmed() async throws {
+        let timedOut = PersistentLocationBridge.PersistentBridgeError.timeout.localizedDescription
+        _ = try await f3StopWithStatus(.notConnected(timedOut), results: [true])
+        XCTAssertEqual(manager.stopDisconnect, .failed([Self.g5Phone]))
+    }
+
+    // F3-T4: Retry over a dead link stays unconfirmed (no `continue` as success); the close is still attempted.
+    func testRetryOverADeadLinkStaysUnconfirmed() async throws {
+        let connector = try await f3StopWithStatus(.connected, results: [false, true])
+        XCTAssertEqual(manager.stopDisconnect, .failed([Self.g5Phone]))
+        connector.status = .notConnected("not connected")
+        await manager.retryStopDisconnect()
+        XCTAssertEqual(manager.stopDisconnect, .failed([Self.g5Phone]))
+        XCTAssertEqual(manager.retryDisconnectAttemptsRemaining, 2)
+        XCTAssertEqual(connector.disconnectCalls.count, 2, "Retry still attempts the close")
+    }
+
+    // F3-T10: a latched Stop over a dead link drives the plan r2 latched-failed presentation end to end:
+    // H6 pill text, bounded Retry "3 of 3 remaining", and the W1 Move reason with W2 (fails at HEAD: the Stop is .confirmed).
+    func testADeadLinkStopShowsTheH6PillTheRetryBudgetAndW1() async throws {
+        _ = try await f3StopWithStatus(.notConnected("not connected"), results: [true])
+        let unconfirmed = manager.stopDisconnect?.isUnconfirmed ?? false
+        XCTAssertTrue(unconfirmed, "a dead-link Stop must be unconfirmed")
+        XCTAssertEqual(manager.retryDisconnectAttemptsRemaining, 3)
+        let pill = TunnelPillModel.resolve(
+            isRunning: false, requiresLocationQuitDecision: false, isWaitingForDevice: false, isStarting: false,
+            isError: false, isAutoReconnecting: false, hasSelectedDevice: true,
+            stopUnconfirmed: unconfirmed, retryRemaining: manager.retryDisconnectAttemptsRemaining, retryBudget: 3)
+        XCTAssertEqual(pill.statusText, "Stop requested — disconnection not confirmed.")
+        XCTAssertTrue(pill.showsRetryDisconnect)
+        XCTAssertEqual(pill.retryDisconnectTitle, "Retry disconnect (3 of 3 remaining)")
+        let reason = MoveDisabledReason.select(
+            canMove: false, hasDevice: true, clearBlock: nil, canStartSimulation: true, mode: .teleport,
+            stopLatch: manager.isStoppedByUser, stopLatchUnconfirmed: unconfirmed)
+        XCTAssertEqual(reason, .stopLatch)
+        XCTAssertEqual(reason?.text, "Stop requested — disconnection not confirmed. Start the tunnel again before moving.")
+        XCTAssertEqual(reason?.subtitle, "Move is unavailable while the tunnel is stopped by request.")
+    }
+
+    // F3-T5 (control): testRetryAfterAFailedStopConfirmsAndKeepsTheLatch (live link -> confirmed), unchanged.
+    // F3-T6 (control): the existing .nothingHeld tests, unchanged.
+
     // T5 (+ T12)
     func testRetryIsLimitedToThreeAttemptsPerLatch() async throws {
         let connector = try await g5StopALiveConnection(results: [false, false, false, false, false])

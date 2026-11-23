@@ -79,6 +79,17 @@ final class MoveDisabledReasonTests: XCTestCase {
         XCTAssertFalse(jaLine.contains("クリア"), jaLine)
         XCTAssertFalse(jaLine.contains("完了しませんでした"), jaLine)
     }
+
+    // F3-T9: the owner-approved C1 text, exact (en + ja).
+    func testTheClearConnectionNotLiveTextIsTheApprovedWording() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let english = try String(contentsOf: root.appendingPathComponent("PathChanger/Resources/en.lproj/Localizable.strings"), encoding: .utf8)
+        let japanese = try String(contentsOf: root.appendingPathComponent("PathChanger/Resources/ja.lproj/Localizable.strings"), encoding: .utf8)
+        XCTAssertTrue(english.contains("\"clear.connectionNotLive.status\" = \"PathChanger could not confirm that the phone ended the spoofed location. Reconnect and press Clear again.\";"))
+        XCTAssertTrue(japanese.contains("\"clear.connectionNotLive.status\" = \"PathChanger は iPhone で模擬位置情報が終了したことを確認できませんでした。再接続してから、もう一度「Clear」を押してください。\";"))
+    }
+
 }
 
 // MARK: - Device Chrome Reachability Text Tests
