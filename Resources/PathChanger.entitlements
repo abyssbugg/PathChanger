@@ -4,87 +4,33 @@
 <dict>
 	<!-- ============================================================== -->
 	<!-- SECURITY ENTITLEMENTS - PathChanger                         -->
-	<!-- Last Security Audit: 2025-12-11                                 -->
+	<!-- Production remediation F-21 (lane l-release)                 -->
 	<!-- ============================================================== -->
-	
-	<!-- ============================================================== -->
-	<!-- CODE SIGNING ENTITLEMENTS                                       -->
-	<!-- ============================================================== -->
-	
+
+	<!-- DELIBERATELY UNSANDBOXED (owner decision, F-21):               -->
+	<!-- PathChanger is an unsandboxed macOS utility. It spawns the    -->
+	<!-- managed Python runtime and pymobiledevice3 helper processes,  -->
+	<!-- talks to USB/network devices, and must not be confined by the -->
+	<!-- App Sandbox. This file previously declared App Sandbox keys   -->
+	<!-- (network.client/server, device.usb/bluetooth, files.*,        -->
+	<!-- personal-information.location) WITHOUT com.apple.security.    -->
+	<!-- app-sandbox — sandbox keys are inert without that master      -->
+	<!-- entitlement, so they were removed: they documented a sandbox  -->
+	<!-- posture the app does not have and could not enforce.          -->
+	<!--                                                               -->
+	<!-- No com.apple.security.automation.apple-events either: the     -->
+	<!-- app contains no NSAppleScript/AppleEvents usage (verified by  -->
+	<!-- source grep; PrivilegedTunnelCommand.allowedArgumentLists is  -->
+	<!-- empty so nothing elevates), so the matching                     -->
+	<!-- NSAppleEventsUsageDescription was also removed from           -->
+	<!-- Resources/Info.plist. Re-add both together if a live          -->
+	<!-- AppleEvents path ever returns.                                -->
+
 	<!-- JIT Compilation: DISABLED                                       -->
-	<!-- Explicitly disabled - not needed for this application           -->
+	<!-- This is a code-signing (hardened-runtime) entitlement, not a    -->
+	<!-- sandbox key, so it remains meaningful on an unsandboxed app.    -->
+	<!-- Explicitly disabled - not needed for this application.          -->
 	<key>com.apple.security.cs.allow-jit</key>
 	<false/>
-	
-	<!-- NOTE: The following HIGH-RISK entitlements were REMOVED:        -->
-	<!-- - allow-unsigned-executable-memory (NOT NEEDED)                 -->
-	<!-- - disable-library-validation (NOT NEEDED)                       -->
-	<!-- - allow-dyld-environment-variables (NOT NEEDED)                 -->
-	<!--                                                                 -->
-	<!-- RATIONALE: This app uses Process() to spawn external Python     -->
-	<!-- subprocess (pymobiledevice3). The subprocess runs in its OWN    -->
-	<!-- process space with its OWN entitlements. We do NOT:             -->
-	<!-- - Embed Python interpreter                                      -->
-	<!-- - Load Python libraries into our process                        -->
-	<!-- - Use DYLD environment variables (we use PYTHONPATH)            -->
-	<!-- Therefore, these dangerous entitlements are not required.       -->
-	
-	<!-- ============================================================== -->
-	<!-- NETWORK ENTITLEMENTS                                            -->
-	<!-- ============================================================== -->
-	
-	<!-- Network Client: ENABLED                                         -->
-	<!-- Required for: WiFi device discovery, tunneld API communication  -->
-	<!-- Used by: DeviceManager, TunneldManager for network operations   -->
-	<key>com.apple.security.network.client</key>
-	<true/>
-	
-	<!-- Network Server: ENABLED                                         -->
-	<!-- Required for: MultipeerConnectivity with Companion iOS app      -->
-	<!-- Used by: CompanionHostService for hosting advertiser sessions   -->
-	<key>com.apple.security.network.server</key>
-	<true/>
-	
-	<!-- ============================================================== -->
-	<!-- DEVICE ACCESS ENTITLEMENTS                                      -->
-	<!-- ============================================================== -->
-	
-	<!-- USB Device Access: ENABLED                                      -->
-	<!-- Required for: iOS device communication via USB                  -->
-	<!-- Used by: DeviceManager for device enumeration and connection    -->
-	<key>com.apple.security.device.usb</key>
-	<true/>
-	
-	<!-- Bluetooth Access: ENABLED                                       -->
-	<!-- Required for: MultipeerConnectivity with Companion iOS app      -->
-	<!-- Used by: CompanionHostService for Bluetooth-based discovery     -->
-	<key>com.apple.security.device.bluetooth</key>
-	<true/>
-	
-	<!-- ============================================================== -->
-	<!-- FILE ACCESS ENTITLEMENTS                                        -->
-	<!-- ============================================================== -->
-	
-	<!-- User-Selected Files: ENABLED (Read/Write)                       -->
-	<!-- Required for: GPX file import/export via file dialogs           -->
-	<!-- Used by: GPXParser, RouteLibrary for user file operations       -->
-	<key>com.apple.security.files.user-selected.read-write</key>
-	<true/>
-	
-	<!-- Downloads Folder: ENABLED (Read/Write)                          -->
-	<!-- Required for: Default location for GPX file operations          -->
-	<!-- Used by: RouteLibrary for saving/loading route files            -->
-	<key>com.apple.security.files.downloads.read-write</key>
-	<true/>
-	
-	<!-- ============================================================== -->
-	<!-- PRIVACY ENTITLEMENTS                                            -->
-	<!-- ============================================================== -->
-	
-	<!-- Location Information: ENABLED                                   -->
-	<!-- Required for: MapKit services, location display on map          -->
-	<!-- Used by: MapService for centering map on user location          -->
-	<key>com.apple.security.personal-information.location</key>
-	<true/>
 </dict>
 </plist>

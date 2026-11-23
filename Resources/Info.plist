@@ -33,10 +33,10 @@
 
 	<!-- Usage descriptions. Previously these lived only in PathChanger/Info.plist, which is
 	     excluded from both the SwiftPM target and the Xcode wrapper and therefore never
-	     shipped. NSAppleEventsUsageDescription is required for the privileged tunnel path,
-	     which uses NSAppleScript, to work under the hardened runtime. -->
-	<key>NSAppleEventsUsageDescription</key>
-	<string>PathChanger needs to run a privileged command to start and stop the device tunnel.</string>
+	     shipped. NSAppleEventsUsageDescription was removed (F-21): the app has no
+	     NSAppleScript/AppleEvents usage — elevation goes through PrivilegedTunnelCommand
+	     whose production allowlist is empty — so the prompt string described a capability
+	     that does not exist. -->
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>PathChanger uses your location to show your current position on the map.</string>
 	<!-- Local Network privacy for the in-app NWBrowser (RemotePairingAdvertBrowser.swift),
