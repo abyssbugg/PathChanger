@@ -1639,7 +1639,8 @@ class AppState: ObservableObject, LocationTerminationHandling {
                 // 2026-11-02). Storing it as an unresolved Clear wedged Move: every retry
                 // was refused the same way. The managed helper is the only holder of a
                 // held DVT session, so it decides.
-                switch await endUnheldLocationSession(attemptedSession) {
+                let unheldOutcome = await endUnheldLocationSession(attemptedSession)
+                switch unheldOutcome {
                 case .clearedOverConnection:
                     locationSessionCoordinator.commitConfirmedClear()
                     clearError = nil
@@ -1652,7 +1653,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
                     routeProgress = 0
                     lastJoystickHeadingDegrees = nil
                     statusMessage = (wasAwaitingReconnect ? "Stopped reconnecting. " : "")
-                        + Self.clearAfterConnectionEndedText
+                        + (unheldOutcome == .connectionNotLive ? Self.clearConnectionNotLiveText : Self.clearAfterConnectionEndedText)
                     return
                 case .failed(let reason, let status):
                     locationSessionCoordinator.failClear(reason: reason)
@@ -1816,10 +1817,10 @@ class AppState: ObservableObject, LocationTerminationHandling {
         Logger.info(
             "[Clear] No session on this Mac and the helper holds no connection to the phone (" +
             LogRedaction.redactingDeviceIdentifiers(String(describing: status)) +
-            "); the held session ended with the connection",
+            "); the phone's location is not confirmed ended",
             category: .session
         )
-        return .connectionEnded
+        return .connectionNotLive
     }
 
     /// A loss reported while a Clear was out (a replaced helper connection, a transport

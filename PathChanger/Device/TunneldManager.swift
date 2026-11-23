@@ -963,8 +963,11 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
         helperStop = (Set(ids), Task { @MainActor [weak self] in
             _ = await previous?.value
             var allConfirmed = true
-            for id in ids where !(await connector.disconnectDevice(id, transport: transports[id] ?? .wifi)) {
-                allConfirmed = false
+            for id in ids {
+                let transport = transports[id] ?? .wifi
+                // Finding 3 (plan r2): confirmed only if the connection was live when it was closed.
+                let live = await connector.deviceConnectionStatus(id, transport: transport) == .connected
+                if !(await connector.disconnectDevice(id, transport: transport)) || !live { allConfirmed = false }
             }
             self?.finishStopDisconnect(generation: generation, ids: ids, allConfirmed: allConfirmed,
                                        unmatchedSessions: unmatchedSessions)
@@ -1017,7 +1020,9 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
             for id in ids {
                 let transport = transports[id] ?? .wifi
                 // The attached helper reports no connection: nothing is held to close.
-                guard await connector.deviceConnectionStatus(id, transport: transport) == .connected else { continue }
+                // Finding 3 (plan r2, same rule as Stop): probe, still close, confirmed only if live.
+                let live = await connector.deviceConnectionStatus(id, transport: transport) == .connected
+                if !live { allConfirmed = false }
                 connector.suspendLocationCommands(for: id)
                 if !(await connector.disconnectDevice(id, transport: transport)) { allConfirmed = false }
             }
