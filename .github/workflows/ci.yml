@@ -120,6 +120,12 @@ jobs:
           exit 1
         fi
 
+    # F-17 phase C: identity-shape gate — real UDIDs, MACs, private LAN IPs,
+    # personal /Users paths, residential addresses, owner names and non-public
+    # emails in tracked files fail the job. Allowlist lives in the script.
+    - name: Check for Sensitive Data
+      run: python3 scripts/check-sensitive-data.py
+
     - name: Check Entitlements
       run: |
         if [ -f "Resources/PathChanger.entitlements" ]; then
