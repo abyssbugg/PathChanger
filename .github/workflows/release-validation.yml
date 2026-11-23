@@ -11,6 +11,9 @@ on:
 env:
   APP_NAME: PathChanger
   SPARKLE_VERSION: "2.8.1"
+  # SHA-256 of the official Sparkle-2.8.1.tar.xz release asset; the Setup Sparkle
+  # step verifies the download against it (F-04).
+  SPARKLE_SHA256: "5cddb7695674ef7704268f38eccaee80e3accbf19e61c1689efff5b6116d85be"
 
 defaults:
   run:
@@ -39,9 +42,14 @@ jobs:
         git -C "$GITHUB_WORKSPACE" config gc.auto 0
         git -C "$GITHUB_WORKSPACE" config advice.detachedHead false
         git config --global --add safe.directory "$GITHUB_WORKSPACE"
+        # F-04: credentials via GIT_CONFIG_* env, never -c argv (argv leaks to ps).
         AUTH_HEADER=$(printf "x-access-token:%s" "$GITHUB_TOKEN" | base64 | tr -d '\n')
-        git -C "$GITHUB_WORKSPACE" -c http.https://github.com/.extraheader="AUTHORIZATION: basic ${AUTH_HEADER}" fetch --no-tags --prune --depth=1 origin "$GITHUB_SHA"
+        export GIT_CONFIG_COUNT=1
+        export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+        export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${AUTH_HEADER}"
+        git -C "$GITHUB_WORKSPACE" fetch --no-tags --prune --depth=1 origin "$GITHUB_SHA"
         git -C "$GITHUB_WORKSPACE" checkout --force FETCH_HEAD
+        unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 AUTH_HEADER
 
     - name: Toolchain Diagnostics
       run: |
@@ -117,18 +125,23 @@ jobs:
       env:
         MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
         MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
-        KEYCHAIN_PASSWORD: ${{ github.run_id }}-${{ github.run_attempt }}
       run: |
         set -euo pipefail
         KEYCHAIN_PATH="$RUNNER_TEMP/pathchanger-signing.keychain-db"
         CERTIFICATE_PATH="$RUNNER_TEMP/developer-id-application.p12"
         trap 'rm -f "$CERTIFICATE_PATH"' EXIT
 
+        # F-04: randomly generated per-run keychain password (was the
+        # predictable run_id-run_attempt pair).
+        KEYCHAIN_PASSWORD="$(openssl rand -hex 16)"
+
         printf "%s" "$MACOS_CERTIFICATE_P12_BASE64" | base64 --decode > "$CERTIFICATE_PATH"
         security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
         security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
         security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
-        security import "$CERTIFICATE_PATH" -P "$MACOS_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+        # F-04: no -A any-application ACL; the partition list below is the
+        # only access grant.
+        security import "$CERTIFICATE_PATH" -P "$MACOS_CERTIFICATE_PASSWORD" -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
         security list-keychains -d user -s "$KEYCHAIN_PATH"
         security default-keychain -d user -s "$KEYCHAIN_PATH"
         security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
@@ -141,7 +154,9 @@ jobs:
     - name: Setup Sparkle
       run: |
         set -euo pipefail
+        # F-04: verify the pinned SHA-256 before extraction.
         curl --fail --location --retry 3 -o sparkle.tar.xz "https://github.com/sparkle-project/Sparkle/releases/download/${SPARKLE_VERSION}/Sparkle-${SPARKLE_VERSION}.tar.xz"
+        echo "${SPARKLE_SHA256}  sparkle.tar.xz" | shasum -a 256 -c -
         mkdir -p sparkle-tools
         tar -xf sparkle.tar.xz -C sparkle-tools
         test -x "sparkle-tools/bin/sign_update"
@@ -270,7 +285,9 @@ jobs:
 
         output = os.environ["SIGN_UPDATE_OUTPUT"].strip()
         match = re.search(r'sparkle:edSignature="([^"]+)"', output)
-        print(match.group(1) if match else output)
+        if not match:
+            raise SystemExit("sign_update output lacks sparkle:edSignature")
+        print(match.group(1))
         PY
         )"
         trap - EXIT
