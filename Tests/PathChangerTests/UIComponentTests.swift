@@ -80,6 +80,14 @@ final class MoveDisabledReasonTests: XCTestCase {
         XCTAssertFalse(jaLine.contains("完了しませんでした"), jaLine)
     }
 
+    // FixA-d/e: Quit Without Clearing only on the first button; Cancel / Escape keep the app open.
+    func testQuitNotSentChoiceKeepsTheAppOpenUnlessQuitWithoutClearingIsChosen() {
+        XCTAssertEqual(QuitNotSentChoice.resolve(.alertFirstButtonReturn), .quitWithoutClearing)
+        XCTAssertEqual(QuitNotSentChoice.resolve(.alertSecondButtonReturn), .cancel)
+        XCTAssertEqual(QuitNotSentChoice.resolve(.abort), .cancel)
+        XCTAssertEqual(QuitNotSentChoice.resolve(.stop), .cancel)
+    }
+
     // F3-T9: the owner-approved C1 text, exact (en + ja).
     func testTheClearConnectionNotLiveTextIsTheApprovedWording() throws {
         let root = URL(fileURLWithPath: #filePath)

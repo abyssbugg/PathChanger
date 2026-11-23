@@ -1848,6 +1848,39 @@ final class AppStateSimulationTests: XCTestCase {
         XCTAssertEqual(tunnel.stopCallCount, 1)
     }
 
+    // FixA-a: Clear and Quit with no connection -> clearNotSent; the receipt is kept; nothing says cleared.
+    func testClearAndQuitWithoutAConnectionReportsClearNotSentAndKeepsTheReceipt() async throws {
+        let fake = FakeLocationInjector()
+        let source = FakeManagedLocationSessionSource(helperID: UUID(), sessions: [])
+        let tunnel = FakeTunnelQuitController()
+        let (state, session) = makeAcknowledgementState(injector: fake, mode: .teleport, managedSessionSource: source, tunnelQuitController: tunnel)
+        state.stageLocation(first, for: .teleport)
+        let application = Task { await state.startSimulation() }
+        await fake.waitUntilApplicationPending()
+        await fake.releaseNextApplication(session: session)
+        await application.value
+        state.locationSessionCoordinator.connectionLost(reason: "test")
+        let result = await state.prepareForQuit(.clearAndQuit)
+        XCTAssertEqual(result, .clearNotSent(AppState.clearWithoutConnectionText))
+        XCTAssertNotNil(state.locationSessionCoordinator.state.lastAcknowledgedReceipt, "the receipt is not modified")
+        XCTAssertNotEqual(state.statusMessage, "Location cleared")
+        XCTAssertEqual(source.shutdownCallCount, 0, "nothing is shut down before the owner chooses")
+        XCTAssertEqual(tunnel.stopCallCount, 0)
+    }
+
+    // FixA-f: Quit Without Clearing runs the no-location quit: the helper's supported shutdown, no Clear.
+    func testQuitWithoutClearingShutsTheHelperDownWithoutAClear() async {
+        let fake = FakeLocationInjector()
+        let source = FakeManagedLocationSessionSource(helperID: nil, sessions: [])
+        let tunnel = FakeTunnelQuitController()
+        let state = AppState(startBackgroundServices: false, locationInjector: fake, managedLocationSessionSource: source, tunnelQuitController: tunnel)
+        let result = await state.prepareForQuitWithoutLocation()
+        XCTAssertEqual(result, .terminate)
+        XCTAssertEqual(source.shutdownCallCount, 1)
+        let clears = await fake.calls().filter { if case .clear = $0 { return true }; return false }
+        XCTAssertTrue(clears.isEmpty, "Quit Without Clearing sends no Clear")
+    }
+
     func testClearAndQuitReportsUnrestoredSessionThatSurvived() async {
         let source = FakeManagedLocationSessionSource(helperID: nil, sessions: [])
         source.hasRecordedHeldSessions = true
