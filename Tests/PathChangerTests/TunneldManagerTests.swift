@@ -1203,14 +1203,15 @@ final class TunneldManagerTests: XCTestCase {
         g5AssertNoTunnelStarted(connector, connectsBefore: connects)
     }
 
-    // T8 B2 (C2)
+    // T8 B2 (C2) - stale-test correction 2026-11-23 (Finding 3, plan r2 / owner C3): a connection that is not live
+    // cannot confirm the close; Retry still attempts the close and stays unconfirmed.
     func testRetryAfterAttachConfirmsAPhoneTheHelperIsNotConnectedTo() async throws {
         let connector = try await g5StopWithTheHelperNotAttached()
         connector.status = .notConnected("not connected")
         await manager.retryStopDisconnect()
         XCTAssertEqual(connector.attachCalls, 1)
-        XCTAssertTrue(connector.disconnectCalls.isEmpty, "nothing to close")
-        XCTAssertEqual(manager.stopDisconnect, .confirmed([Self.g5Phone]))
+        XCTAssertEqual(connector.disconnectCalls.count, 1, "the close is still attempted")
+        XCTAssertEqual(manager.stopDisconnect, .failed([Self.g5Phone]))
         XCTAssertTrue(manager.isStoppedByUser)
         XCTAssertEqual(manager.retryDisconnectAttemptsRemaining, 2)
     }
