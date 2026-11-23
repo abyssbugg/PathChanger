@@ -1,8 +1,14 @@
 #!/bin/bash
 # Coverage Report Generator for PathChanger
 # Usage: ./scripts/coverage.sh [--html] [--json] [--threshold N]
+#
+# F-22 fixes: set -euo pipefail (was bare `set -e`, which let `swift test`
+# failures hide behind `| tee`), llvm-cov invocations no longer swallow
+# failures with `|| true`, threshold is validated numeric, and coverage
+# percentage extraction reads the first percentage column on the TOTAL line
+# instead of a hardcoded field index.
 
-set -e
+set -euo pipefail
 cd "$(dirname "$0")/.."
 
 # Default settings
@@ -24,7 +30,15 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         --threshold)
-            THRESHOLD=$2
+            if [[ $# -lt 2 ]]; then
+                echo "Error: --threshold requires a numeric argument" >&2
+                exit 1
+            fi
+            THRESHOLD="$2"
+            if [[ ! "$THRESHOLD" =~ ^[0-9]+$ ]]; then
+                echo "Error: --threshold must be a non-negative integer, got '$THRESHOLD'" >&2
+                exit 1
+            fi
             shift 2
             ;;
         *)
@@ -44,7 +58,9 @@ echo ""
 rm -rf "$OUTPUT_DIR" 2>/dev/null || true
 mkdir -p "$OUTPUT_DIR"
 
-# Run tests with coverage enabled
+# Run tests with coverage enabled. pipefail makes a `swift test` failure
+# propagate through `tee` — previously the pipeline's exit status was tee's,
+# so a failing suite still produced a "coverage report".
 echo "Running tests with code coverage..."
 swift test --enable-code-coverage 2>&1 | tee "$OUTPUT_DIR/test-output.log"
 
@@ -71,21 +87,31 @@ echo ""
 echo "Generating coverage report..."
 echo ""
 
-# Generate text summary
+# Generate text summary — failure is fatal, not `|| true`.
 echo "=== Coverage Summary ===" > "$OUTPUT_DIR/summary.txt"
 xcrun llvm-cov report "$TEST_BINARY" -instr-profile="$PROFDATA" \
-    -ignore-filename-regex="Tests/|.build/" >> "$OUTPUT_DIR/summary.txt" 2>/dev/null || true
+    -ignore-filename-regex="Tests/|.build/" >> "$OUTPUT_DIR/summary.txt"
+
+# Sanity: a summary with no TOTAL line means llvm-cov produced nothing usable.
+if ! grep -q "^TOTAL" "$OUTPUT_DIR/summary.txt"; then
+    echo "Error: llvm-cov report produced no TOTAL line; coverage data unusable."
+    exit 1
+fi
 
 cat "$OUTPUT_DIR/summary.txt"
 
-# Generate LCOV format
+# Generate LCOV format — failure is fatal.
 echo ""
 echo "Generating LCOV format..."
 xcrun llvm-cov export "$TEST_BINARY" \
     -instr-profile="$PROFDATA" \
     -format=lcov \
     -ignore-filename-regex="Tests/|.build/" \
-    > "$OUTPUT_DIR/coverage.lcov" 2>/dev/null || true
+    > "$OUTPUT_DIR/coverage.lcov"
+if [ ! -s "$OUTPUT_DIR/coverage.lcov" ]; then
+    echo "Error: llvm-cov export produced an empty LCOV file."
+    exit 1
+fi
 
 # Generate JSON if requested
 if [ "$GENERATE_JSON" = true ]; then
@@ -94,7 +120,7 @@ if [ "$GENERATE_JSON" = true ]; then
         -instr-profile="$PROFDATA" \
         -format=text \
         -ignore-filename-regex="Tests/|.build/" \
-        > "$OUTPUT_DIR/coverage.json" 2>/dev/null || true
+        > "$OUTPUT_DIR/coverage.json"
 fi
 
 # Generate HTML if requested
@@ -104,17 +130,22 @@ if [ "$GENERATE_HTML" = true ]; then
         -instr-profile="$PROFDATA" \
         -format=html \
         -output-dir="$OUTPUT_DIR/html" \
-        -ignore-filename-regex="Tests/|.build/" 2>/dev/null || true
+        -ignore-filename-regex="Tests/|.build/"
     echo "HTML report: $OUTPUT_DIR/html/index.html"
 fi
 
-# Extract coverage percentage
-COVERAGE_LINE=$(grep "TOTAL" "$OUTPUT_DIR/summary.txt" 2>/dev/null || echo "")
+# Extract coverage percentage: first percentage field on the TOTAL line
+# (the regions cover column — same column the previous hardcoded $4 read,
+# but robust to filename/column-count drift).
+COVERAGE_LINE=$(grep "^TOTAL" "$OUTPUT_DIR/summary.txt" 2>/dev/null | head -1 || true)
+COVERAGE_PCT=""
 if [ -n "$COVERAGE_LINE" ]; then
-    COVERAGE_PCT=$(echo "$COVERAGE_LINE" | awk '{print $4}' | tr -d '%')
+    COVERAGE_PCT=$(echo "$COVERAGE_LINE" | awk '{for(i=1;i<=NF;i++) if($i ~ /^[0-9]+(\.[0-9]+)?%$/) {gsub(/%/,"",$i); print $i; exit}}')
+fi
+if [ -n "$COVERAGE_PCT" ]; then
     echo ""
     echo "=== Total Coverage: ${COVERAGE_PCT}% ==="
-    
+
     # Check threshold
     if [ "$THRESHOLD" -gt 0 ]; then
         COVERAGE_INT=${COVERAGE_PCT%.*}
@@ -126,6 +157,9 @@ if [ -n "$COVERAGE_LINE" ]; then
             echo "PASS: Coverage meets threshold of ${THRESHOLD}%"
         fi
     fi
+else
+    echo ""
+    echo "WARNING: could not extract a TOTAL coverage percentage from summary.txt"
 fi
 
 echo ""

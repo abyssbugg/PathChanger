@@ -32,8 +32,9 @@ targets:
         buildPhase: resources
       - path: Resources/AppIcon.icns
         buildPhase: resources
-      - path: Resources/PathChanger.entitlements
-        buildPhase: resources
+      # Resources/PathChanger.entitlements is NOT copied into Contents/Resources:
+      # entitlements belong in the code signature (CODE_SIGN_ENTITLEMENTS below),
+      # not in the bundle's resource payload (F-21).
       - path: scripts/location_bridge.py
         buildPhase: resources
     dependencies:
@@ -59,6 +60,10 @@ targets:
         Release:
           ENABLE_TESTABILITY: NO
           SWIFT_COMPILATION_MODE: wholemodule
+          # Shipping builds require the Hardened Runtime flag (F-21). Debug and
+          # ReleaseTesting stay ad-hoc/dev-signed without it so local test hosts
+          # keep loading unsigned-adjacent frameworks.
+          ENABLE_HARDENED_RUNTIME: YES
         ReleaseTesting:
           ENABLE_TESTABILITY: YES
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: DEBUG
