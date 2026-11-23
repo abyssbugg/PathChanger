@@ -616,6 +616,138 @@ final class RequestQueueManagerSecurityTests: XCTestCase {
     }
 }
 
+// MARK: - F-24 RateLimiter Cancellation Tests
+
+final class RateLimiterCancellationTests: XCTestCase {
+
+    /// F-24: `waitForAllowance` ignored `Task.isCancelled` — `try? await Task.sleep`
+    /// swallowed the cancellation throw and the loop busy-spun, burning tokens and
+    /// statistics, until enough time passed for a refill.
+    func testCancelledWaitForAllowanceReturnsPromptly() async {
+        let limiter = RateLimiter(capacity: 1, refillRate: 0.2, minIntervalMs: 60_000)
+        _ = await limiter.checkRequest() // drain the only token; refill is ~5 s out
+
+        let waiter = Task { await limiter.waitForAllowance() }
+        // Let the waiter enter its sleep loop, then cancel it.
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        waiter.cancel()
+
+        let start = Date()
+        let allowed = await waiter.value
+        let elapsed = Date().timeIntervalSince(start)
+
+        XCTAssertFalse(allowed, "a cancelled wait must report not-allowed")
+        XCTAssertLessThan(elapsed, 2.0, "cancelled wait must return promptly, not spin until refill")
+    }
+
+    /// Companion guard: an uncancelled wait still blocks until a token is allowed.
+    func testUncancelledWaitForAllowanceStillWaitsForTokens() async {
+        let limiter = RateLimiter(capacity: 1, refillRate: 50.0, minIntervalMs: 0)
+        _ = await limiter.checkRequest()
+        let allowed = await limiter.waitForAllowance()
+        XCTAssertTrue(allowed)
+    }
+}
+
+// MARK: - F-24 In-Flight Waiter Tests
+
+final class RequestQueueWaiterTests: XCTestCase {
+
+    private func makeRequest(deviceID: String = "device-1") -> QueuedLocationRequest {
+        QueuedLocationRequest(
+            coordinate: LocationCoordinate(latitude: 35.0, longitude: 139.0),
+            device: Device(id: deviceID, displayName: "Test Device", connectionType: .usb, productVersion: "17.0"),
+            timestamp: Date(),
+            priority: .normal
+        )
+    }
+
+    /// F-24: every parked waiter for a finished request must resume.
+    func testFinishInFlightRequestResumesAllWaiters() async throws {
+        let queue = RequestQueueManager()
+        _ = await queue.enqueue(makeRequest())
+        let dequeued = await queue.dequeue()
+        let requestID = try XCTUnwrap(dequeued?.id)
+
+        let first = expectation(description: "first waiter resumed")
+        let second = expectation(description: "second waiter resumed")
+        Task {
+            await queue.waitForInFlightRequest(requestID)
+            first.fulfill()
+        }
+        Task {
+            await queue.waitForInFlightRequest(requestID)
+            second.fulfill()
+        }
+
+        // Let both waiters park before finishing the request.
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        await queue.finishInFlightRequest(requestID)
+
+        // The expectations are the assertion; the task handles are intentionally
+        // not awaited — on the buggy build a leaked continuation would hang here.
+        await fulfillment(of: [first, second], timeout: 3.0)
+    }
+
+    /// F-24: a waiter whose own task is cancelled must be released — the old
+    /// `withCheckedContinuation` ignored cancellation and hung forever.
+    func testCancelledWaitForInFlightRequestIsReleased() async throws {
+        let queue = RequestQueueManager()
+        _ = await queue.enqueue(makeRequest())
+        let dequeued = await queue.dequeue()
+        let requestID = try XCTUnwrap(dequeued?.id)
+
+        let resumed = expectation(description: "cancelled waiter released")
+        let waiter = Task {
+            await queue.waitForInFlightRequest(requestID)
+            resumed.fulfill()
+        }
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        waiter.cancel()
+
+        // Not awaiting `waiter.value`: on the buggy build the continuation leaks
+        // and the task never finishes; the expectation is the assertion.
+        await fulfillment(of: [resumed], timeout: 3.0)
+    }
+
+    /// F-24: when the single in-flight slot is superseded by a newer dequeue, the
+    /// abandoned request's waiters must not hang.
+    func testSupersededInFlightRequestReleasesItsWaiters() async throws {
+        let queue = RequestQueueManager()
+        _ = await queue.enqueue(makeRequest(deviceID: "device-1"))
+        _ = await queue.enqueue(makeRequest(deviceID: "device-2"))
+        let firstDequeued = await queue.dequeue()
+        let firstID = try XCTUnwrap(firstDequeued?.id)
+
+        let resumed = expectation(description: "superseded waiter released")
+        Task {
+            await queue.waitForInFlightRequest(firstID)
+            resumed.fulfill()
+        }
+        // Park the waiter while firstID is still the tracked in-flight request.
+        try? await Task.sleep(nanoseconds: 150_000_000)
+
+        let secondDequeued = await queue.dequeue()
+        let secondID = try XCTUnwrap(secondDequeued?.id)
+        XCTAssertNotEqual(firstID, secondID)
+
+        // Not awaiting the task's value: on the buggy build the waiter hangs.
+        await fulfillment(of: [resumed], timeout: 3.0)
+
+        // The newer request remains the tracked in-flight one.
+        let stillTracked = await queue.inFlightRequestID(forDeviceID: "device-2")
+        XCTAssertEqual(stillTracked, secondID)
+    }
+
+    /// Regression guard: waiting on an unknown/stale request id returns at once.
+    func testWaitForInFlightRequestReturnsImmediatelyForUnknownID() async {
+        let queue = RequestQueueManager()
+        let start = Date()
+        await queue.waitForInFlightRequest(UUID())
+        XCTAssertLessThan(Date().timeIntervalSince(start), 0.5)
+    }
+}
+
 // Helper extension for Result
 extension Result {
     var isSuccess: Bool {
