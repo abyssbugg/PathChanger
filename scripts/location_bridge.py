@@ -256,9 +256,15 @@ def signal_handler(signum, frame):
         _event_loop.call_soon_threadsafe(_shutdown_event.set)
 
 
-# Register signal handlers
-signal.signal(signal.SIGTERM, signal_handler)
-signal.signal(signal.SIGINT, signal_handler)
+def _register_signal_handlers() -> None:
+    """Install the shutdown handlers for THIS helper process.
+
+    Called from main() only: registering at import time replaced the importer's
+    SIGTERM/SIGINT handlers and swallowed its signals (verify_bridge_lane.py and
+    the test fixtures import this module without ever calling main()).
+    """
+    signal.signal(signal.SIGTERM, signal_handler)
+    signal.signal(signal.SIGINT, signal_handler)
 
 
 async def _close_quietly(resource) -> None:
@@ -330,6 +336,9 @@ class DeviceConnection:
         self._ddi_mount_successes: dict = {}
         self._ddi_prefetch_tasks: dict = {}
         self._open_locks: dict = {}
+        # Per-UDID command serialization across socket clients: the device mutation
+        # and its helper-record update must not interleave between clients.
+        self._command_locks: dict = {}
         # Called with the device id whenever its connection is closed, so the helper
         # record never lists a held location on a connection that no longer exists.
         self.on_connection_closed = None
@@ -420,6 +429,20 @@ class DeviceConnection:
             self._open_locks[cache_key] = lock
         return lock
 
+    def command_lock(self, udid: str) -> asyncio.Lock:
+        """One device command at a time per UDID across socket clients.
+
+        The socket server handles each client concurrently; without this lock two
+        clients could interleave a device mutation with another's helper-record
+        update (set vs clear vs disconnect), leaving helper.json describing a state
+        the device never had. stdin mode is sequential and needs no lock.
+        """
+        lock = self._command_locks.get(udid)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._command_locks[udid] = lock
+        return lock
+
     async def _get_or_create_service(
         self,
         udid: str,
@@ -505,9 +528,10 @@ class DeviceConnection:
         failures = [] if failures is None else failures
         progress = {} if progress is None else progress
         lanes = [
-            ("userspace tunnel", lambda: self._open_userspace_tunnel_cli_exact(udid, cache_key)),
+            ("userspace tunnel", lambda: self._open_userspace_tunnel_cli_exact(
+                udid, cache_key, connection_type)),
             ("usbmux direct", lambda: self._open_usbmux_direct(udid, cache_key, connection_type)),
-            ("preferred RSD", lambda: self._open_preferred_rsd(udid, cache_key)),
+            ("preferred RSD", lambda: self._open_preferred_rsd(udid, cache_key, connection_type)),
         ]
         for lane, open_lane in lanes:
             progress["lane"] = lane
@@ -772,7 +796,7 @@ class DeviceConnection:
         await self._ddi_auto_mount(provider)
 
     async def _open_userspace_tunnel_cli_exact(
-        self, udid: str, cache_key: str,
+        self, udid: str, cache_key: str, connection_type: Optional[str] = None,
     ) -> Tuple[any, any, str, str]:
         """Lane 1 — the CLI's proven construction, verbatim (live 2026-10-31):
         ``UserspaceRsdTunnel(serial, autopair=True, remotepairing_fallback=False)``
@@ -782,7 +806,13 @@ class DeviceConnection:
             tunnel = self._userspace_tunnel_factory(
                 serial=udid, autopair=True, remotepairing_fallback=False)
             async with _USBMUX_PROVIDER_SWAP_LOCK:
-                rsd = await tunnel.aopen()
+                if connection_type in ("USB", "Network"):
+                    # usbmuxd also lists Wi-Fi-paired devices: an explicit transport
+                    # request pins the provider so the lane cannot silently cross.
+                    rsd = await self._aopen_userspace_transport_only(
+                        tunnel, udid, connection_type)
+                else:
+                    rsd = await tunnel.aopen()
             stack.push_async_callback(tunnel.aclose)
             dvt = await stack.enter_async_context(self._dvt_module(rsd))
             location = await stack.enter_async_context(self._location_module(dvt))
@@ -800,6 +830,51 @@ class DeviceConnection:
         except BaseException:
             await stack.aclose()
             raise
+
+    async def _aopen_userspace_transport_only(
+        self, tunnel, udid: str, transport: str
+    ):
+        """``tunnel.aopen()`` with the module-global ``create_using_usbmux`` pinned
+        to the requested transport for this UDID.
+
+        usbmuxd lists both USB- and Wi-Fi-paired devices, so without the pin an
+        explicit ``connection_type`` could be silently served over the other
+        transport. Other serials pass through unmodified; the swap is held under
+        _USBMUX_PROVIDER_SWAP_LOCK by the caller and restored in ``finally``. As in
+        the mobdev2 lane, a successful open that never asked for the provider means
+        pymobiledevice3 stopped reading the global — reported as lane drift rather
+        than a silent transport violation.
+        """
+        module = self._userspace_tunnel_module
+        original = getattr(module, "create_using_usbmux", None) if module else None
+        if not callable(original):
+            raise LaneUnsupportedError(
+                "transport-pinned userspace tunnel needs "
+                "pymobiledevice3.remote.userspace_tunnel.create_using_usbmux; "
+                "the installed pymobiledevice3 lacks it"
+            )
+        served = False
+
+        async def transport_only_usbmux(serial=None, autopair=True, **kwargs):
+            nonlocal served
+            if serial == udid:
+                served = True
+                kwargs["connection_type"] = transport
+            return await original(serial=serial, autopair=autopair, **kwargs)
+
+        module.create_using_usbmux = transport_only_usbmux
+        try:
+            rsd = await tunnel.aopen()
+        except Exception as error:
+            if not served and not self._is_pre_provider_failure(error):
+                raise self._swap_missed(
+                    error, served=f"a {transport} lockdown") from error
+            raise
+        finally:
+            module.create_using_usbmux = original
+        if not served:
+            raise self._swap_missed(served=f"a {transport} lockdown")
+        return rsd
 
     async def _open_usbmux_direct(
         self, udid: str, cache_key: str, connection_type: Optional[str]
@@ -838,14 +913,25 @@ class DeviceConnection:
             raise
 
     async def _open_preferred_rsd(
-        self, udid: str, cache_key: str
+        self, udid: str, cache_key: str, connection_type: Optional[str] = None
     ) -> Tuple[any, any, str, str]:
         """Open a capability-selected no-root RSD provider and report its backend.
 
         PreferredRsdTunnel implements the same chain the CLI's default fallback uses:
         the in-process no-root userspace tunnel first, the native remoted tunnel on
         macOS when the userspace tunnel cannot serve the device (iOS 17.0-17.3).
+
+        An explicit USB request cannot use this lane: the tunnel may fall back to
+        the native remoted tunnel or RemotePairing Bonjour, neither of which can be
+        verified as USB transport — the lane reports itself unsupported instead of
+        silently crossing to Wi-Fi.
         """
+        if connection_type == "USB":
+            raise LaneUnsupportedError(
+                "preferred RSD cannot guarantee USB transport: it may fall back to "
+                "the native remoted tunnel or RemotePairing Bonjour, both "
+                "unverifiable as USB; a USB request uses lanes 1-2 only"
+            )
         stack = AsyncExitStack()
         try:
             tunnel = self._preferred_tunnel_factory(serial=udid)
@@ -946,7 +1032,10 @@ class DeviceConnection:
         (the API check runs first, so a missing API browses nothing)."""
         browse = self._mobdev2_lockdowns
         module = self._userspace_tunnel_module
-        if browse is None or module is None or not hasattr(module, "create_using_usbmux"):
+        # Capability probe: the lane monkey-patches create_using_usbmux, so a
+        # present-but-not-callable symbol is drift, not something to patch blindly.
+        provider_factory = getattr(module, "create_using_usbmux", None) if module else None
+        if browse is None or module is None or not callable(provider_factory):
             raise LaneUnsupportedError(
                 "mobdev2 lane needs pymobiledevice3.lockdown.get_mobdev2_lockdowns and "
                 "pymobiledevice3.remote.userspace_tunnel.create_using_usbmux; "
@@ -1183,8 +1272,14 @@ class DeviceConnection:
         """
         find = self._remote_pairing_services
         module = self._userspace_tunnel_module
-        if (find is None or self._remote_pair_records is None or self._peer_alt_irk_key is None
-                or module is None or not hasattr(module, "_create_no_root_tunnel_provider")):
+        # Capability probes: the lane monkey-patches _create_no_root_tunnel_provider,
+        # so a present-but-not-callable symbol is drift, not something to patch blindly.
+        provider_factory = (
+            getattr(module, "_create_no_root_tunnel_provider", None) if module else None
+        )
+        records_iter = self._remote_pair_records
+        if (not callable(find) or not callable(records_iter) or self._peer_alt_irk_key is None
+                or module is None or not callable(provider_factory)):
             raise LaneUnsupportedError(
                 "remote pairing lane needs pymobiledevice3.remote.tunnel_service."
                 "get_remote_pairing_tunnel_services and PEER_ALT_IRK_KEY, "
@@ -1463,7 +1558,13 @@ async def _stdin_reader():
 
             shutdown_task.cancel()
             await asyncio.gather(shutdown_task, return_exceptions=True)
-            line = read_task.result()
+            try:
+                line = read_task.result()
+            except (asyncio.LimitOverrunError, ValueError) as error:
+                # Same over-limit handling as the socket path: report it and keep
+                # reading instead of letting the exception kill the helper.
+                yield error
+                continue
             if not line:
                 break
             yield line.decode() if isinstance(line, bytes) else line
@@ -1474,6 +1575,16 @@ async def _stdin_reader():
 async def _process_commands(connection):
     """Process commands from stdin in ordered sequence."""
     async for line in _stdin_reader():
+        if isinstance(line, ValueError):
+            # Over-limit input line surfaced by _stdin_reader.
+            response = {
+                "success": False,
+                "error": f"Request line exceeded the size limit: {line}",
+                "code": "INVALID_REQUEST",
+            }
+            sys.stdout.write(json.dumps(response) + "\n")
+            sys.stdout.flush()
+            continue
         line = line.strip()
         if not line:
             continue
@@ -1686,6 +1797,36 @@ def _record_acknowledged_clear(record_path: str, request: dict, response: dict) 
     _record_location_result(record_path, request, response)
 
 
+async def _execute_validated_socket_command(
+    connection: DeviceConnection, request: dict, record_path: str
+) -> dict:
+    """Run one validated socket command and persist its durable record, as one unit.
+
+    Callers hold the per-UDID command lock across this whole sequence so the device
+    mutation and the helper.json update cannot interleave with another client's
+    command for the same device.
+    """
+    response = await process_command(connection, request)
+    if isinstance(request.get("request_id"), str):
+        response["request_id"] = request["request_id"]
+    if isinstance(request.get("session_generation"), int):
+        response["session_generation"] = request["session_generation"]
+    if request.get("cmd") in {"set_location", "clear_location"}:
+        try:
+            _record_location_result(record_path, request, response)
+        except Exception as record_error:
+            response = {
+                "success": False,
+                "error": f"Failed to persist helper session ownership: {record_error}",
+                "code": "OWNERSHIP_RECORD_FAILED",
+                "request_id": request.get("request_id"),
+                "session_generation": request.get("session_generation"),
+                "location_may_be_active": request["cmd"] == "set_location",
+                "ownership_record_may_be_stale": True,
+            }
+    return response
+
+
 async def _handle_socket_client(
     reader, writer, connection, auth_token, helper_id, record_path, clients
 ):
@@ -1695,7 +1836,22 @@ async def _handle_socket_client(
         clients.add(current_task)
     try:
         while not _shutdown_requested:
-            line = await reader.readline()
+            try:
+                line = await reader.readline()
+            except (asyncio.LimitOverrunError, ValueError) as error:
+                # An over-limit line clears the reader's buffer (CPython
+                # readline): answer it and keep serving; the next line is read
+                # fresh instead of killing the helper.
+                response = {
+                    "success": False,
+                    "helper_id": helper_id,
+                    "error": f"Request line exceeded the size limit: {error}",
+                    "code": "INVALID_REQUEST",
+                }
+                request = None
+                writer.write((json.dumps(response) + "\n").encode())
+                await writer.drain()
+                continue
             if not line:
                 break
             request = None
@@ -1718,24 +1874,20 @@ async def _handle_socket_client(
                     if not valid:
                         response = {"success": False, "error": error_msg, "code": "INVALID_REQUEST"}
                     else:
-                        response = await process_command(connection, request)
-                        if isinstance(request.get("request_id"), str):
-                            response["request_id"] = request["request_id"]
-                        if isinstance(request.get("session_generation"), int):
-                            response["session_generation"] = request["session_generation"]
-                        if request.get("cmd") in {"set_location", "clear_location"}:
-                            try:
-                                _record_location_result(record_path, request, response)
-                            except Exception as record_error:
-                                response = {
-                                    "success": False,
-                                    "error": f"Failed to persist helper session ownership: {record_error}",
-                                    "code": "OWNERSHIP_RECORD_FAILED",
-                                    "request_id": request.get("request_id"),
-                                    "session_generation": request.get("session_generation"),
-                                    "location_may_be_active": request["cmd"] == "set_location",
-                                    "ownership_record_may_be_stale": True,
-                                }
+                        # Serialize each device's mutation + record write across
+                        # all clients; commands without a UDID (ping/status/quit)
+                        # stay unserialized because they mutate no per-device
+                        # state.
+                        udid = request.get("udid")
+                        if isinstance(udid, str) and udid:
+                            async with connection.command_lock(udid):
+                                response = await _execute_validated_socket_command(
+                                    connection, request, record_path
+                                )
+                        else:
+                            response = await _execute_validated_socket_command(
+                                connection, request, record_path
+                            )
                     if isinstance(request, dict) and isinstance(request.get("request_id"), str):
                         response["request_id"] = request["request_id"]
                     if isinstance(request, dict) and isinstance(request.get("session_generation"), int):
@@ -1755,6 +1907,52 @@ async def _handle_socket_client(
             clients.discard(current_task)
 
 
+def _helper_record_names(record_path: str, helper_id: str) -> bool:
+    """True while the identity record still names this helper.
+
+    ``helper_id`` is the ownership identity: every helper launch mints a fresh
+    UUID, so a successor's record can never carry this one's id. The recorded
+    ``pid`` is deliberately not compared — it is exactly the field PID reuse
+    corrupts, and a stale pid must not strand this helper's own record. A
+    successor that already published its record fails the id check and its
+    live files are left alone.
+    """
+    try:
+        record = _read_helper_record(record_path)
+    except Exception:
+        return False
+    recorded = record.get("helper_id")
+    # UUID text is case-insensitive: Python mints lowercase ids while a record
+    # rewritten through Foundation's JSONEncoder carries them uppercase.
+    return (
+        isinstance(recorded, str)
+        and isinstance(helper_id, str)
+        and recorded.lower() == helper_id.lower()
+    )
+
+
+def _remove_owned_socket(path: str, bound_dev: int, bound_ino: int) -> None:
+    """Unlink the socket file only while it is still the inode this process bound.
+
+    The path may have been rebound by a successor helper during shutdown; a new
+    bind always produces a different inode, so an inode mismatch means the path
+    now belongs to someone else.
+    """
+    try:
+        existing = os.lstat(path)
+    except FileNotFoundError:
+        return
+    if (
+        existing.st_uid == os.getuid()
+        and stat.S_ISSOCK(existing.st_mode)
+        and (existing.st_dev, existing.st_ino) == (bound_dev, bound_ino)
+    ):
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+
+
 async def _serve_unix_socket(
     connection, socket_path: str, auth_token: str, record_path: str, helper_id: str
 ) -> None:
@@ -1767,9 +1965,13 @@ async def _serve_unix_socket(
             reader, writer, connection, auth_token, helper_id, record_path, clients
         )
 
+    # Publish this helper's identity BEFORE binding the socket: a successor that
+    # starts while this one exits writes its record before it binds, so the
+    # cleanup below can tell the successor's live files apart from its own.
+    _write_helper_record(record_path, socket_path, auth_token, helper_id)
     server = await asyncio.start_unix_server(client_connected, path=socket_path)
     os.chmod(socket_path, 0o600)
-    _write_helper_record(record_path, socket_path, auth_token, helper_id)
+    bound_socket = os.lstat(socket_path)
     sys.stdout.write(json.dumps({
         "ready": True, "transport": "unix_socket", "helper_id": helper_id
     }) + "\n")
@@ -1786,19 +1988,10 @@ async def _serve_unix_socket(
                 task.cancel()
             if pending:
                 await asyncio.gather(*tuple(pending), return_exceptions=True)
-        for owned_path, expected_type in (
-            (socket_path, "socket"),
-            (record_path, "regular"),
-        ):
+        _remove_owned_socket(socket_path, bound_socket.st_dev, bound_socket.st_ino)
+        if _helper_record_names(record_path, helper_id):
             try:
-                existing = os.lstat(owned_path)
-                is_expected_type = (
-                    stat.S_ISSOCK(existing.st_mode)
-                    if expected_type == "socket"
-                    else stat.S_ISREG(existing.st_mode)
-                )
-                if existing.st_uid == os.getuid() and is_expected_type:
-                    os.unlink(owned_path)
+                os.unlink(record_path)
             except FileNotFoundError:
                 pass
 
@@ -1821,6 +2014,9 @@ def main():
     asyncio.set_event_loop(loop)
     _event_loop = loop
     _shutdown_event = asyncio.Event()
+    # Signal handlers belong to the running helper only: registering them at
+    # import time would replace the importer's SIGTERM/SIGINT handlers.
+    _register_signal_handlers()
 
     try:
         if args.socket:
@@ -1849,12 +2045,18 @@ def main():
     finally:
         loop.run_until_complete(connection.close_all())
         if args.record_file:
+            # Unlink the record only while it still names THIS process: during a
+            # colliding startup a successor helper may already have published its
+            # own record, and deleting it would orphan a live helper.
             try:
-                record_stat = os.lstat(args.record_file)
-                if record_stat.st_uid == os.getuid() and stat.S_ISREG(record_stat.st_mode):
+                existing_record = _read_helper_record(args.record_file)
+            except Exception:
+                existing_record = None
+            if isinstance(existing_record, dict) and existing_record.get("pid") == os.getpid():
+                try:
                     os.unlink(args.record_file)
-            except FileNotFoundError:
-                pass
+                except FileNotFoundError:
+                    pass
         _shutdown_event = None
         _event_loop = None
         loop.close()
