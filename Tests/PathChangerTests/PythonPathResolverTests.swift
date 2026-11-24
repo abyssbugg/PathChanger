@@ -199,4 +199,139 @@ final class PythonPathResolverTests: XCTestCase {
             XCTAssertTrue(version?.contains("Python") ?? false, "Version should contain 'Python'")
         }
     }
+
+    // MARK: - F-08: bounded probe runner
+
+    /// The capability probe runs through the injectable bounded runner and decodes
+    /// its JSON report from stdout only — stderr noise must never contaminate it.
+    func testCapabilityProbeDecodesStdoutOnly() async throws {
+        let original = PythonPathResolver.probeRunner
+        defer { PythonPathResolver.probeRunner = original }
+        let capabilityList = PythonPathResolver.requiredPymobiledevice3Capabilities
+            .sorted().map { "\"\($0)\"" }.joined(separator: ",")
+        let json = "{\"version\":\"99.0.0\",\"capabilities\":[\(capabilityList)]}"
+        PythonPathResolver.probeRunner = { _, _, _ in
+            BoundedSeparatedProcessResult(
+                termination: .exited(0),
+                stdout: json,
+                stderr: "WARNING: noisy import diagnostic"
+            )
+        }
+
+        try await PythonPathResolver.validatePymobiledevice3()
+    }
+
+    /// A non-zero probe exit is "not installed", never a silently accepted report.
+    func testCapabilityProbeNonZeroExitReportsNotInstalled() async {
+        let original = PythonPathResolver.probeRunner
+        defer { PythonPathResolver.probeRunner = original }
+        PythonPathResolver.probeRunner = { _, _, _ in
+            BoundedSeparatedProcessResult(
+                termination: .exited(1),
+                stdout: "",
+                stderr: "Traceback…\nModuleNotFoundError: pymobiledevice3"
+            )
+        }
+
+        do {
+            try await PythonPathResolver.validatePymobiledevice3()
+            XCTFail("a failed probe must throw")
+        } catch {
+            guard case PythonResolverError.pymobiledevice3NotInstalled = error else {
+                return XCTFail("expected pymobiledevice3NotInstalled, got \(error)")
+            }
+        }
+    }
+
+    /// The deterministic deadline ends a hung probe: SIGTERM→SIGKILL via the runner.
+    func testCapabilityProbeTimeoutReportsNotInstalled() async {
+        let original = PythonPathResolver.probeRunner
+        defer { PythonPathResolver.probeRunner = original }
+        PythonPathResolver.probeRunner = { _, _, _ in
+            BoundedSeparatedProcessResult(termination: .timedOut, stdout: "", stderr: "")
+        }
+
+        do {
+            try await PythonPathResolver.validatePymobiledevice3()
+            XCTFail("a timed-out probe must throw")
+        } catch {
+            guard case PythonResolverError.pymobiledevice3NotInstalled = error else {
+                return XCTFail("expected pymobiledevice3NotInstalled, got \(error)")
+            }
+        }
+    }
+
+    /// JSON that only appears on stderr is not a valid probe report: stdout is the
+    /// protocol channel, stderr is diagnostics.
+    func testCapabilityProbeJsonOnStderrOnlyIsRejected() async {
+        let original = PythonPathResolver.probeRunner
+        defer { PythonPathResolver.probeRunner = original }
+        let capabilityList = PythonPathResolver.requiredPymobiledevice3Capabilities
+            .sorted().map { "\"\($0)\"" }.joined(separator: ",")
+        PythonPathResolver.probeRunner = { _, _, _ in
+            BoundedSeparatedProcessResult(
+                termination: .exited(0),
+                stdout: "",
+                stderr: "{\"version\":\"99.0.0\",\"capabilities\":[\(capabilityList)]}"
+            )
+        }
+
+        do {
+            try await PythonPathResolver.validatePymobiledevice3()
+            XCTFail("a report that exists only on stderr must not validate")
+        } catch {
+            guard case PythonResolverError.pymobiledevice3NotInstalled = error else {
+                return XCTFail("expected pymobiledevice3NotInstalled, got \(error)")
+            }
+        }
+    }
+
+    // MARK: - F-07: PEP 440-safe version floor
+
+    /// Pre-release suffixes (`rc`/`a`/`b`/`dev`), post releases, epochs, and plain
+    /// releases all parse without trapping; the floor comparison accounts for
+    /// major/minor/patch and suffix ordering.
+    func testPymobiledevice3VersionFloorHandlesPreReleaseSuffixes() {
+        for version in [
+            "12.0rc1", "12.0a1", "12.0b1", "12.0", "12.0.post1",
+            "11.12.5", "11.12.10", "13.0.0", "12",
+        ] {
+            XCTAssertTrue(
+                PythonPathResolver.isPymobiledevice3VersionAtLeastFloor(version),
+                "\(version) must meet the \(ManagedLocationRuntimeContract.pymobiledevice3MinimumVersion) floor"
+            )
+        }
+        for version in [
+            "11.12.4", "11.11.9", "10.9.9",
+            "11.12.5rc1", "11.12.5a1", "11.12.5.dev1",
+            "not-a-version", "", "  ",
+        ] {
+            XCTAssertFalse(
+                PythonPathResolver.isPymobiledevice3VersionAtLeastFloor(version),
+                "\(version) is below the floor or unparseable"
+            )
+        }
+    }
+
+    /// pyenv `versions/` entries are plain `major.minor[.patch]` directory names.
+    /// Prerelease suffixes, build metadata, extra components, and unrelated
+    /// directories are not interpreters PathChanger may bootstrap from (F-07).
+    func testBootstrapCandidatesRejectNonNumericPyenvDirectoryNames() throws {
+        let root = try Self.createTemporaryPyenvRoot(versions: [
+            "3.13", "3.13.1", "3.13.0rc1", "3.13.0-evil", "3.13.1.2",
+            "latest", "3.13.1+local",
+        ])
+        let candidates = PythonPathResolver.bootstrapPythonCandidates(
+            pyenvRoot: root,
+            homebrewRoots: []
+        )
+        XCTAssertEqual(
+            Set(candidates),
+            [
+                root + "/versions/3.13/bin/python3",
+                root + "/versions/3.13.1/bin/python3",
+            ],
+            "only strict major.minor[.patch] pyenv directories are bootstrap candidates"
+        )
+    }
 }

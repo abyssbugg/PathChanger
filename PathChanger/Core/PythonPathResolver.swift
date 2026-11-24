@@ -109,6 +109,22 @@ enum PythonPathResolver {
         }
     }
 
+    /// Whether a pymobiledevice3 version string meets the diagnostic floor
+    /// (`pymobiledevice3MinimumVersion`). Parses PEP 440 release tuples and
+    /// `a`/`b`/`rc`/`dev`/`post` suffixes without ever trapping — the old
+    /// `int(p)` split crashed on `12.0rc1` and ignored the patch component
+    /// (F-07). Unparseable input fails closed. The six-capability probe remains
+    /// the real install gate; this floor is defense in depth.
+    static func isPymobiledevice3VersionAtLeastFloor(_ version: String) -> Bool {
+        guard let candidate = Pymobiledevice3Version(version),
+              let floor = Pymobiledevice3Version(
+                  ManagedLocationRuntimeContract.pymobiledevice3MinimumVersion
+              ) else {
+            return false
+        }
+        return candidate >= floor
+    }
+
     /// Get the Python 3 executable path
     /// Uses cached value if available, otherwise discovers dynamically
     /// - Returns: Path to Python 3 executable
@@ -135,6 +151,15 @@ enum PythonPathResolver {
         return resolved
     }
 
+    /// pyenv `versions/` entries are plain `major.minor[.patch]` directory names.
+    /// Prerelease suffixes (`3.13.0rc1`), build metadata (`3.13.1+local`), extra
+    /// components, and unrelated directories are not interpreters PathChanger may
+    /// bootstrap from — the old `compactMap { Int($0) }` silently truncated them
+    /// into valid-looking versions (F-07).
+    private static let pyenvVersionDirectoryPattern = try? NSRegularExpression(
+        pattern: #"^\d+\.\d+(\.\d+)?$"#
+    )
+
     /// Bootstrap interpreters used only to *create* the managed runtime venv.
     /// Policy (owner, 2026-10-23): pyenv is the single Python authority — prefer the newest
     /// pyenv-managed interpreter meeting the capability floor, then fall back to Homebrew.
@@ -143,7 +168,14 @@ enum PythonPathResolver {
         let versionsDir = URL(fileURLWithPath: pyenvRoot).appendingPathComponent("versions")
         let pyenvCandidates = (try? FileManager.default.contentsOfDirectory(atPath: versionsDir.path))?
             .compactMap { name -> (components: [Int], path: String)? in
-                let parts = name.split(separator: ".").compactMap { Int($0) }
+                let nameRange = NSRange(name.startIndex..., in: name)
+                guard let pattern = pyenvVersionDirectoryPattern,
+                      pattern.firstMatch(in: name, range: nameRange) != nil else { return nil }
+                var parts: [Int] = []
+                for component in name.split(separator: ".") {
+                    guard let value = Int(component) else { return nil }
+                    parts.append(value)
+                }
                 guard parts.count >= 2,
                       isSupportedPythonVersion(major: parts[0], minor: parts[1]) else { return nil }
                 return (parts, versionsDir.appendingPathComponent(name).appendingPathComponent("bin/python3").path)
@@ -168,7 +200,12 @@ enum PythonPathResolver {
 
     /// Build a rolling-latest installation command only for the final managed runtime
     /// or a deterministic sibling staging runtime created for atomic replacement.
-    static func pymobiledevice3InstallArguments(for pythonPath: String) -> [String] {
+    /// `managedPythonPath` is injectable so the staged-rebuild tests can point the
+    /// same policy check at a temporary runtime tree.
+    static func pymobiledevice3InstallArguments(
+        for pythonPath: String,
+        managedPythonPath: String = PythonPathResolver.managedPythonPath
+    ) -> [String] {
         let candidatePython = URL(fileURLWithPath: pythonPath).standardizedFileURL
         let managedPython = URL(fileURLWithPath: managedPythonPath).standardizedFileURL
         let candidateRuntime = candidatePython.deletingLastPathComponent().deletingLastPathComponent()
@@ -301,104 +338,51 @@ enum PythonPathResolver {
         }, separators=(",", ":")))
         """#
 
+    /// The bounded subprocess boundary every resolver probe runs through (F-08):
+    /// separate stdout/stderr pipes, one deadline with SIGTERM→SIGKILL escalation,
+    /// a 1 MB streaming cap, and an explicit exit status — replacing the old
+    /// poll-then-`readDataToEndOfFile` pattern that could deadlock at ~64 KiB and
+    /// only ever sent SIGTERM. Injectable so tests never spawn an interpreter;
+    /// production uses `BoundedProcessRunner`.
+    static var probeRunner: (_ executable: String, _ arguments: [String], _ timeout: TimeInterval) async -> BoundedSeparatedProcessResult = { executable, arguments, timeout in
+        await BoundedProcessRunner(timeout: timeout)
+            .runSeparatingStreams(executable: executable, arguments: arguments)
+    }
+
     private static func checkPymobiledevice3Installation() async throws
         -> Pymobiledevice3CapabilityReport
     {
-        let script = pymobiledevice3CapabilityProbeScript
-
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: path)
-        process.arguments = ["-c", script]
-        process.environment = ProcessEnvironment.configured()
-
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = pipe
-
-        return try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.global().async {
-                defer {
-                    try? pipe.fileHandleForReading.close()
-                    if process.isRunning {
-                        process.terminate()
-                    }
-                }
-
-                do {
-                    try process.run()
-
-                    let timeoutDate = Date().addingTimeInterval(5.0)
-                    while process.isRunning && Date() < timeoutDate {
-                        Thread.sleep(forTimeInterval: 0.05)
-                    }
-
-                    guard !process.isRunning, process.terminationStatus == 0 else {
-                        process.terminate()
-                        continuation.resume(
-                            throwing: PythonResolverError.pymobiledevice3NotInstalled
-                        )
-                        return
-                    }
-
-                    let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                    guard let report = try? JSONDecoder().decode(
-                        Pymobiledevice3CapabilityReport.self,
-                        from: data
-                    ) else {
-                        continuation.resume(
-                            throwing: PythonResolverError.pymobiledevice3NotInstalled
-                        )
-                        return
-                    }
-                    continuation.resume(returning: report)
-                } catch {
-                    continuation.resume(
-                        throwing: PythonResolverError.pymobiledevice3NotInstalled
-                    )
-                }
-            }
+        // The report's JSON lives on stdout only; stderr carries interpreter
+        // warnings that must never contaminate the decode (F-08/F-14). A non-zero
+        // exit, timeout, launch failure, or undecodable report all mean "not
+        // installed" — the probe never silently accepts partial output.
+        let result = await probeRunner(path, ["-c", pymobiledevice3CapabilityProbeScript], 5)
+        guard result.termination == .exited(0),
+              let data = result.stdout.data(using: .utf8),
+              let report = try? JSONDecoder().decode(
+                  Pymobiledevice3CapabilityReport.self,
+                  from: data
+              ) else {
+            throw PythonResolverError.pymobiledevice3NotInstalled
         }
+        return report
     }
 
     // MARK: - Helper Methods
 
-    /// Get the Python version string with timeout protection
+    /// Get the Python version string through the same bounded boundary (F-08):
+    /// stdout is the protocol channel; stderr is accepted only as a fallback for
+    /// ancient interpreters that printed `--version` there.
     static func version() async -> String? {
         guard isAvailable else { return nil }
 
-        return try? await withTimeout(seconds: 5.0) {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: path)
-            process.arguments = ["--version"]
-            process.environment = ProcessEnvironment.configured()
+        let result = await probeRunner(path, ["--version"], 5)
+        guard result.termination == .exited(0) else { return nil }
 
-            let pipe = Pipe()
-            process.standardOutput = pipe
-            process.standardError = pipe
-
-            defer {
-                try? pipe.fileHandleForReading.close()
-                if process.isRunning {
-                    process.terminate()
-                }
-            }
-
-            try process.run()
-
-            // Wait with timeout
-            let timeoutDate = Date().addingTimeInterval(5.0)
-            while process.isRunning && Date() < timeoutDate {
-                try await Task.sleep(nanoseconds: 100_000_000) // 100ms
-            }
-
-            if process.isRunning {
-                process.terminate()
-                return nil
-            }
-
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            return String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
+        let stdout = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !stdout.isEmpty { return stdout }
+        let stderr = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        return stderr.isEmpty ? nil : stderr
     }
 
     // MARK: - Private
@@ -408,23 +392,114 @@ enum PythonPathResolver {
     ) -> String? {
         candidatePaths.first(where: isExecutable)
     }
+}
 
-    // MARK: - Timeout Helper
+/// A PEP 440 version reduced to what the diagnostic floor comparison needs:
+/// epoch, numeric release components, and pre/post phase ordering.
+///
+/// Parsing never traps. Local (`+…`) segments are dropped — pymobiledevice3 does
+/// not ship them and the capability probe, not this floor, is the install gate.
+/// Ordering follows PEP 440 for the phases that occur in practice:
+/// `dev` < `a`/`alpha` < `b`/`beta` < `rc`/`c`/`pre`/`preview` < final < `post`.
+private struct Pymobiledevice3Version: Comparable {
+    enum Phase: Int, Comparable {
+        case dev = 0
+        case alpha = 1
+        case beta = 2
+        case rc = 3
+        case final = 4
+        case post = 5
 
-    private static func withTimeout<T>(seconds: TimeInterval, operation: @escaping () async throws -> T?) async throws -> T? {
-        try await withThrowingTaskGroup(of: T?.self) { group in
-            group.addTask {
-                try await operation()
-            }
+        static func < (lhs: Phase, rhs: Phase) -> Bool { lhs.rawValue < rhs.rawValue }
+    }
 
-            group.addTask {
-                try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-                return nil
-            }
+    let epoch: Int
+    /// Numeric release components (`12.0rc1` → `[12, 0]`); missing components
+    /// compare as 0, so `[12, 0]` == `[12, 0, 0]`.
+    let release: [Int]
+    let phase: Phase
+    let phaseNumber: Int
 
-            let result = try await group.next()
-            group.cancelAll()
-            return result ?? nil
+    init?(_ string: String) {
+        var text = string.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+
+        // Local version segment never affects this comparison.
+        if let plus = text.firstIndex(of: "+") {
+            text = String(text[..<plus])
         }
+
+        // Epoch prefix `N!`.
+        var epoch = 0
+        if let bang = text.firstIndex(of: "!") {
+            guard let parsed = Int(text[..<bang]) else { return nil }
+            epoch = parsed
+            text = String(text[text.index(after: bang)...])
+        }
+
+        // Release: the leading run of ASCII digits and dots.
+        var releaseEnd = text.startIndex
+        while releaseEnd < text.endIndex,
+              text[releaseEnd].isNumber || text[releaseEnd] == "." {
+            releaseEnd = text.index(after: releaseEnd)
+        }
+        let releaseParts = text[..<releaseEnd].split(separator: ".")
+        guard !releaseParts.isEmpty,
+              releaseParts.allSatisfy({ !$0.isEmpty && $0.allSatisfy(\.isNumber) }) else {
+            return nil
+        }
+        var release: [Int] = []
+        release.reserveCapacity(releaseParts.count)
+        for part in releaseParts {
+            guard let value = Int(part) else { return nil }
+            release.append(value)
+        }
+
+        // Suffix: everything after the release run (`rc1`, `a1`, `.post1`, …).
+        let suffix = String(text[releaseEnd...])
+            .trimmingCharacters(in: CharacterSet(charactersIn: ".-_"))
+            .lowercased()
+
+        var phase: Phase = .final
+        if suffix.isEmpty {
+            phase = .final
+        } else if suffix.hasPrefix("dev") {
+            phase = .dev
+        } else if suffix.hasPrefix("post") || suffix.hasPrefix("rev") {
+            phase = .post
+        } else if suffix.hasPrefix("a") {
+            // `a` and `alpha` are the same PEP 440 phase.
+            phase = .alpha
+        } else if suffix.hasPrefix("b") {
+            // `b` and `beta` are the same PEP 440 phase.
+            phase = .beta
+        } else {
+            // `rc`, `c`, `pre`, `preview` all normalize to release candidates.
+            phase = .rc
+        }
+
+        // The phase number is the first digit run in the suffix (`rc1` → 1,
+        // `a`/`b`/`rc` bare → 0). Combined segments like `a1.dev1` collapse to
+        // their first number — an accepted subset for a diagnostic floor.
+        let digits = suffix.drop(while: { !$0.isNumber })
+        let numberText = digits.prefix(while: { $0.isNumber })
+        let phaseNumber = Int(numberText) ?? 0
+
+        self.epoch = epoch
+        self.release = release
+        self.phase = phase
+        self.phaseNumber = phaseNumber
+    }
+
+    static func < (lhs: Pymobiledevice3Version, rhs: Pymobiledevice3Version) -> Bool {
+        if lhs.epoch != rhs.epoch { return lhs.epoch < rhs.epoch }
+        let count = max(lhs.release.count, rhs.release.count)
+        for index in 0..<count {
+            let l = index < lhs.release.count ? lhs.release[index] : 0
+            let r = index < rhs.release.count ? rhs.release[index] : 0
+            if l != r { return l < r }
+        }
+        if lhs.phase != rhs.phase { return lhs.phase < rhs.phase }
+        return lhs.phaseNumber < rhs.phaseNumber
     }
 }

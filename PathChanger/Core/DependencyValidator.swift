@@ -216,17 +216,52 @@ class DependencyValidator: ObservableObject {
     }
 
     private func rebuildManagedRuntime() async throws -> String {
+        guard let bootstrapPython = PythonPathResolver.bootstrapPythonCandidates
+            .first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
+            throw Self.installerError("A pyenv-managed or Homebrew Python 3.13+ is required to create the managed runtime")
+        }
+
+        return try await Self.stagedManagedRuntimeRebuild(
+            managedPythonPath: PythonPathResolver.managedPythonPath,
+            bootstrapPython: bootstrapPython,
+            runCommand: { executable, arguments, timeout in
+                await self.runInstallerCommand(
+                    executable: executable,
+                    arguments: arguments,
+                    timeout: timeout
+                )
+            },
+            progress: { [weak self] message in
+                self?.installProgress = message
+            }
+        )
+    }
+
+    /// The staged rebuild itself (F-07): build the replacement runtime under a
+    /// `location.staging-<uuid>` sibling, run the six-capability probe against the
+    /// STAGING python, and only then swap it over the live runtime — preserving the
+    /// previous runtime at `location.rollback`.
+    ///
+    /// Every command runs through the injected bounded runner (production:
+    /// `BoundedProcessRunner` via `runInstallerCommand`): one deadline per step with
+    /// SIGTERM→SIGKILL escalation, concurrent stdout/stderr drain under a 1 MB cap —
+    /// no temp log file, no unbounded `Data(contentsOf:)`, no SIGTERM-only hang.
+    ///
+    /// Static + fully injected so tests drive the whole sequence under a temporary
+    /// runtime root with a scripted runner — no venv, no pip, no network.
+    static func stagedManagedRuntimeRebuild(
+        managedPythonPath: String,
+        bootstrapPython: String,
+        runCommand: (String, [String], TimeInterval) async -> BoundedSeparatedProcessResult,
+        progress: (String) -> Void
+    ) async throws -> String {
         let fileManager = FileManager.default
-        let managedPython = URL(fileURLWithPath: PythonPathResolver.managedPythonPath).standardizedFileURL
+        let managedPython = URL(fileURLWithPath: managedPythonPath).standardizedFileURL
         let finalRuntime = managedPython.deletingLastPathComponent().deletingLastPathComponent()
         let runtimeParent = finalRuntime.deletingLastPathComponent()
         let stagingRuntime = runtimeParent.appendingPathComponent("location.staging-\(UUID().uuidString)")
         let stagingPython = stagingRuntime.appendingPathComponent("bin/python3")
         let rollbackRuntime = runtimeParent.appendingPathComponent("location.rollback")
-        guard let bootstrapPython = PythonPathResolver.bootstrapPythonCandidates
-            .first(where: fileManager.isExecutableFile(atPath:)) else {
-            throw installerError("A pyenv-managed or Homebrew Python 3.13+ is required to create the managed runtime")
-        }
 
         try fileManager.createDirectory(at: runtimeParent, withIntermediateDirectories: true)
         let installLock = runtimeParent.appendingPathComponent(".location-install.lock")
@@ -255,31 +290,65 @@ class DependencyValidator: ObservableObject {
         }
         try [finalRuntime, rollbackRuntime, stagingRuntime].forEach(rejectSymbolicLink)
 
-        installProgress = "Creating an isolated Python 3.13 runtime…"
-        var output = try await runInstallerCommand(
-            executable: bootstrapPython,
-            arguments: ["-m", "venv", stagingRuntime.path],
-            timeout: 120
+        // Orphaned staging trees survive a SIGKILLed install (the defer above only
+        // runs on a live exit). Sweep them under the lock; the live runtime is
+        // never touched here.
+        if let siblings = try? fileManager.contentsOfDirectory(atPath: runtimeParent.path) {
+            for name in siblings where name.hasPrefix("location.staging-") {
+                try? fileManager.removeItem(at: runtimeParent.appendingPathComponent(name))
+            }
+        }
+
+        progress("Creating an isolated Python 3.13 runtime…")
+        var output = try requireInstallerSuccess(
+            await runCommand(bootstrapPython, ["-m", "venv", stagingRuntime.path], 120),
+            label: "venv creation"
         )
 
-        let installArguments = PythonPathResolver.pymobiledevice3InstallArguments(for: stagingPython.path)
+        let installArguments = PythonPathResolver.pymobiledevice3InstallArguments(
+            for: stagingPython.path,
+            managedPythonPath: managedPythonPath
+        )
         guard !installArguments.isEmpty else {
             throw installerError("Refusing to install outside the managed staging runtime")
         }
-        installProgress = "Installing the latest location dependencies…"
-        output += try await runInstallerCommand(
-            executable: stagingPython.path,
-            arguments: installArguments,
-            timeout: 600
+        progress("Installing the latest location dependencies…")
+        output += try requireInstallerSuccess(
+            await runCommand(stagingPython.path, installArguments, 600),
+            label: "pymobiledevice3 install"
         )
 
-        installProgress = "Verifying the runtime capability floor…"
-        let verification = "import importlib.metadata as m, sys; assert sys.version_info >= (3, 13); v = m.version('pymobiledevice3'); assert tuple(int(p) for p in v.split('.')[:2]) >= (11, 12), v"
-        output += try await runInstallerCommand(
-            executable: stagingPython.path,
-            arguments: ["-c", verification],
-            timeout: 30
+        // The six-capability probe runs against the STAGING python BEFORE promotion
+        // (F-07): a runtime that cannot provide every capability PathChanger uses —
+        // or whose version sits below the diagnostic floor — never replaces the
+        // live one. The report's JSON comes from stdout only.
+        progress("Verifying the runtime capability floor…")
+        let probeResult = await runCommand(
+            stagingPython.path,
+            ["-c", PythonPathResolver.pymobiledevice3CapabilityProbeScript],
+            30
         )
+        _ = try requireInstallerSuccess(probeResult, label: "capability probe")
+        guard let probeData = probeResult.stdout.data(using: .utf8),
+              let report = try? JSONDecoder().decode(
+                  PythonPathResolver.Pymobiledevice3CapabilityReport.self,
+                  from: probeData
+              ) else {
+            throw installerError("The staged runtime's capability probe returned unreadable output")
+        }
+        guard PythonPathResolver.isPymobiledevice3VersionAtLeastFloor(report.version) else {
+            throw installerError(
+                "pymobiledevice3 \(report.version) is below the diagnostic floor \(ManagedLocationRuntimeContract.pymobiledevice3MinimumVersion)"
+            )
+        }
+        do {
+            try PythonPathResolver.validatePymobiledevice3Capabilities(
+                version: report.version,
+                available: Set(report.capabilities)
+            )
+        } catch {
+            throw installerError("Staged runtime failed the capability probe: \(error.localizedDescription)")
+        }
 
         try [finalRuntime, rollbackRuntime, stagingRuntime].forEach(rejectSymbolicLink)
         if fileManager.fileExists(atPath: rollbackRuntime.path) {
@@ -304,64 +373,53 @@ class DependencyValidator: ObservableObject {
         return output
     }
 
+    /// Require a clean exit from one installer step; returns the combined
+    /// stdout+stderr for the install log. Any other termination — non-zero exit,
+    /// deadline, output cap, cancellation, launch failure — is an install error
+    /// carrying a bounded tail of the subprocess's own output.
+    private static func requireInstallerSuccess(
+        _ result: BoundedSeparatedProcessResult,
+        label: String
+    ) throws -> String {
+        switch result.termination {
+        case .exited(0):
+            return result.stdout + result.stderr
+        case .exited(let status):
+            throw installerError("\(label) exited \(status)\(installerOutputTail(result))")
+        case .timedOut:
+            throw installerError("\(label) did not finish in time and was stopped")
+        case .outputLimitExceeded:
+            throw installerError("\(label) exceeded the 1 MB output limit and was stopped")
+        case .cancelled:
+            throw installerError("\(label) was cancelled")
+        case .launchFailed(let reason):
+            throw installerError("\(label) could not start: \(reason)")
+        }
+    }
+
+    /// Bounded tail of both streams for installer error messages.
+    private static func installerOutputTail(_ result: BoundedSeparatedProcessResult) -> String {
+        var parts: [String] = []
+        let stderrTail = result.stderr.split(separator: "\n").suffix(8).joined(separator: "\n")
+        let stdoutTail = result.stdout.split(separator: "\n").suffix(8).joined(separator: "\n")
+        if !stderrTail.isEmpty { parts.append(stderrTail) }
+        if !stdoutTail.isEmpty { parts.append(stdoutTail) }
+        return parts.isEmpty ? "" : ": \(parts.joined(separator: " | "))"
+    }
+
+    /// One installer step through the hardened bounded runner: separate pipes,
+    /// one deadline with SIGTERM→SIGKILL, 1 MB streaming cap, closed FDs on every
+    /// path. Replaces the temp-log-file + `Data(contentsOf:)` + SIGTERM-only loop.
     private func runInstallerCommand(
         executable: String,
         arguments: [String],
         timeout: TimeInterval
-    ) async throws -> String {
-        try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: executable)
-                process.arguments = arguments
-                process.environment = ProcessEnvironment.configured()
-
-                let outputURL = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("pathchanger-runtime-\(UUID().uuidString).log")
-                guard FileManager.default.createFile(atPath: outputURL.path, contents: nil),
-                      let outputHandle = FileHandle(forWritingAtPath: outputURL.path) else {
-                    continuation.resume(throwing: self.installerError("Unable to create installer output log"))
-                    return
-                }
-
-                process.standardOutput = outputHandle
-                process.standardError = outputHandle
-                defer {
-                    try? outputHandle.close()
-                    try? FileManager.default.removeItem(at: outputURL)
-                }
-
-                do {
-                    try process.run()
-                    let deadline = Date().addingTimeInterval(timeout)
-                    while process.isRunning && Date() < deadline {
-                        Thread.sleep(forTimeInterval: 0.2)
-                    }
-                    if process.isRunning {
-                        process.terminate()
-                        process.waitUntilExit()
-                        continuation.resume(throwing: self.installerError("Installer command timed out"))
-                        return
-                    }
-                    try? outputHandle.close()
-                    let data = (try? Data(contentsOf: outputURL)) ?? Data()
-                    let output = String(data: data, encoding: .utf8) ?? ""
-                    guard process.terminationStatus == 0 else {
-                        let snippet = output.split(separator: "\n").suffix(8).joined(separator: "\n")
-                        continuation.resume(throwing: self.installerError(
-                            snippet.isEmpty ? "Installer exited \(process.terminationStatus)" : snippet
-                        ))
-                        return
-                    }
-                    continuation.resume(returning: output)
-                } catch {
-                    continuation.resume(throwing: error)
-                }
-            }
-        }
+    ) async -> BoundedSeparatedProcessResult {
+        await BoundedProcessRunner(timeout: timeout)
+            .runSeparatingStreams(executable: executable, arguments: arguments)
     }
 
-    nonisolated private func installerError(_ message: String) -> NSError {
+    nonisolated static func installerError(_ message: String) -> NSError {
         NSError(
             domain: "PathChanger.ManagedRuntimeInstaller",
             code: -1,
