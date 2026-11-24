@@ -14,7 +14,7 @@ You are working in the **PathChanger** project. This file is the canonical conti
 |---|---|
 | **Name** | **PathChanger** |
 | **What it is** | macOS 14+ SwiftUI application that simulates GPS location on trusted iOS 17+ devices via `pymobiledevice3` (teleport, jump, two-spot, multi-spot/route, joystick) |
-| **Local checkout** | `/Users/datamatics/dev/PathChanger` — canonical repository; product work happens on branches/worktrees, never directly on `main` |
+| **Local checkout** | `~/dev/PathChanger` — canonical repository; product work happens on branches/worktrees, never directly on `main` |
 | **Implementation worktrees** | `$HOME/.config/superpowers/worktrees/PathChanger/<unit>` — one worktree per unit/lane (owner direction 2026-11-01); lane branches are `fix/<unit>` / `feat/<unit>` |
 | **Remote** | `github.com/abyssbugg/PathChanger` |
 | **Origin** | Clean renamed recovery of `abyssbugg/LocationSpoofer` @ `e8aa39f2` (MIT retained; see `NOTICE.md`) |
@@ -81,7 +81,7 @@ When the user says "continue PathChanger" / resumes work here:
 5. Keep this file current: when decisions change, update it; when work completes, retire its entry to `docs/archive/AGENT_LOG.md`; promote any new durable gotcha into the ledger below. Never delete history silently.
 6. Report using the acceptance language from `CLAUDE.md` §2 (Confirmed / Documented-but-asserted / Suspected / Unknown); never report fixed/passing/complete without fresh evidence.
 
-Resume = open an agent in `/Users/datamatics/dev/PathChanger` (or the implementation worktree for product work) and say "continue PathChanger". Inspect branch, HEAD, worktrees, and status before acting.
+Resume = open an agent in `~/dev/PathChanger` (or the implementation worktree for product work) and say "continue PathChanger". Inspect branch, HEAD, worktrees, and status before acting.
 
 ---
 
@@ -234,7 +234,7 @@ Every entry below was paid for — in code comments, audit findings, or live inc
 - [ ] **Packaging fail-open remediation — LANDED on `fix/production-remediation`.** All three scripts hardened: bundler is fail-closed (`REQUIRE_PRODUCTION_SIGNING=1` honored; unsigned/ad-hoc cannot publish), `install.sh` is non-destructive (build → verify → backup → restore), `build.sh`/`install.sh` are local-only (no release workflow invokes them). `release.yml` hardened end-to-end (env-var credential passing, XML-safe appcast, fail-closed Sparkle signing/notarization, pinned Sparkle SHA-256, GIT_CONFIG auth, hardened keychain — F-01–F-04). Agent execution prohibition remains (`CLAUDE.md` §10); lifting it is a separate owner governance decision.
 - [x] **README staleness — RESOLVED.** Five modes, iOS 17+ caution-only, honest test counts, no placeholder screenshot; the l-docs lane closed the residual (`./build-app-bundle.sh` presented as a normal step without the §10 prohibition note; `install.sh` /Applications claim). RETIRED to `docs/archive/AGENT_LOG.md`.
 - [x] **`CLAUDE.md` SHA-256 desync — recurring process reminder.** Re-record the five-mode plan hashes whenever `CLAUDE.md` or `PRODUCT_REQUIREMENTS.md` changes. RETIRED to `docs/archive/AGENT_LOG.md` (standing rule preserved in the gotcha ledger).
-- [x] **Worktree path discrepancy — RESOLVED.** Lane worktrees live under `$HOME/.config/superpowers/worktrees/PathChanger/<unit>` per the plan's required root (e.g. this lane: `.../PathChanger/l-docs`); the stray `PathChanger.worktrees/` path is not in use. Local checkout moved to `/Users/datamatics/dev/PathChanger` (see identity table).
+- [x] **Worktree path discrepancy — RESOLVED.** Lane worktrees live under `$HOME/.config/superpowers/worktrees/PathChanger/<unit>` per the plan's required root (e.g. this lane: `.../PathChanger/l-docs`); the stray `PathChanger.worktrees/` path is not in use. Local checkout moved to `~/dev/PathChanger` (see identity table).
 - [ ] **Watch**: Sparkle feed/keys still in the `abyssbugg` namespace (release workflow uses repo secrets; verify before any release); app is ad-hoc signed for local builds — Developer ID/notarization only exercised in `release.yml` (manual release-validation workflow retained for drills). DEPLOYMENT/ + CHANGELOG maturity claims corrected by the l-docs lane (banners mark pre-remediation content non-authoritative).
 - [x] **FlowDeck license — RENEWED (owner, 2026-10-31).** Build/test gates operational again. RETIRED to `docs/archive/AGENT_LOG.md` (watch `dev-reload` license-expiry note below).
 - [ ] **GUI automation blocked in agent sessions (2026-10-23)**: `flowdeck ui mac session start` creates no captures and element finds return empty — Accessibility/Screen-Recording permission gap for the recorder in this context. Fix before relying on Task 16 GUI gates; `flowdeck run` + process-level launch verification still work.
