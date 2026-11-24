@@ -270,6 +270,45 @@ final class LocationSessionRecoveryTests: XCTestCase {
         }
     }
 
+    func testStaleRecoveryCompletionCannotOverwriteACompletedClear() async throws {
+        // F-12a: a recover burst superseded by Clear owns an older location epoch.
+        // Its late apply completion must not let finishRecoveryFailure stamp
+        // .failed/.uncertain over the Clear's committed .idle.
+        let injector = FakeLocationInjector()
+        let coordinator = LocationSessionCoordinator(injector: injector)
+        let first = session(transport: .usb, endpoint: .direct, generation: 1)
+        let second = session(transport: .usb, endpoint: .direct, generation: 2)
+        try seedActive(coordinator, session: first)
+        coordinator.connectionLost(reason: "transport lost")
+
+        let recovery = Task { @MainActor in
+            await coordinator.recover(
+                strategy: ReconnectionStrategy(maxAttempts: 1, initialDelaySeconds: 0, maxDelaySeconds: 0, backoffMultiplier: 1, jitterFactor: 0),
+                sleeper: RecordingRecoverySleeper(),
+                establishSession: { _, _ in second }
+            )
+        }
+
+        // The burst rebuilt the session and is suspended inside injector.apply.
+        await injector.waitUntilApplicationPending()
+
+        // Clear supersedes the burst and commits: location dimension is idle.
+        let clearResult = await coordinator.clear()
+        XCTAssertNil(clearResult)
+        XCTAssertEqual(coordinator.state.application, .idle)
+
+        // The burst's apply now answers — too late, the epoch moved on.
+        await injector.releaseNextApplication(session: second)
+        let result = await recovery.value
+        XCTAssertEqual(result, .recoveryCancelled)
+
+        // The Clear's committed truth stands: no .failed/.uncertain overwrite,
+        // and nothing is desired or held anymore.
+        XCTAssertEqual(coordinator.state.application, .idle)
+        XCTAssertNil(coordinator.state.desiredLocation)
+        XCTAssertNil(coordinator.state.lastAcknowledgedReceipt)
+    }
+
     func testZeroAttemptRecoveryExhaustsWithoutInvokingSessionFactory() async throws {
         let injector = FakeLocationInjector()
         let coordinator = LocationSessionCoordinator(injector: injector)

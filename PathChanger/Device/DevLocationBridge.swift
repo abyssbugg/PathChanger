@@ -103,7 +103,7 @@ struct SubprocessCommandValidator {
 
             // Check if it's a flag
             if arg.starts(with: "-") {
-                try validateFlag(arg)
+                try validateFlag(arg, arguments: arguments, at: index)
             } else {
                 // Check if it's a subcommand or data argument
                 try validateArgument(arg, at: index)
@@ -113,13 +113,70 @@ struct SubprocessCommandValidator {
         Logger.debug("Command validation passed", category: .security)
     }
 
-    /// Validate a flag argument
-    private static func validateFlag(_ flag: String) throws {
+    /// Validate a flag argument, its `=value` payload, and the arity of the
+    /// separate-token form. A flag name on the allowlist is not enough: `--udid` must
+    /// be followed by a real UDID (not another flag, not a port), `--rsd` by an IPv6
+    /// address and a port, and `-h`/`--help` must be terminal — `-h <UDID>` is never a
+    /// real pymobiledevice3 invocation.
+    private static func validateFlag(_ flag: String, arguments: [String], at index: Int) throws {
         // Handle flags with values (e.g., --flag=value)
         let flagName = flag.contains("=") ? String(flag.prefix(while: { $0 != "=" })) : flag
 
         guard allowedFlags.contains(flagName) else {
             Logger.error("Blocked unknown flag: \(flag)", category: .security)
+            throw CommandValidationError.invalidFlag(flag)
+        }
+
+        if flag.contains("=") {
+            let payload = String(flag.dropFirst(flagName.count + 1))
+            try validateInlinePayload(flag: flag, flagName: flagName, payload: payload)
+            return
+        }
+
+        switch flagName {
+        case "-m":
+            guard index + 1 < arguments.count,
+                  arguments[index + 1] == expectedModule else {
+                throw CommandValidationError.invalidFlag(flag)
+            }
+        case "--udid":
+            guard index + 1 < arguments.count,
+                  !arguments[index + 1].starts(with: "-"),
+                  ArgumentSanitizer.isValidDeviceUDID(arguments[index + 1]) else {
+                throw CommandValidationError.invalidFlag(flag)
+            }
+        case "--rsd":
+            guard index + 2 < arguments.count,
+                  ArgumentSanitizer.isValidIPv6Address(arguments[index + 1]),
+                  let port = Int(arguments[index + 2]),
+                  ArgumentSanitizer.isValidPort(port),
+                  !arguments[index + 2].starts(with: "-") else {
+                throw CommandValidationError.invalidFlag(flag)
+            }
+        case "-h", "--help":
+            guard index == arguments.count - 1 else {
+                throw CommandValidationError.invalidFlag(flag)
+            }
+        case "--no-color", "--":
+            break
+        default:
+            break
+        }
+    }
+
+    /// Validate the payload of a `--flag=value` argument. `--rsd` needs two separate
+    /// arguments an `=` payload cannot express; the boolean/help flags take no value.
+    private static func validateInlinePayload(flag: String, flagName: String, payload: String) throws {
+        switch flagName {
+        case "--udid":
+            guard ArgumentSanitizer.isValidDeviceUDID(payload) else {
+                throw CommandValidationError.invalidFlag(flag)
+            }
+        case "-m":
+            guard payload == expectedModule else {
+                throw CommandValidationError.invalidFlag(flag)
+            }
+        default:
             throw CommandValidationError.invalidFlag(flag)
         }
     }
@@ -307,7 +364,7 @@ struct LocationBridgeSession: Equatable, Sendable {
 }
 
 struct LocationSessionGenerationTracker: Sendable {
-    private struct Record: Sendable {
+    fileprivate struct Record: Sendable, Equatable {
         var session: LocationBridgeSession
         var transport: LocationTransport
         /// The class the provider acknowledged (what Clear validates against).
@@ -384,6 +441,49 @@ struct LocationSessionGenerationTracker: Sendable {
             requestedEndpointClass: endpointClass, lost: false
         )
         return session
+    }
+
+    /// Opaque token for `rollbackApply`: the device record as it was before and as
+    /// `resolveForApply` left it. Held by value; its fields stay file-private.
+    fileprivate struct ApplyRollback: Sendable, Equatable {
+        let stableDeviceID: String
+        let previous: Record?
+        let resolved: Record
+    }
+
+    /// `resolve` plus the bookkeeping a failed apply needs to undo exactly this
+    /// resolution — and only while the record is untouched.
+    fileprivate mutating func resolveForApply(
+        stableDeviceID: String,
+        transport: LocationTransport,
+        endpointClass: LocationEndpointClass,
+        minimumGeneration: UInt64? = nil
+    ) -> (session: LocationBridgeSession, rollback: ApplyRollback) {
+        let previous = records[stableDeviceID]
+        let session = resolve(
+            stableDeviceID: stableDeviceID,
+            transport: transport,
+            endpointClass: endpointClass,
+            minimumGeneration: minimumGeneration
+        )
+        // resolve always leaves a record for the device it was asked about.
+        let resolved = records[stableDeviceID]!
+        return (session, ApplyRollback(
+            stableDeviceID: stableDeviceID, previous: previous, resolved: resolved
+        ))
+    }
+
+    /// Undoes `resolveForApply` — but only while the record still holds exactly what
+    /// the resolve left. A Clear, loss, restore, abandon or a newer apply during the
+    /// apply's await owns the record now; rolling back would resurrect a session the
+    /// device already left (or wipe the Clear's flags).
+    fileprivate mutating func rollbackApply(_ rollback: ApplyRollback) {
+        guard records[rollback.stableDeviceID] == rollback.resolved else { return }
+        if let previous = rollback.previous {
+            records[rollback.stableDeviceID] = previous
+        } else {
+            records.removeValue(forKey: rollback.stableDeviceID)
+        }
     }
 
     enum AdoptionError: Error, Equatable {
@@ -808,7 +908,14 @@ actor DevLocationBridge: LocationInjecting {
             connectionType: request.target.transport == .wifi ? .wifi : .usb
         )
         let connection = await descriptor(for: device)
-        let session = generationTracker.resolve(
+        // `resolve` may rotate the recorded session (loss, transport or endpoint
+        // change, a newer app generation) before the provider answers. That rotation
+        // is committed only by a provider acknowledgement: a failed apply must leave
+        // the tracker exactly as it was, or the next apply builds on a session the
+        // device never entered. The rollback is scoped to this device's record and
+        // only fires while nothing else touched it — a Clear or loss during the
+        // apply's await owns the record.
+        let (session, applyRollback) = generationTracker.resolveForApply(
             stableDeviceID: device.id,
             transport: connection.transport,
             endpointClass: connection.endpointClass,
@@ -836,6 +943,7 @@ actor DevLocationBridge: LocationInjecting {
             Logger.endRepeats(key: "DevLocationBridge.apply", category: .device)
             return accepted
         } catch LocationInjectionError.rateLimited {
+            // The queued context owns this session record now; the rotation stands.
             return .accepted(
                 request: request,
                 endpointClass: connection.endpointClass,
@@ -843,8 +951,12 @@ actor DevLocationBridge: LocationInjecting {
                 outcome: .queued
             )
         } catch let cancellation as CancellationError {
+            // The provider may still have applied the location before the cancel
+            // landed, so the session record is kept: forgetting it would orphan a
+            // held location the next Clear could not match.
             throw cancellation
         } catch {
+            generationTracker.rollbackApply(applyRollback)
             Logger.error(
                 "[Apply] Failed (\(request.mode), generation=\(session.generation)): " +
                 LogRedaction.redactingDeviceIdentifiers(error.localizedDescription),
@@ -1205,12 +1317,9 @@ actor DevLocationBridge: LocationInjecting {
         guard !(await requestQueue.processing()) else { return }
         await requestQueue.setProcessing(true)
 
-        defer {
-            Task {
-                await requestQueue.setProcessing(false)
-            }
-        }
-
+        // Nothing below throws, so the flag is reset synchronously once the queue
+        // drains. An unawaited `Task` reset raced the next enqueue: a request that
+        // landed in the gap saw `processing == true` with no worker left and stranded.
         while await requestQueue.peek() != nil {
             // Wait for rate limiter to allow request
             _ = await rateLimiter.waitForAllowance()
@@ -1260,11 +1369,33 @@ actor DevLocationBridge: LocationInjecting {
 
                 stats.recordSuccess(latencyMs: 0) // Queue processing doesn't track individual latency
             } catch {
-                queuedApplicationContexts.removeValue(forKey: queuedRequest.id)
+                // A queued application request owns a pending coordinator request:
+                // dropping the failure silently leaves the application phase `.applying`
+                // forever. Emit a failed receipt so the coordinator rejects it honestly.
+                if let context = queuedApplicationContexts.removeValue(forKey: queuedRequest.id) {
+                    emit(.receipt(LocationInjectionReceipt(
+                        requestID: context.request.id,
+                        session: context.session.sessionID,
+                        coordinate: context.request.coordinate,
+                        transport: context.request.target.transport,
+                        endpointClass: context.endpointClass,
+                        sessionGeneration: context.session.generation,
+                        completedAt: Date(),
+                        outcome: .failed(code: String(describing: error))
+                    )))
+                }
                 Logger.debug("Failed to process queued location request: \(error)", category: .device, deviceUDID: queuedRequest.device.id, iosVersion: queuedRequest.device.productVersion)
             }
 
             await requestQueue.finishInFlightRequest(queuedRequest.id)
+        }
+
+        await requestQueue.setProcessing(false)
+        // An enqueue that landed between the last peek and the flag reset saw
+        // processing == true and spawned no worker: it would sit queued until the
+        // next unrelated enqueue. Drain it now instead of stranding it.
+        if await requestQueue.peek() != nil {
+            await processQueue()
         }
     }
 
@@ -1530,42 +1661,44 @@ actor DevLocationBridge: LocationInjecting {
         let fullCommand = "python3 " + arguments.joined(separator: " ")
         Logger.debug("[SECURITY] Subprocess execution: \(fullCommand)", category: .security, deviceUDID: deviceUDID, iosVersion: iosVersion, operation: "subprocess_exec")
 
-        let process = Process()
-        let outputPipe = Pipe()
-        let errorPipe = Pipe()
-        var keepAliveProcessRetained = false
-
-        defer {
-            try? outputPipe.fileHandleForReading.close()
-            try? errorPipe.fileHandleForReading.close()
-            if process.isRunning && (!keepAlive || !keepAliveProcessRetained) {
-                process.terminate()
-            }
-        }
-
-        process.executableURL = URL(fileURLWithPath: python3Path)
-        process.arguments = arguments
-        process.standardOutput = outputPipe
-        process.standardError = errorPipe
-
-        // Set environment using centralized configuration
-        process.environment = ProcessEnvironment.configured()
-
-        // Capture maxOutputSize and device context for use in closure
-        let maxOutputSize = Self.maxOutputSize
-        let capturedDeviceUDID = deviceUDID
-        let capturedIOSVersion = iosVersion
-        let capturedCommand = fullCommand
-
         if keepAlive {
+            // A held `simulate-location set` must outlive this call, so it cannot go
+            // through BoundedProcessRunner (which waits for exit). Its pipes need a
+            // drain once retained: nobody reads them, but the child still writes.
+            let process = Process()
+            let outputPipe = Pipe()
+            let errorPipe = Pipe()
+            var keepAliveProcessRetained = false
+
+            defer {
+                // A retained child keeps both pipes: its drain owns the read ends until
+                // EOF. Closing them under a live child delivers SIGPIPE on its next
+                // write and the held location silently ends.
+                if !keepAliveProcessRetained {
+                    try? outputPipe.fileHandleForReading.close()
+                    try? errorPipe.fileHandleForReading.close()
+                }
+                if process.isRunning && !keepAliveProcessRetained {
+                    process.terminate()
+                }
+            }
+
+            process.executableURL = URL(fileURLWithPath: python3Path)
+            process.arguments = arguments
+            process.standardOutput = outputPipe
+            process.standardError = errorPipe
+
+            // Set environment using centralized configuration
+            process.environment = ProcessEnvironment.configured()
+
             do {
                 try process.run()
             } catch {
                 Logger.error(
                     "Failed to execute python: \(error.localizedDescription)",
                     category: .device,
-                    deviceUDID: capturedDeviceUDID,
-                    iosVersion: capturedIOSVersion,
+                    deviceUDID: deviceUDID,
+                    iosVersion: iosVersion,
                     operation: "subprocess_error"
                 )
                 throw LocationInjectionError.injectionFailed(
@@ -1586,6 +1719,10 @@ actor DevLocationBridge: LocationInjecting {
                     stableDeviceID: device?.id
                 )
                 keepAliveProcessRetained = true
+                // Drain both pipes to EOF (process exit) and discard: without it the
+                // child blocks on a full pipe, and a closed read end would SIGPIPE it.
+                Self.discardPipeUntilEOF(outputPipe.fileHandleForReading)
+                Self.discardPipeUntilEOF(errorPipe.fileHandleForReading)
                 return ""
             }
 
@@ -1596,7 +1733,7 @@ actor DevLocationBridge: LocationInjecting {
             outputPipe.fileHandleForReading.closeFile()
             errorPipe.fileHandleForReading.closeFile()
             let totalSize = outputData.count + errorData.count
-            guard totalSize <= maxOutputSize else {
+            guard totalSize <= Self.maxOutputSize else {
                 throw LocationInjectionError.outputSizeExceeded
             }
 
@@ -1605,124 +1742,51 @@ actor DevLocationBridge: LocationInjecting {
             return output + error
         }
 
-        return try await withCheckedThrowingContinuation { continuation in
-            var hasResumed = false
-            let resumeLock = NSLock()
+        // One-shot commands go through the bounded runner: it drains stdout+stderr
+        // while the process runs (the old waitUntilExit-before-drain could deadlock on
+        // a full pipe), caps output during the read instead of after, and has a single
+        // deadline/cancellation path.
+        let result = await BoundedProcessRunner(timeout: timeout).run(
+            executable: python3Path,
+            arguments: arguments
+        )
 
-            DispatchQueue.global().async {
-                do {
-                    try process.run()
+        let output = result.output
 
-                    // Track timeout state with thread-safe access via resumeLock
-                    var didTimeout = false
-
-                    if !keepAlive {
-                        DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
-                            resumeLock.lock()
-                            defer { resumeLock.unlock() }
-
-                            if process.isRunning {
-                                didTimeout = true
-                                process.terminate()
-                            }
-                        }
-                    }
-
-                    process.waitUntilExit()
-
-                    // Check if we timed out - both read and write are now protected by resumeLock
-                    resumeLock.lock()
-                    defer { resumeLock.unlock() }
-
-                    guard !hasResumed else { return }
-                    hasResumed = true
-
-                    if didTimeout {
-                        Logger.info("[SECURITY] Subprocess timed out after \(timeout)s for command: \(capturedCommand)", category: .security, deviceUDID: capturedDeviceUDID, iosVersion: capturedIOSVersion, operation: "subprocess_timeout")
-                        continuation.resume(throwing: LocationInjectionError.timeout)
-                        return
-                    }
-
-                    // Read output with size limit to prevent DoS
-                    let outputData = outputPipe.fileHandleForReading.readDataToEndOfFile()
-                    let errorData = errorPipe.fileHandleForReading.readDataToEndOfFile()
-                    outputPipe.fileHandleForReading.closeFile()
-                    errorPipe.fileHandleForReading.closeFile()
-
-                    // Security: Check output size limit
-                    let totalSize = outputData.count + errorData.count
-                    if totalSize > maxOutputSize {
-                        Logger.error("[SECURITY] Subprocess output exceeded limit: \(totalSize) bytes (max: \(maxOutputSize)) for command: \(capturedCommand)", category: .security, deviceUDID: capturedDeviceUDID, iosVersion: capturedIOSVersion, operation: "output_exceeded")
-                        continuation.resume(throwing: LocationInjectionError.outputSizeExceeded)
-                        return
-                    }
-
-                    let output = String(data: outputData, encoding: .utf8) ?? ""
-                    let error = String(data: errorData, encoding: .utf8) ?? ""
-                    let exitCode = process.terminationStatus
-
-                    // Log detailed output with device context using structured metadata
-                    // Use 2000 char limit for better debugging while staying within log size constraints
-                    let truncationLimit = 2000
-                    let stdoutTruncated = output.count > truncationLimit
-                    let stderrTruncated = error.count > truncationLimit
-
-                    var additionalInfo: [String: String] = [
-                        "stdout": output.isEmpty ? "(empty)" : String(output.prefix(truncationLimit)),
-                        "stderr": error.isEmpty ? "(empty)" : String(error.prefix(truncationLimit)),
-                        "exit_code": "\(exitCode)",
-                        "output_size": "\(totalSize)"
-                    ]
-
-                    // Add truncation flags when output was truncated
-                    if stdoutTruncated {
-                        additionalInfo["stdout_truncated"] = "true"
-                        additionalInfo["stdout_original_length"] = "\(output.count)"
-                    }
-                    if stderrTruncated {
-                        additionalInfo["stderr_truncated"] = "true"
-                        additionalInfo["stderr_original_length"] = "\(error.count)"
-                    }
-
-                    let outputMetadata = LogMetadata(
-                        deviceUDID: capturedDeviceUDID,
-                        iosVersion: capturedIOSVersion,
-                        operationType: "location_injection",
-                        additionalInfo: additionalInfo
-                    )
-
-                    // Log for debugging with device context
-                    if !output.isEmpty || !error.isEmpty {
-                        Logger.info("Python subprocess completed", category: .device, metadata: outputMetadata)
-                    }
-
-                    // Security: Log successful completion with full context
-                    Logger.debug("[SECURITY] Subprocess completed, exit_code=\(exitCode), output_size=\(totalSize) bytes", category: .security, deviceUDID: capturedDeviceUDID, iosVersion: capturedIOSVersion, operation: "subprocess_complete")
-
-                    // Combine output and error for analysis
-                    continuation.resume(returning: output + error)
-                } catch {
-                    resumeLock.lock()
-                    defer { resumeLock.unlock() }
-
-                    guard !hasResumed else { return }
-                    hasResumed = true
-
-                    // Log error with full device context and command info
-                    let errorMetadata = LogMetadata(
-                        deviceUDID: capturedDeviceUDID,
-                        iosVersion: capturedIOSVersion,
-                        operationType: "subprocess_error",
-                        additionalInfo: [
-                            "error": error.localizedDescription,
-                            "command": capturedCommand
-                        ]
-                    )
-                    Logger.error("Failed to execute python: \(error.localizedDescription)", category: .device, metadata: errorMetadata)
-                    Logger.error("[SECURITY] Subprocess execution failed: \(error.localizedDescription)", category: .security, deviceUDID: capturedDeviceUDID, iosVersion: capturedIOSVersion, operation: "subprocess_error")
-                    continuation.resume(throwing: LocationInjectionError.injectionFailed("Python execution failed: \(error.localizedDescription)"))
-                }
+        switch result.termination {
+        case .exited:
+            // Preserve the old contract: combined output is returned for any exit
+            // status and the callers' classifiers decide success from its content.
+            if !output.isEmpty {
+                Logger.info("Python subprocess completed", category: .device)
             }
+            Logger.debug("[SECURITY] Subprocess completed for command: \(fullCommand)", category: .security, deviceUDID: deviceUDID, iosVersion: iosVersion, operation: "subprocess_complete")
+            return output
+        case .timedOut:
+            Logger.info("[SECURITY] Subprocess timed out after \(timeout)s for command: \(fullCommand)", category: .security, deviceUDID: deviceUDID, iosVersion: iosVersion, operation: "subprocess_timeout")
+            throw LocationInjectionError.timeout
+        case .outputLimitExceeded:
+            Logger.error("[SECURITY] Subprocess output exceeded limit for command: \(fullCommand)", category: .security, deviceUDID: deviceUDID, iosVersion: iosVersion, operation: "output_exceeded")
+            throw LocationInjectionError.outputSizeExceeded
+        case .cancelled:
+            throw CancellationError()
+        case .launchFailed(let reason):
+            Logger.error("Failed to execute python: \(reason)", category: .device, deviceUDID: deviceUDID, iosVersion: iosVersion, operation: "subprocess_error")
+            Logger.error("[SECURITY] Subprocess execution failed: \(reason)", category: .security, deviceUDID: deviceUDID, iosVersion: iosVersion, operation: "subprocess_error")
+            throw LocationInjectionError.injectionFailed("Python execution failed: \(reason)")
+        }
+    }
+
+    /// Keeps reading a retained held-session child's pipe until EOF so the child never
+    /// blocks on a full pipe and never sees its stdout/stderr close under it (SIGPIPE —
+    /// the held location would silently end). Content is discarded: nothing consumes
+    /// post-retention output.
+    private static func discardPipeUntilEOF(_ handle: FileHandle) {
+        DispatchQueue.global(qos: .utility).async {
+            while true {
+                guard let data = try? handle.read(upToCount: 65_536), !data.isEmpty else { break }
+            }
+            try? handle.close()
         }
     }
 
