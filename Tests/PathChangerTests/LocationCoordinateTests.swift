@@ -93,4 +93,46 @@ final class LocationCoordinateTests: XCTestCase {
             XCTAssertTrue(preset.coordinate.isValid, "Preset \(preset.rawValue) should have valid coordinates")
         }
     }
+
+    // MARK: - Finite-value Tests
+
+    func testDMSStringWithNonFiniteCoordinateDoesNotTrap() {
+        // Int(Double) traps on NaN/Inf: a coordinate that never passed validation
+        // must render as unavailable, not crash the view.
+        XCTAssertEqual(
+            LocationCoordinate(latitude: .nan, longitude: .infinity).dmsString,
+            "—"
+        )
+        // A finite but absurd magnitude must not trap Int(...) either.
+        XCTAssertTrue(
+            LocationCoordinate(latitude: 1e300, longitude: 0).dmsString.contains("—")
+        )
+        // Valid coordinates still format normally.
+        XCTAssertTrue(
+            LocationCoordinate(latitude: 35.0, longitude: 139.0).dmsString.contains("35")
+        )
+    }
+
+    func testGeoDistanceBetweenNearAntipodalPointsStaysFinite() {
+        // Haversine rounding can push the term a hair past 1.0; an unclamped
+        // sqrt(1 - term) made the distance NaN.
+        let distance = Geo.distance(
+            from: LocationCoordinate(latitude: 0, longitude: 0),
+            to: LocationCoordinate(latitude: 0, longitude: 180)
+        )
+        XCTAssertTrue(distance.isFinite)
+        XCTAssertEqual(distance, .pi * Geo.earthRadiusMeters, accuracy: 1_000)
+    }
+
+    func testGeoMoveNearThePoleStaysFinite() {
+        // asin's domain is [-1, 1]; rounding near the pole could push the argument
+        // outside it and produce a NaN latitude.
+        let moved = Geo.move(
+            from: LocationCoordinate(latitude: 89.9, longitude: 0),
+            distanceMeters: 100_000,
+            bearingDegrees: 0
+        )
+        XCTAssertTrue(moved.latitude.isFinite)
+        XCTAssertTrue(moved.longitude.isFinite)
+    }
 }
