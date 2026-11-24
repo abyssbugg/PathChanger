@@ -284,23 +284,21 @@ Temporary files created for iteration must use the `tmp_rovodev_` prefix and be 
 - `PathChanger/Device/TunneldManager.swift` — `TunneldManager.shared` is the concrete canonical tunnel lifecycle owner. Start/stop/error/cleanup behavior must not be duplicated in UI or discovery code.
 - `PathChanger/Device/TunnelStateMachine.swift` — explicit lifecycle transition model; keep transitions and side effects separate.
 - `PathChanger/Device/TunnelHealthMonitor.swift` — liveness/health evidence, not a second lifecycle authority.
-- `PathChanger/Device/MultiDeviceCoordinator.swift` — multi-device coordination; never let one device’s state overwrite another’s identity or lifecycle.
 - `PathChanger/Device/PrivilegedTunnelCommand.swift` — privilege boundary. Treat command construction, authorization, environment, and cleanup as security-sensitive.
 
 ### Location and simulation
 
 - `PathChanger/Device/PersistentLocationBridge.swift` — long-lived location bridge and request/response boundary.
 - `PathChanger/Device/DevLocationBridge.swift` — development location service path.
-- `PathChanger/Simulation/SimulationEngine.swift` — simulation orchestration.
-- `PathChanger/Simulation/SimulationPlanner.swift`, `RouteInterpolator.swift`, `JoystickMovement.swift`, and `MovementPhysics.swift` — planning and movement calculations.
+- `PathChanger/Simulation/SimulationPlanner.swift`, `RouteInterpolator.swift`, `JoystickMovement.swift`, `RoadRouter.swift`, `SimulationSpeed.swift`, and `StopTravelPlan.swift` — planning and movement calculations.
 - `PathChanger/GPX` — GPX parsing and route library.
-- `PathChanger/MapLayer/MapService.swift` — map integration.
+- `PathChanger/MapLayer` — route preview and travel-trail map overlays.
 
 ### Supporting boundaries
 
-- `PathChanger/Core` — preferences, dependency validation, logging, rate limiting, telemetry, health, environment, and Python resolution.
+- `PathChanger/Core` — preferences, dependency validation, logging, rate limiting, environment, subprocess hardening, and Python resolution.
 - `scripts/location_bridge.py` — Python bridge used by location workflows; never execute it as a substitute for GUI verification.
-- `PathChangerCompanion` — companion target and connection service; treat its protocol as a separate integration boundary.
+- `PathChangerCompanion` — **UNSUPPORTED / not distributed** experimental companion package (auto-accepts peers, no pairing/auth); not part of the macOS target.
 - `Resources/Info.plist` and `Resources/PathChanger.entitlements` — bundle identity and signing inputs.
 - `project.yml` — source of truth for generated Xcode project settings.
 - `Package.swift` and both `Package.resolved` files — SwiftPM dependency contract; changes require explicit ownership and lockfile reconciliation.
