@@ -344,6 +344,10 @@ final class TunnelStateMachine: ObservableObject {
     /// Debounce interval for rapid state changes
     private var debounceInterval: TimeInterval = 0.3
 
+    /// Serial chain for action execution: every `send` appends its actions after the
+    /// previous batch, so side effects run FIFO instead of in unordered Tasks.
+    private var actionChain: Task<Void, Never>?
+
     #if DEBUG
     /// Test mode flag to disable debouncing
     var testModeEnabled: Bool = false
@@ -381,11 +385,14 @@ final class TunnelStateMachine: ObservableObject {
             // Allow critical events through debounce
             let isCriticalEvent: Bool
             switch event {
-            case .stopRequested, .processStopped, .processExited, .processLaunched, .connectionEstablished:
-                // Facts about a real process/connection are never dropped: processLaunched
-                // follows startRequested within milliseconds (live 2026-11-01 the tunnel
-                // PID was lost: "PID: unknown"), and adopting an already-open helper
-                // connection sends connectionEstablished right behind it.
+            case .stopRequested, .processStopped, .processExited, .processLaunched, .connectionEstablished, .startRequested:
+                // Facts about a real process/connection — and an explicit user Start —
+                // are never dropped: processLaunched follows startRequested within
+                // milliseconds (live 2026-11-01 the tunnel PID was lost: "PID: unknown"),
+                // adopting an already-open helper connection sends connectionEstablished
+                // right behind it, and a Start right after processStopped (Stop then
+                // Start inside 300 ms) must not be debounced into a no-op. Invalid
+                // starts are still rejected by the transition table itself.
                 isCriticalEvent = true
             default:
                 isCriticalEvent = false
@@ -413,10 +420,14 @@ final class TunnelStateMachine: ObservableObject {
             // Log transition
             Logger.info("[StateMachine] \(oldState) -> \(newState) on \(event)", category: .device)
 
-            // Execute actions
-            Task {
+            // Execute actions strictly after every earlier batch: unordered Tasks let
+            // a later transition's terminate/cleanup overtake an earlier launch.
+            let previous = actionChain
+            actionChain = Task { [weak self] in
+                await previous?.value
+                guard let self else { return }
                 for action in actions {
-                    await performAction(action)
+                    await self.performAction(action)
                 }
             }
 
@@ -503,13 +514,15 @@ final class TunnelStateMachine: ObservableObject {
 
         case (.starting, .processExited(let pid)):
             context.removeProcess(pid)
+            context.isRecovering = false
             let message = "Tunnel process exited"
             context.lastError = message
             context.statusMessage = message
             return .success(
                 newState: .error(message),
                 actions: [
-                    .notifyStateChange(state: .error(message))
+                    .notifyStateChange(state: .error(message)),
+                    .cleanupResources
                 ]
             )
 
@@ -534,6 +547,7 @@ final class TunnelStateMachine: ObservableObject {
 
         case (.starting, .errorOccurred(let message)):
             context.lastError = message
+            context.isRecovering = false
             context.statusMessage = "Failed: \(message)"
             return .success(
                 newState: .error(message),
@@ -551,6 +565,7 @@ final class TunnelStateMachine: ObservableObject {
         case (.starting, .connectionTimeout):
             let message = "Connection timeout"
             context.lastError = message
+            context.isRecovering = false
             context.statusMessage = message
             return .success(
                 newState: .error(message),
@@ -590,8 +605,10 @@ final class TunnelStateMachine: ObservableObject {
         case (.running, .healthCheckFailed):
             let message = "Health check failed"
             context.lastError = message
+            // No recovery is scheduled from here (privileged relaunch needs an explicit
+            // user action), so nothing is "recovering": the flag must not claim one.
+            context.isRecovering = false
             context.statusMessage = message
-            context.isRecovering = true
             return .success(
                 newState: .error(message),
                 actions: [
@@ -609,6 +626,7 @@ final class TunnelStateMachine: ObservableObject {
 
         case (.running, .processExited(let pid)):
             context.removeProcess(pid)
+            context.isRecovering = false
             let message = "Tunnel process exited"
             context.lastError = message
             context.statusMessage = message

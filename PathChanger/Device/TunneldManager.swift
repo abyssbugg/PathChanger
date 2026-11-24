@@ -1204,8 +1204,13 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
         _ = await helperStop?.task.value
         if let helper = currentHelperConnection {
             // No process to kill: closing the helper's connection is the stop. When the
-            // quit flow already shut the helper down this is a no-op.
-            await connector.disconnectDevice(helper.deviceId, transport: helper.transport)
+            // quit flow already shut the helper down this is a no-op. An unconfirmed
+            // disconnect must not be reported as a clean stop.
+            let disconnected = await connector.disconnectDevice(helper.deviceId, transport: helper.transport)
+            guard disconnected else {
+                Logger.error("[Tunnel] Quit could not confirm the device disconnect", category: .device)
+                return .failed("The device connection could not be confirmed closed")
+            }
             stopTunnel(disconnectHelper: false)
             return .stopped
         }
@@ -1476,27 +1481,38 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
             lastError = "Select a device before connecting."
             return false
         }
-        if mode == .usb {
-            guard await usbmuxReportsUSB() else {
-                lastError = "USB is not visible to this Mac. Use a data cable, unlock the phone, and tap Trust. Wi‑Fi is still available — choose Wi‑Fi to use it."
-                return false
-            }
-        }
-        let transport: LocationTransport = mode == .usb ? .usb : .wifi
-        // A quick Start after Stop waits for that close, then lifts its block.
-        _ = await helperStop?.task.value
-        connector.resumeLocationCommands(for: deviceId)
+        // Invalidate every prior Start/Stop before the first suspension point: a Stop
+        // that lands during the usbmux or helperStop awaits below bumps connectAttempt
+        // and must still win — bumping only after those awaits let a stale Start resume
+        // commands and reconnect behind the Stop.
         connectAttempt &+= 1
         let attempt = connectAttempt
         // Still this Start's to finish: no Stop and no newer Start since it began.
         let isCurrent = { self.connectAttempt == attempt && self.stateMachine.currentState == .starting }
+        defer { if connectAttempt == attempt { isWaitingForDevice = false } }
+        if mode == .usb {
+            guard await usbmuxReportsUSB(for: deviceId) else {
+                guard isCurrent() else { return true }
+                lastError = "USB is not visible to this Mac. Use a data cable, unlock the phone, and tap Trust. Wi‑Fi is still available — choose Wi‑Fi to use it."
+                return false
+            }
+        }
+        // A Stop during the usbmux probe overtook this Start: claim nothing.
+        guard isCurrent() else { return true }
+        let transport: LocationTransport = mode == .usb ? .usb : .wifi
+        // A quick Start after Stop waits for that close, then lifts its block.
+        _ = await helperStop?.task.value
+        // Re-check before resuming commands: the Stop's close may have finished (and
+        // bumped the attempt) while this Start was suspended on it.
+        guard isCurrent() else { return true }
+        connector.resumeLocationCommands(for: deviceId)
         let deadline = Date().addingTimeInterval(wait.timeout)
         // Once any attempt shows the phone answering while usbmuxd does not list it, a
         // later attempt that only missed Bonjour must not bring back the "not reachable"
         // advice (review 2026-11-02-173842 issue 3).
         var phoneAnsweredUnlisted = false
-        defer { if connectAttempt == attempt { isWaitingForDevice = false } }
         while true {
+            guard isCurrent() else { return true }
             do {
                 let connection = try await connector.connectDevice(deviceId, transport: transport)
                 if connection.replaced {
@@ -1622,16 +1638,34 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
 
     /// True only when usbmux lists a USB attachment (not Network).
     func isUSBDeviceConnected() async -> Bool {
-        await usbmuxReportsUSB()
+        await usbmuxReportsUSB(for: nil)
     }
 
-    private func usbmuxReportsUSB() async -> Bool {
+    /// Parses `usbmux list` JSON per device instead of substring-matching: a USB
+    /// attachment for ANY phone must not satisfy a check for THIS one. With no
+    /// deviceId, any USB attachment counts (the pill's generic USB indicator).
+    private func usbmuxReportsUSB(for deviceId: String?) async -> Bool {
         do {
             let output = try await runCommand(python3Path, arguments: [
                 "-m", "pymobiledevice3", "usbmux", "list"
             ])
-            return output.contains("\"ConnectionType\": \"USB\"")
-                || output.contains("\"ConnectionType\":\"USB\"")
+            guard let jsonStart = output.firstIndex(of: "["),
+                  let jsonEnd = output.lastIndex(of: "]"),
+                  let jsonData = String(output[jsonStart...jsonEnd]).data(using: .utf8),
+                  let devices = try? JSONSerialization.jsonObject(with: jsonData) as? [[String: Any]] else {
+                return false
+            }
+            for device in devices {
+                if let wanted = deviceId {
+                    let udid = device["UniqueDeviceID"] as? String ?? device["Identifier"] as? String
+                    guard udid == wanted else { continue }
+                }
+                if let type = device["ConnectionType"] as? String,
+                   type.caseInsensitiveCompare("USB") == .orderedSame {
+                    return true
+                }
+            }
+            return false
         } catch {
             return false
         }
@@ -1779,79 +1813,25 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
     /// Run a command and return output with timeout protection and size limiting
     private func runCommand(_ command: String, arguments: [String], timeout: TimeInterval? = nil) async throws -> String {
         let effectiveTimeout = timeout ?? AppSettings.shared.commandTimeout
-        // Hoisted so the Sendable closure below captures a plain Int rather than reaching
-        // back into main-actor-isolated static storage.
-        let maxOutputSize = TunneldManager.maxOutputSize
-
-        return try await withCheckedThrowingContinuation { continuation in
-            var hasResumed = false
-            let resumeLock = NSLock()
-
-            DispatchQueue.global().async {
-                let process = Process()
-                let pipe = Pipe()
-
-                defer {
-                    // Ensure cleanup of file handles and process
-                    try? pipe.fileHandleForReading.close()
-                    if process.isRunning {
-                        process.terminate()
-                    }
-                }
-
-                process.executableURL = URL(fileURLWithPath: command)
-                process.arguments = arguments
-                process.standardOutput = pipe
-                process.standardError = pipe
-
-                // Set environment using centralized configuration
-                process.environment = ProcessEnvironment.configured()
-
-                do {
-                    try process.run()
-
-                    var didTimeout = false
-                    DispatchQueue.global().asyncAfter(deadline: .now() + effectiveTimeout) {
-                        if process.isRunning {
-                            didTimeout = true
-                            process.terminate()
-                        }
-                    }
-
-                    process.waitUntilExit()
-
-                    resumeLock.lock()
-                    defer { resumeLock.unlock() }
-
-                    guard !hasResumed else { return }
-                    hasResumed = true
-
-                    if didTimeout {
-                        continuation.resume(throwing: NSError(domain: "TunneldManager", code: -1, userInfo: [NSLocalizedDescriptionKey: "Command timed out after \(effectiveTimeout) seconds"]))
-                        return
-                    }
-
-                    let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                    pipe.fileHandleForReading.closeFile()
-
-                    // Security: Check output size limit (consistent with DevLocationBridge)
-                    if data.count > maxOutputSize {
-                        Logger.error("[SECURITY] Subprocess output exceeded limit: \(data.count) bytes (max: \(maxOutputSize))", category: .security)
-                        continuation.resume(throwing: NSError(domain: "TunneldManager", code: -2, userInfo: [NSLocalizedDescriptionKey: "Output exceeded safety limit (\(data.count) bytes)"]))
-                        return
-                    }
-
-                    continuation.resume(returning: String(data: data, encoding: .utf8) ?? "")
-                } catch {
-                    resumeLock.lock()
-                    defer { resumeLock.unlock() }
-
-                    guard !hasResumed else { return }
-                    hasResumed = true
-
-                    continuation.resume(throwing: error)
-                }
-            }
+        // One deadline, drain-while-running, output cap during the read, and both pipe
+        // ends closed on every path — the bounded runner owns all of it (the previous
+        // hand-rolled version waited for exit before draining and raced its timeout).
+        let result = await BoundedProcessRunner(timeout: effectiveTimeout).run(
+            executable: command,
+            arguments: arguments
+        )
+        switch result.termination {
+        case .exited:
+            return result.output
+        case .timedOut:
+            throw NSError(domain: "TunneldManager", code: -1, userInfo: [NSLocalizedDescriptionKey: "Command timed out after \(effectiveTimeout) seconds"])
+        case .outputLimitExceeded:
+            Logger.error("[SECURITY] Subprocess output exceeded limit for command: \(command)", category: .security)
+            throw NSError(domain: "TunneldManager", code: -2, userInfo: [NSLocalizedDescriptionKey: "Output exceeded safety limit"])
+        case .cancelled:
+            throw CancellationError()
+        case .launchFailed(let reason):
+            throw NSError(domain: "TunneldManager", code: -3, userInfo: [NSLocalizedDescriptionKey: reason])
         }
     }
 
@@ -1938,12 +1918,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             } else {
                 result = await terminationHandler.prepareForQuitWithoutLocation()
             }
-            terminationReplyPending = false
             switch result {
             case .terminate:
-                sender.reply(toApplicationShouldTerminate: true)
+                self.replyToApplicationShouldTerminate(sender, allow: true)
             case .cancel:
-                sender.reply(toApplicationShouldTerminate: false)
+                self.replyToApplicationShouldTerminate(sender, allow: false)
             case .clearNotSent(let message):
                 let alert = NSAlert()
                 alert.alertStyle = .warning
@@ -1953,10 +1932,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 alert.addButton(withTitle: NSLocalizedString("quit.cancel", comment: "Cancel quitting"))
                 switch QuitNotSentChoice.resolve(alert.runModal()) {
                 case .quitWithoutClearing:
+                    // terminationReplyPending stays set through this second await and
+                    // modal: a re-entrant applicationShouldTerminate must not start a
+                    // second quit preparation while this one is still deciding.
                     let quit = await terminationHandler.prepareForQuitWithoutLocation()
-                    sender.reply(toApplicationShouldTerminate: quit == .terminate)
+                    self.replyToApplicationShouldTerminate(sender, allow: quit == .terminate)
                 case .cancel:
-                    sender.reply(toApplicationShouldTerminate: false)
+                    self.replyToApplicationShouldTerminate(sender, allow: false)
                 }
             case .failed(let message):
                 let errorAlert = NSAlert()
@@ -1967,10 +1949,19 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 )
                 errorAlert.informativeText = message
                 errorAlert.runModal()
-                sender.reply(toApplicationShouldTerminate: false)
+                self.replyToApplicationShouldTerminate(sender, allow: false)
             }
         }
         return .terminateLater
+    }
+
+    /// Clears the re-entry guard and answers AppKit — always together, so a second
+    /// `applicationShouldTerminate` during the quit flow's awaits/modals gets
+    /// `.terminateLater` instead of starting a parallel preparation.
+    @MainActor
+    private func replyToApplicationShouldTerminate(_ sender: NSApplication, allow: Bool) {
+        terminationReplyPending = false
+        sender.reply(toApplicationShouldTerminate: allow)
     }
 
     nonisolated func applicationDidFinishLaunching(_ notification: Notification) {

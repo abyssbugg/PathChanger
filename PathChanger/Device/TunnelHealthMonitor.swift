@@ -104,7 +104,10 @@ protocol TunnelEndpointProbing {
 /// so the continuation is resumed exactly once.
 struct NWConnectionEndpointProber: TunnelEndpointProbing {
     func isReachable(host: String, port: Int, timeoutSeconds: Double) async -> Bool {
-        guard let nwPort = NWEndpoint.Port(rawValue: UInt16(port)) else {
+        // UInt16(port) traps on out-of-range input (a corrupt RSD port, a negative
+        // Int); the checked conversion refuses it as unreachable instead.
+        guard let nwPortValue = UInt16(exactly: port),
+              let nwPort = NWEndpoint.Port(rawValue: nwPortValue) else {
             return false
         }
 

@@ -208,6 +208,16 @@ final class TunnelHealthMonitorTests: XCTestCase {
         XCTAssertTrue(monitors.isEmpty, "DeviceStateManager must not own a TunnelHealthMonitor")
     }
 
+    func testEndpointProbeRejectsOutOfRangePortWithoutTrapping() async {
+        // UInt16(port) trapped on a corrupt RSD port (>65535 or negative); the
+        // checked conversion refuses it as unreachable before any socket opens.
+        let prober = NWConnectionEndpointProber()
+        let high = await prober.isReachable(host: "127.0.0.1", port: 70_000, timeoutSeconds: 0.05)
+        let negative = await prober.isReachable(host: "127.0.0.1", port: -1, timeoutSeconds: 0.05)
+        XCTAssertFalse(high)
+        XCTAssertFalse(negative)
+    }
+
     func testReachableEndpointKeepsStatusHealthy() async throws {
         makeSharedTunnelRunning(with: usableTunnelInfo(processId: nil))
         prober.result = true

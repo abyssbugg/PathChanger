@@ -63,6 +63,46 @@ final class TunnelStateMachineTests: XCTestCase {
         XCTAssertEqual(stateMachine.currentState, .running)
     }
 
+    func testStartRequestedIsNeverDebounced() {
+        // Stop then Start inside the 300 ms debounce window: the Start is an explicit
+        // user action and must reach the transition table, not be dropped into a
+        // no-op that leaves the tunnel stopped.
+        stateMachine.testModeEnabled = false
+        defer { stateMachine.testModeEnabled = true }
+        let info = TunnelInfo(
+            rsdAddress: "", rsdPort: 0, mode: .usb, interface: nil, processId: 4242,
+            channel: .helperUserspace, deviceId: "00000000-0000000000000002"
+        )
+
+        stateMachine.send(.startRequested(mode: .usb))
+        stateMachine.send(.processLaunched(pid: 4242))
+        stateMachine.send(.connectionEstablished(info: info))
+        stateMachine.send(.stopRequested)
+        stateMachine.send(.processStopped)
+        XCTAssertEqual(stateMachine.currentState, .idle)
+
+        // All of the above landed inside one debounce window; this Start must still
+        // transition .idle -> .starting.
+        stateMachine.send(.startRequested(mode: .wifi))
+        XCTAssertEqual(stateMachine.currentState, .starting)
+    }
+
+    func testStartingProcessExitedRunsCleanupResources() {
+        // A tunnel process that dies during startup must run the same resource
+        // cleanup as every other terminal path, not leak timers/handlers.
+        stateMachine.send(.startRequested(mode: .usb))
+        XCTAssertEqual(stateMachine.currentState, .starting)
+
+        let result = stateMachine.send(.processExited(pid: 4242))
+
+        guard case .success(_, let actions) = result else {
+            XCTFail("Expected a successful transition to error")
+            return
+        }
+        XCTAssertTrue(actions.contains(.cleanupResources))
+        XCTAssertFalse(stateMachine.currentContext.isRecovering)
+    }
+
     func testInitialStateIsIdle() {
         XCTAssertEqual(stateMachine.currentState, .idle)
         XCTAssertFalse(stateMachine.isActive)
@@ -265,7 +305,10 @@ final class TunnelStateMachineTests: XCTestCase {
 
         if case .success(let newState, let actions) = result {
             if case .error = newState {
-                XCTAssertTrue(stateMachine.currentContext.isRecovering)
+                // No recovery is scheduled from a health failure (privileged relaunch
+                // needs an explicit user action), so nothing is "recovering": the flag
+                // must not claim a retry loop that does not exist.
+                XCTAssertFalse(stateMachine.currentContext.isRecovering)
             } else {
                 XCTFail("Expected error state")
             }
