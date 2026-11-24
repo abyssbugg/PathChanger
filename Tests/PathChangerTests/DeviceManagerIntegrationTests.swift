@@ -565,4 +565,168 @@ final class DeviceDiscoveryReconciliationTests: XCTestCase {
         XCTAssertEqual(manager.devices, [current])
         XCTAssertEqual(manager.selectedDevice, current)
     }
+
+    // MARK: - F-14: hostile discovery output must not crash the parser
+
+    /// `]` appearing before `[` made the old `output[jsonStart...jsonEnd]` slice a
+    /// fatal range trap. Malformed output must degrade to "no devices", never crash.
+    @MainActor
+    func testHostileBracketOrderingDoesNotCrashDeviceListParsing() {
+        let manager = DeviceManager(startBackgroundServices: false)
+        let devices = manager.applyMobdev2ObservationForTesting("] error [")
+        XCTAssertTrue(devices.isEmpty)
+    }
+
+    /// A bracketed log prefix (`[WARNING] …`) ahead of the JSON array broke the old
+    /// first-`[`/last-`]` slice. The parser must skip to the real array.
+    @MainActor
+    func testBracketedLogPrefixStillYieldsDevices() {
+        let manager = DeviceManager(startBackgroundServices: false)
+        let devices = manager.applyMobdev2ObservationForTesting(
+            "[WARNING] bonjour saw noise\n" + Self.mobdev2Output
+        )
+        XCTAssertEqual(devices.map(\.id), ["00008130-0011223344556677"])
+    }
+
+    /// Truncated JSON (no closing bracket) is malformed input: no devices, no crash.
+    @MainActor
+    func testTruncatedJSONReturnsNoDevicesWithoutCrashing() {
+        let manager = DeviceManager(startBackgroundServices: false)
+        let devices = manager.applyMobdev2ObservationForTesting(
+            "[{\"UniqueDeviceID\":\"00008130-0011223344556677\""
+        )
+        XCTAssertTrue(devices.isEmpty)
+    }
+
+    /// The same hostile shapes reach `applyUsbmuxTransportObservation` through the
+    /// scripted `runPython` seam — a crash here killed discovery polling outright.
+    @MainActor
+    func testHostileUsbmuxOutputDoesNotCrashTransportObservation() async {
+        let manager = ScriptedPythonDeviceManager()
+        manager.connectionMode = .wifi
+        manager.outputs = ["usbmux": "] error [", "bonjour": "[]"]
+
+        await manager.refreshTransportAvailability()
+        await manager.refreshTransportAvailability()
+        await manager.refreshTransportAvailability()
+
+        XCTAssertFalse(manager.usbTransportAvailable,
+                       "unparseable usbmux output counts misses like an empty list")
+        XCTAssertTrue(manager.usbDirectDeviceIds.isEmpty)
+    }
+
+    /// A `[WARNING]`-style prefix on usbmux stdout must not hide the transport sets.
+    @MainActor
+    func testBracketedPrefixUsbmuxOutputStillReadsTransport() async {
+        let manager = ScriptedPythonDeviceManager()
+        manager.connectionMode = .wifi
+        manager.outputs = [
+            "usbmux": "[WARNING] usbmux noise\n" + """
+            [{"ConnectionType":"USB","UniqueDeviceID":"00008130-0011223344556677","DeviceName":"iPhone"}]
+            """,
+            "bonjour": "[]",
+        ]
+
+        await manager.refreshTransportAvailability()
+
+        XCTAssertTrue(manager.usbTransportAvailable)
+        XCTAssertEqual(manager.usbDirectDeviceIds, ["00008130-0011223344556677"])
+    }
+
+    // MARK: - F-08: bounded subprocess boundary
+
+    /// `runPython` returns stdout only: stderr diagnostics must never contaminate
+    /// the JSON the discovery parsers consume.
+    @MainActor
+    func testRunPythonReturnsStdoutOnlyNeverMergedStderr() async throws {
+        let manager = DeviceManager(startBackgroundServices: false)
+        manager.subprocessRunner = { _, _, _ in
+            BoundedSeparatedProcessResult(
+                termination: .exited(0),
+                stdout: "[{\"UniqueDeviceID\":\"udid-1\"}]",
+                stderr: "[WARNING] noisy diagnostic"
+            )
+        }
+
+        let output = try await manager.runPython(
+            arguments: ["-m", "pymobiledevice3", "usbmux", "list"]
+        )
+
+        XCTAssertEqual(output, "[{\"UniqueDeviceID\":\"udid-1\"}]")
+    }
+
+    /// A non-zero exit is a failure, not output: the old runner returned whatever
+    /// the process printed and let downstream parsers guess. The thrown error must
+    /// carry the subprocess's own stderr text — `DeveloperDiskImagePreparer`
+    /// (unowned) matches pymobiledevice3 markers like `DeviceNotFoundError` in it.
+    @MainActor
+    func testRunPythonThrowsOnNonZeroExitCarryingStderrDetail() async {
+        let manager = DeviceManager(startBackgroundServices: false)
+        manager.subprocessRunner = { _, _, _ in
+            BoundedSeparatedProcessResult(
+                termination: .exited(1),
+                stdout: "partial",
+                stderr: "Traceback…\nDeviceNotFoundError: Device not found: usbmux has no device matching udid x"
+            )
+        }
+
+        do {
+            _ = try await manager.runPython(arguments: ["-m", "pymobiledevice3", "usbmux", "list"])
+            XCTFail("a non-zero exit must throw, not return output")
+        } catch {
+            let text = "\(error) \(error.localizedDescription)"
+            XCTAssertTrue(
+                text.contains("DeviceNotFoundError"),
+                "the subprocess's stderr must reach the thrown error for marker matching, got: \(text)"
+            )
+        }
+    }
+
+    /// The deterministic deadline is the runner's job: SIGTERM then SIGKILL, never
+    /// a post-hoc `didTimeout` flag racing an unbounded `waitUntilExit()`.
+    @MainActor
+    func testRunPythonThrowsOnTimeout() async {
+        let manager = DeviceManager(startBackgroundServices: false)
+        manager.subprocessRunner = { _, _, _ in
+            BoundedSeparatedProcessResult(termination: .timedOut, stdout: "", stderr: "")
+        }
+
+        do {
+            _ = try await manager.runPython(arguments: ["-m", "pymobiledevice3", "usbmux", "list"])
+            XCTFail("a timed-out probe must throw")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("timed out"))
+        }
+    }
+
+    /// `runCommand` (the pgrep/usbmux listing path behind `processListing`) shares
+    /// the same bounded boundary: stdout on success, thrown failure otherwise.
+    @MainActor
+    func testProcessListingUsesTheBoundedRunnerAndReturnsStdout() async throws {
+        let manager = DeviceManager(startBackgroundServices: false)
+        manager.subprocessRunner = { executable, _, _ in
+            XCTAssertEqual(executable, "/usr/bin/pgrep")
+            return BoundedSeparatedProcessResult(
+                termination: .exited(0), stdout: "12345\n", stderr: "pgrep noise"
+            )
+        }
+
+        let output = try await manager.processListing("/usr/bin/pgrep", ["-f", "tunneld"])
+        XCTAssertEqual(output, "12345\n")
+    }
+
+    @MainActor
+    func testProcessListingThrowsOnNonZeroExit() async {
+        let manager = DeviceManager(startBackgroundServices: false)
+        manager.subprocessRunner = { _, _, _ in
+            BoundedSeparatedProcessResult(termination: .exited(1), stdout: "", stderr: "")
+        }
+
+        do {
+            _ = try await manager.processListing("/usr/bin/pgrep", ["-f", "absent"])
+            XCTFail("pgrep's no-match exit must surface as an error, not empty output")
+        } catch {
+            // expected
+        }
+    }
 }

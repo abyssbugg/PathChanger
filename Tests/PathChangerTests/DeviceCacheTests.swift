@@ -543,6 +543,24 @@ final class DeviceManagerCacheIntegrationTests: XCTestCase {
         // If we get here without crash, concurrent access is safe
         XCTAssertTrue(true, "Concurrent cache access should be thread-safe")
     }
+
+    // MARK: - F-24: auto-refresh must not pin the manager
+
+    /// `startAutoRefresh` stores its polling `Task` on `self`; a task closure that
+    /// captures `self` strongly closes a retain cycle (self → task → self) that no
+    /// `stopAutoRefresh` ever breaks. The loop must reference the manager weakly so
+    /// releasing the last strong reference deallocates it.
+    @MainActor
+    func testAutoRefreshTaskDoesNotKeepTheManagerAlive() {
+        var manager: DeviceManager? = DeviceManager(startBackgroundServices: false)
+        manager?.startAutoRefresh()
+        weak var weakManager = manager
+        manager = nil
+        XCTAssertNil(
+            weakManager,
+            "the auto-refresh task must not retain its DeviceManager"
+        )
+    }
 }
 
 // MARK: - R2-ISO: no test builds a background-services DeviceManager
