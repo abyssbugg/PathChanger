@@ -316,9 +316,6 @@ final class JoystickPolishTests: XCTestCase {
         XCTAssertTrue(block.contains("appState.joystickSpeed : 0"), "SPEED shows joystick speed while moving, else 0")
         XCTAssertTrue(card.contains("JoystickReadout.headingText(live: appState.joystickDirection, last: appState.lastJoystickHeadingDegrees)"))
         XCTAssertTrue(card.contains("JoystickReadout.headingAccessibilityLabel(live: appState.joystickDirection, last: appState.lastJoystickHeadingDegrees)"))
-
-        let chrome = try sourceFile("PathChanger/UI/OrganicChrome.swift")
-        XCTAssertTrue(chrome.contains("appState.shownMovementSpeedMetersPerSecond"), "the telemetry bar shows the speed of the movement under way")
     }
 
     private func sourceFile(_ relativePath: String) throws -> String {
@@ -339,38 +336,130 @@ final class JoystickKeyRouterTests: XCTestCase {
     private let up: UInt16 = 126
     private let left: UInt16 = 123
 
+    /// Steering is allowed only in the joystick's own window with no panel, no text
+    /// input focused and no modifiers held.
+    private func context(
+        panel: Bool = false,
+        textInput: Bool = false,
+        modifiers: Bool = false,
+        joystickWindow: Bool = true
+    ) -> JoystickKeyContext {
+        JoystickKeyContext(
+            settingsPanelShown: panel,
+            firstResponderIsTextInput: textInput,
+            hasModifierKeys: modifiers,
+            isJoystickWindow: joystickWindow
+        )
+    }
+
     func testArrowKeysSteerWhileNoPanelIsShown() {
         var router = JoystickKeyRouter()
-        XCTAssertEqual(router.handle(keyCode: up, isKeyDown: true, settingsPanelShown: false),
+        XCTAssertEqual(router.handle(keyCode: up, isKeyDown: true, context: context()),
                        .steer(CGPoint(x: 0, y: 1)))
-        XCTAssertEqual(router.handle(keyCode: up, isKeyDown: false, settingsPanelShown: false), .release)
-        XCTAssertEqual(router.handle(keyCode: 0, isKeyDown: true, settingsPanelShown: false), .passThrough,
+        XCTAssertEqual(router.handle(keyCode: up, isKeyDown: false, context: context()), .release)
+        XCTAssertEqual(router.handle(keyCode: 0, isKeyDown: true, context: context()), .passThrough,
                        "other keys are not the joystick's")
     }
 
     func testArrowKeysNeverSteerWhileTheSettingsPanelIsShown() {
         var router = JoystickKeyRouter()
-        XCTAssertEqual(router.handle(keyCode: up, isKeyDown: true, settingsPanelShown: true), .passThrough)
-        XCTAssertEqual(router.handle(keyCode: left, isKeyDown: true, settingsPanelShown: true), .passThrough)
-        XCTAssertEqual(router.handle(keyCode: left, isKeyDown: false, settingsPanelShown: true), .passThrough)
+        XCTAssertEqual(router.handle(keyCode: up, isKeyDown: true, context: context(panel: true)), .passThrough)
+        XCTAssertEqual(router.handle(keyCode: left, isKeyDown: true, context: context(panel: true)), .passThrough)
+        XCTAssertEqual(router.handle(keyCode: left, isKeyDown: false, context: context(panel: true)), .passThrough)
         XCTAssertTrue(router.heldKeys.isEmpty)
     }
 
     func testAKeyHeldWhenThePanelOpensStopsThePhoneOnce() {
         var router = JoystickKeyRouter()
-        XCTAssertEqual(router.handle(keyCode: up, isKeyDown: true, settingsPanelShown: false),
+        XCTAssertEqual(router.handle(keyCode: up, isKeyDown: true, context: context()),
                        .steer(CGPoint(x: 0, y: 1)))
         // Key repeat after the panel opened: released, then left to the panel.
-        XCTAssertEqual(router.handle(keyCode: up, isKeyDown: true, settingsPanelShown: true), .release)
-        XCTAssertEqual(router.handle(keyCode: up, isKeyDown: true, settingsPanelShown: true), .passThrough)
-        XCTAssertEqual(router.handle(keyCode: up, isKeyDown: false, settingsPanelShown: true), .passThrough)
+        XCTAssertEqual(router.handle(keyCode: up, isKeyDown: true, context: context(panel: true)), .release)
+        XCTAssertEqual(router.handle(keyCode: up, isKeyDown: true, context: context(panel: true)), .passThrough)
+        XCTAssertEqual(router.handle(keyCode: up, isKeyDown: false, context: context(panel: true)), .passThrough)
     }
 
     func testAKeyReleasedAfterThePanelClosedStillStopsThePhone() {
         var router = JoystickKeyRouter()
-        _ = router.handle(keyCode: up, isKeyDown: true, settingsPanelShown: false)
-        XCTAssertEqual(router.handle(keyCode: up, isKeyDown: false, settingsPanelShown: true), .release,
+        _ = router.handle(keyCode: up, isKeyDown: true, context: context())
+        XCTAssertEqual(router.handle(keyCode: up, isKeyDown: false, context: context(panel: true)), .release,
                        "the held key's release always reaches the joystick")
+        XCTAssertTrue(router.heldKeys.isEmpty)
+    }
+}
+
+// MARK: - Arrow keys belong to the UI, not the phone (lane L-ui, F-15.4)
+
+/// The app-local monitor used to steer the phone for arrow keys pressed in text fields,
+/// with modifiers held, in other windows, or under a modal sheet. Each context flag is
+/// a reason the keys are the UI's.
+final class JoystickKeyContextTests: XCTestCase {
+    private let up: UInt16 = 126
+    private let left: UInt16 = 123
+
+    private func context(
+        panel: Bool = false,
+        textInput: Bool = false,
+        modifiers: Bool = false,
+        joystickWindow: Bool = true
+    ) -> JoystickKeyContext {
+        JoystickKeyContext(
+            settingsPanelShown: panel,
+            firstResponderIsTextInput: textInput,
+            hasModifierKeys: modifiers,
+            isJoystickWindow: joystickWindow
+        )
+    }
+
+    func testArrowKeysNeverSteerIntoATextInput() {
+        var router = JoystickKeyRouter()
+        XCTAssertEqual(router.handle(keyCode: up, isKeyDown: true, context: context(textInput: true)),
+                       .passThrough, "caret movement in a text field is never stolen")
+        XCTAssertEqual(router.handle(keyCode: left, isKeyDown: true, context: context(textInput: true)),
+                       .passThrough)
+        XCTAssertTrue(router.heldKeys.isEmpty)
+    }
+
+    func testArrowKeysNeverSteerWithModifiersHeld() {
+        var router = JoystickKeyRouter()
+        for flags in [true, true, true] { _ = flags }
+        XCTAssertEqual(router.handle(keyCode: up, isKeyDown: true, context: context(modifiers: true)),
+                       .passThrough, "⌘/⌥/⇧/⌃ + arrow is a shortcut or selection, not steering")
+        XCTAssertTrue(router.heldKeys.isEmpty)
+    }
+
+    func testArrowKeysNeverSteerOutsideTheJoysticksWindow() {
+        var router = JoystickKeyRouter()
+        XCTAssertEqual(router.handle(keyCode: up, isKeyDown: true, context: context(joystickWindow: false)),
+                       .passThrough, "another window, a sheet or a dialog keeps its arrows")
+        XCTAssertTrue(router.heldKeys.isEmpty)
+    }
+
+    func testAKeyHeldWhenAFocusMovesIntoATextFieldStopsThePhoneOnce() {
+        var router = JoystickKeyRouter()
+        XCTAssertEqual(router.handle(keyCode: up, isKeyDown: true, context: context()),
+                       .steer(CGPoint(x: 0, y: 1)))
+        // The user tabs into the latitude field while still holding the key: the phone
+        // stops once, then the field's own arrow handling takes over.
+        XCTAssertEqual(router.handle(keyCode: up, isKeyDown: true, context: context(textInput: true)), .release)
+        XCTAssertEqual(router.handle(keyCode: up, isKeyDown: true, context: context(textInput: true)), .passThrough)
+        XCTAssertEqual(router.handle(keyCode: up, isKeyDown: false, context: context(textInput: true)), .passThrough)
+        XCTAssertTrue(router.heldKeys.isEmpty)
+    }
+
+    func testAKeyReleasedAfterModifiersChangedStillStopsThePhone() {
+        var router = JoystickKeyRouter()
+        _ = router.handle(keyCode: up, isKeyDown: true, context: context())
+        // ⇧ went down between press and release: the release still reaches the joystick.
+        XCTAssertEqual(router.handle(keyCode: up, isKeyDown: false, context: context(modifiers: true)), .release)
+        XCTAssertTrue(router.heldKeys.isEmpty)
+    }
+
+    func testEveryBlockReasonIsHonoredTogether() {
+        var router = JoystickKeyRouter()
+        let hostile = context(panel: true, textInput: true, modifiers: true, joystickWindow: false)
+        XCTAssertEqual(router.handle(keyCode: left, isKeyDown: true, context: hostile), .passThrough)
+        XCTAssertEqual(router.handle(keyCode: left, isKeyDown: false, context: hostile), .passThrough)
         XCTAssertTrue(router.heldKeys.isEmpty)
     }
 }

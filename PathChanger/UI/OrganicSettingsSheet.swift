@@ -7,6 +7,25 @@
 
 import SwiftUI
 
+/// Whether Forget may clear the selected iPhone. Forgetting while the tunnel is live —
+/// running, starting, waiting for the device, or auto-reconnecting — or while a
+/// location is still held would strand the session on a device the GUI no longer names,
+/// so the action stays disabled with the reason until the session is stopped (F-15.2).
+enum ForgetDeviceAvailability {
+    static func disabledReason(
+        tunnelRunning: Bool, tunnelStarting: Bool, waitingForDevice: Bool,
+        autoReconnecting: Bool, locationHeld: Bool
+    ) -> String? {
+        if locationHeld {
+            return "Clear the held location before forgetting this iPhone"
+        }
+        if tunnelRunning || tunnelStarting || waitingForDevice || autoReconnecting {
+            return "Stop the tunnel before forgetting this iPhone"
+        }
+        return nil
+    }
+}
+
 struct OrganicSettingsSheet: View {
     @EnvironmentObject var appState: AppState
     @EnvironmentObject var tunneldManager: TunneldManager
@@ -15,7 +34,6 @@ struct OrganicSettingsSheet: View {
     @Binding var appearanceRaw: String
 
     @AppStorage("showCoordinatesOnMap") private var showCoordinatesOnMap: Bool = true
-    @AppStorage("autoReconnectDevice") private var autoReconnect: Bool = true
     @AppStorage("keepLocationCentered") private var keepCentered: Bool = true
     @AppStorage("unitsMetric") private var unitsMetric: Bool = true
     // The map preferences (owner decision 2026-11-07): the same keys and defaults the map
@@ -146,9 +164,17 @@ struct OrganicSettingsSheet: View {
             footnote: "Location changes become active only after the device acknowledges them."
         ) {
             row("iPhone", appState.selectedDevice.map { "\($0.displayName) · iOS \($0.iosVersion)" } ?? "None selected") {
+                let forgetBlocked = ForgetDeviceAvailability.disabledReason(
+                    tunnelRunning: tunneldManager.isRunning,
+                    tunnelStarting: tunneldManager.isStarting,
+                    waitingForDevice: tunneldManager.isWaitingForDevice,
+                    autoReconnecting: appState.isTunnelAutoReconnecting,
+                    locationHeld: appState.requiresLocationQuitDecision
+                )
                 Button("Forget") { appState.selectedDevice = nil }
                     .buttonStyle(OrganicOutlineButtonStyle(tone: .accent))
-                    .disabled(appState.selectedDevice == nil)
+                    .disabled(appState.selectedDevice == nil || forgetBlocked != nil)
+                    .help(forgetBlocked ?? "Remove this iPhone from the selection")
             }
             divider
             SettingsConnectionChoiceRow(
@@ -168,8 +194,6 @@ struct OrganicSettingsSheet: View {
                 )
                 .fixedSize()
             }
-            divider
-            toggleRow("Reconnect automatically", "Re-handshake when the device or transport switches", $autoReconnect)
         }
     }
 

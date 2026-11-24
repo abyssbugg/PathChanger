@@ -90,6 +90,7 @@ struct ContentHuggingLayout: Layout {
 }
 
 struct ModeContextCard: View {
+    @AppStorage("unitsMetric") private var unitsMetric: Bool = true
     /// Where ContentView places the card in the map area: 12 pt below the location panel,
     /// on the panel's left edge, with a bottom margin so the footer never touches the
     /// window edge.
@@ -743,7 +744,7 @@ struct ModeContextCard: View {
         for index in 1..<coords.count {
             meters += RouteInterpolator.haversineDistance(from: coords[index - 1], to: coords[index])
         }
-        return meters < 1000 ? "\(Int(meters)) m" : String(format: "%.2f km", meters / 1000)
+        return DistanceUnits.formatted(meters: meters, metric: unitsMetric)
     }
 
     private var routeETA: String {
@@ -919,6 +920,14 @@ struct StopListSection: View, Equatable {
                     .disabled(rows.isEmpty)
                     .help("Save every point to Favorites")
                     .accessibilityLabel("Save every point to Favorites")
+                    Button("Import GPX…") {
+                        appState.showRouteImport = true
+                    }
+                    .buttonStyle(.plain)
+                    .font(Organic.body(11, weight: .medium))
+                    .foregroundStyle(Organic.accent700)
+                    .help("Import a GPX route file")
+                    .accessibilityLabel("Import a GPX route file")
                 }
             }
 
@@ -1386,6 +1395,22 @@ struct CardCaption: View {
         .foregroundStyle(Organic.neutral600)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// Distance readout honoring the Units preference (F-15.3): metric keeps meters and
+/// kilometers; imperial uses feet below a mile and miles at or above it.
+enum DistanceUnits {
+    static func formatted(meters: Double, metric: Bool) -> String {
+        guard meters >= 0 else { return "0 m" }
+        if metric {
+            return meters < 1000 ? "\(Int(meters)) m" : String(format: "%.2f km", meters / 1000)
+        }
+        // 1 ft = 0.3048 m; below 1000 ft (~305 m) feet read truer than fractions of a mile.
+        if meters < 304.8 {
+            return "\(Int(meters * 3.28084)) ft"
+        }
+        return String(format: "%.2f mi", meters / 1609.344)
     }
 }
 
