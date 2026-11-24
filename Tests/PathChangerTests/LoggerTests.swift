@@ -536,7 +536,7 @@ final class LogRedactionPrivacyTests: XCTestCase {
 
     func testIPAddressesAreRedacted() {
         XCTAssertEqual(
-            LogRedaction.redact("rsd at 192.168.1.10 failed"),
+            LogRedaction.redact("rsd at 192.168.1.1 failed"),
             "rsd at [redacted] failed"
         )
         XCTAssertEqual(
@@ -551,7 +551,7 @@ final class LogRedactionPrivacyTests: XCTestCase {
 
     func testMACAddressesAreRedacted() {
         XCTAssertEqual(
-            LogRedaction.redact("mac aa:bb:cc:dd:ee:ff seen"),
+            LogRedaction.redact("mac 02:00:00:00:00:ff seen"),
             "mac [redacted] seen"
         )
     }
@@ -572,7 +572,7 @@ final class LogRedactionPrivacyTests: XCTestCase {
 
     func testHomePathsAreRedacted() {
         XCTAssertEqual(
-            LogRedaction.redact("wrote /Users/alice/Library/Logs/x"),
+            LogRedaction.redact("wrote /Users/test/Library/Logs/x"),
             "wrote /Users/[redacted]/Library/Logs/x"
         )
     }

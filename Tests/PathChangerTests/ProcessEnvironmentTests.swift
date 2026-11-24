@@ -109,7 +109,7 @@ final class ProcessEnvironmentTests: XCTestCase {
     func testConfiguredEnvironmentDropsHostileInheritedVariables() {
         let env = ProcessEnvironment.configured(environment: [
             "PATH": "/evil/bin:/usr/bin",
-            "HOME": "/Users/tester",
+            "HOME": "/Users/test",
             "USER": "tester",
             "TMPDIR": "/var/folders/test/",
             "PYTHONSTARTUP": "/tmp/evil-startup.py",
@@ -162,7 +162,7 @@ final class ProcessEnvironmentTests: XCTestCase {
         }
 
         // The allowlisted essentials still pass through.
-        XCTAssertEqual(env["HOME"], "/Users/tester")
+        XCTAssertEqual(env["HOME"], "/Users/test")
         XCTAssertEqual(env["USER"], "tester")
         XCTAssertEqual(env["TMPDIR"], "/var/folders/test/")
         XCTAssertEqual(env["PATH"], ProcessEnvironment.pathString,
@@ -179,7 +179,7 @@ final class ProcessEnvironmentTests: XCTestCase {
             "TERM": "xterm-256color",
             "LOGNAME": "tester",
             "__CF_USER_TEXT_ENCODING": "0x1F5:0x0:0x0",
-            "HOME": "/Users/tester",
+            "HOME": "/Users/test",
         ])
 
         XCTAssertEqual(env["LANG"], "ja_JP.UTF-8")
@@ -189,14 +189,14 @@ final class ProcessEnvironmentTests: XCTestCase {
         XCTAssertEqual(env["TERM"], "xterm-256color")
         XCTAssertEqual(env["LOGNAME"], "tester")
         XCTAssertEqual(env["__CF_USER_TEXT_ENCODING"], "0x1F5:0x0:0x0")
-        XCTAssertEqual(env["HOME"], "/Users/tester")
+        XCTAssertEqual(env["HOME"], "/Users/test")
     }
 
     /// Python launches always get the isolation flags, even when the parent had none
     /// or tried to disable them.
     func testConfiguredEnvironmentForcesPythonIsolationFlags() {
         let env = ProcessEnvironment.configured(environment: [
-            "HOME": "/Users/tester",
+            "HOME": "/Users/test",
             "PYTHONNOUSERSITE": "0",
             "PYTHONDONTWRITEBYTECODE": "0",
         ])
@@ -215,7 +215,7 @@ final class ProcessEnvironmentTests: XCTestCase {
     /// environment is a strict subset contract, not "everything minus a denylist".
     func testConfiguredEnvironmentContainsOnlyAllowlistedKeys() {
         let env = ProcessEnvironment.configured(environment: [
-            "HOME": "/Users/tester",
+            "HOME": "/Users/test",
             "USER": "tester",
             "LOGNAME": "tester",
             "LANG": "en_US.UTF-8",
