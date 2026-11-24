@@ -106,6 +106,23 @@ final class PlaceNameResolverTests: XCTestCase {
         XCTAssertEqual(requests, [home])
     }
 
+    func testNonFiniteCoordinateDoesNotTrapOrShowAName() async {
+        // CacheKey's Int(...) conversion trapped on NaN/Inf before the finite guard.
+        let geocoder = FakeReverseGeocoder()
+        await geocoder.setResult(.success(homePlace), near: home)
+        let clock = PlaceNameTestClock()
+        let resolver = makeResolver(geocoder: geocoder, clock: clock)
+
+        resolver.update(for: LocationCoordinate(latitude: .nan, longitude: .nan))
+        await settle(resolver)
+
+        XCTAssertNil(resolver.placeName)
+        // A following valid point still resolves normally (the bad key poisoned nothing).
+        resolver.update(for: home)
+        await settle(resolver)
+        XCTAssertEqual(resolver.placeName, homeName)
+    }
+
     func testNoAppliedCoordinateShowsNoName() async {
         let geocoder = FakeReverseGeocoder()
         await geocoder.setResult(.success(homePlace), near: home)
