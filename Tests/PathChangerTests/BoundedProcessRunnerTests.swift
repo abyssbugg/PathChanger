@@ -97,4 +97,64 @@ final class BoundedProcessRunnerTests: XCTestCase {
         let result = await task.value
         XCTAssertEqual(result.termination, .exited(0))
     }
+
+    // MARK: - Separated streams (F-08)
+
+    /// JSON protocols and version probes parse stdout; stderr warnings must never
+    /// contaminate it. `run` merges the streams for diagnostics display; the separated
+    /// variant keeps them apart under the same bounds.
+    func testSeparatedStreamsKeepStdoutAndStderrApart() async {
+        let result = await BoundedProcessRunner(timeout: 5)
+            .runSeparatingStreams(
+                executable: "/bin/sh",
+                arguments: ["-c", "printf 'out-data'; printf 'err-data' >&2"]
+            )
+        XCTAssertEqual(result.termination, .exited(0))
+        XCTAssertTrue(result.succeeded)
+        XCTAssertEqual(result.stdout, "out-data")
+        XCTAssertEqual(result.stderr, "err-data")
+    }
+
+    func testSeparatedStreamsReportNonZeroExit() async {
+        let result = await BoundedProcessRunner(timeout: 5)
+            .runSeparatingStreams(
+                executable: "/bin/sh",
+                arguments: ["-c", "echo out; echo err >&2; exit 3"]
+            )
+        XCTAssertEqual(result.termination, .exited(3))
+        XCTAssertFalse(result.succeeded)
+        XCTAssertEqual(result.stdout, "out\n")
+        XCTAssertEqual(result.stderr, "err\n")
+    }
+
+    func testSeparatedStreamsDeadlineStopsAHungProcess() async {
+        let started = Date()
+        let result = await BoundedProcessRunner(timeout: 0.5)
+            .runSeparatingStreams(executable: "/bin/sleep", arguments: ["30"])
+        XCTAssertEqual(result.termination, .timedOut)
+        XCTAssertFalse(result.succeeded)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 5)
+    }
+
+    func testSeparatedStreamsMissingExecutableIsALaunchFailure() async {
+        let result = await BoundedProcessRunner(timeout: 5)
+            .runSeparatingStreams(executable: "/nonexistent/tmp_rovodev_no_such_binary", arguments: [])
+        guard case .launchFailed = result.termination else {
+            return XCTFail("expected a launch failure, got \(result.termination)")
+        }
+        XCTAssertFalse(result.succeeded)
+    }
+
+    /// A chatty stderr must not deadlock or starve the stdout read: both pipes drain
+    /// concurrently under the deadline.
+    func testSeparatedStreamsDrainBothPipesUnderLoad() async {
+        let result = await BoundedProcessRunner(timeout: 15)
+            .runSeparatingStreams(
+                executable: "/bin/sh",
+                arguments: ["-c", "head -c 300000 /dev/zero | tr '\\0' 'o'; head -c 300000 /dev/zero | tr '\\0' 'e' >&2"]
+            )
+        XCTAssertEqual(result.termination, .exited(0))
+        XCTAssertEqual(result.stdout.count, 300_000)
+        XCTAssertEqual(result.stderr.count, 300_000)
+    }
 }
