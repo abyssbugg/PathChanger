@@ -317,7 +317,7 @@ class RouteLibraryManager: ObservableObject {
             }
 
             let route = SavedRoute(
-                name: gpx.name.isEmpty ? name : gpx.name,
+                name: (gpx.name.isEmpty || gpx.name == GPXParser.defaultName) ? name : gpx.name,
                 description: gpx.description,
                 coordinates: coords
             )

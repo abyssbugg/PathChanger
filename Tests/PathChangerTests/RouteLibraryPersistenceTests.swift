@@ -75,16 +75,17 @@ final class RouteLibraryStorageLocationTests: XCTestCase {
     }
 
     func testAnUnmigratableLegacyStoreKeepsServingFromItsOwnLocation() throws {
-        // A directory where the file should be: exists, but cannot be moved or copied
-        // onto the file URL, so the library must keep using the legacy path rather than
-        // silently start empty.
-        try FileManager.default.createDirectory(
-            at: legacy.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: legacy, withIntermediateDirectories: false)
+        // Legacy data exists but Application Support cannot be created — a file sits
+        // where its directory should be, so move and copy both fail. The library must
+        // keep using the location the data already lives in rather than silently
+        // start empty.
+        try makeFile(legacy, contents: "[{\"legacy\":true}]")
+        try makeFile(appSupport.deletingLastPathComponent(), contents: "not a directory")
         let resolved = RouteLibraryManager.resolveStorageLocation(
             appSupport: appSupport, legacy: legacy, fileManager: .default)
         XCTAssertEqual(resolved, legacy,
                        "when migration is impossible the data's own location wins")
+        XCTAssertEqual(try String(contentsOf: legacy, encoding: .utf8), "[{\"legacy\":true}]")
     }
 }
 

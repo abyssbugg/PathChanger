@@ -225,6 +225,9 @@ class GPXParser: NSObject {
     static let maximumTextLength = 65_536
     /// Deepest XML nesting accepted; legitimate GPX nests a handful of levels (F-16).
     static let maximumElementDepth = 256
+    /// Placeholder name used when the document carries no `<name>` element, so
+    /// callers can tell "no name supplied" apart from a real embedded name.
+    static let defaultName = "Untitled"
     let maximumFileBytes: Int
     let maximumPointCount: Int
     private var pointCount = 0
@@ -301,7 +304,7 @@ class GPXParser: NSObject {
         let startTime = CFAbsoluteTimeGetCurrent()
         let startMemory = getMemoryUsage()
 
-        currentGPX = GPXFile(name: "Untitled")
+        currentGPX = GPXFile(name: GPXParser.defaultName)
         currentTrack = nil
         currentSegment = nil
         currentRoute = nil
