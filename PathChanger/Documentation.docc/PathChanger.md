@@ -61,7 +61,7 @@ Unknown future iOS versions are evaluated by capability rather than rejected by 
 ### Configuration
 
 - ``AppSettings``
-- ``Constants``
+- ``AppConstants``
 
 ### Reliability & Monitoring
 

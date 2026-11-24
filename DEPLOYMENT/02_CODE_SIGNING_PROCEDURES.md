@@ -137,10 +137,15 @@ codesign --deep \
   ./build/PathChanger.app
 
 # Option B: Using notarytool with code-sign option
-notarytool submit \
+# Credentials come from a keychain profile — never pass secrets on argv
+# (they are visible to every local process via `ps`).
+notarytool store-credentials "pathchanger-notary" \
   --apple-id your-apple-id@example.com \
   --team-id XXXXXXXXXX \
-  --password app-specific-password \
+  --password <app-specific-password-entered-interactively>
+
+notarytool submit \
+  --keychain-profile pathchanger-notary \
   ./PathChanger.app
 ```
 
@@ -193,10 +198,10 @@ ditto -c -k --keepParent \
 
 ```bash
 # Using notarytool (newer, recommended - Xcode 13.1+)
+# --keychain-profile reads the stored credentials; --password on argv is
+# prohibited because argv is world-readable via `ps`.
 notarytool submit PathChanger.dmg \
-  --apple-id your-email@example.com \
-  --team-id XXXXXXXXXX \
-  --password app-specific-password \
+  --keychain-profile pathchanger-notary \
   --wait
 
 # Output example:
@@ -211,15 +216,11 @@ notarytool submit PathChanger.dmg \
 ```bash
 # Get submission info
 notarytool info 12345678-1234-1234-1234-123456789012 \
-  --apple-id your-email@example.com \
-  --team-id XXXXXXXXXX \
-  --password app-specific-password
+  --keychain-profile pathchanger-notary
 
 # Download detailed log
 notarytool log 12345678-1234-1234-1234-123456789012 \
-  --apple-id your-email@example.com \
-  --team-id XXXXXXXXXX \
-  --password app-specific-password \
+  --keychain-profile pathchanger-notary \
   > notarization-log.json
 
 # Review for any issues
@@ -259,13 +260,15 @@ For CI/CD environments, use this script:
 ```bash
 #!/bin/zsh
 # notarize.sh - Automated notarization script
+# Credentials come from a keychain profile created once via:
+#   notarytool store-credentials "pathchanger-notary" \
+#     --apple-id <id> --team-id <team> --password <app-specific-password>
+# The password is NEVER a script argument — argv is world-readable via `ps`.
 
 set -e
 
 APP_PATH="${1:?Error: App path required}"
-APPLE_ID="${2:?Error: Apple ID required}"
-TEAM_ID="${3:?Error: Team ID required}"
-PASSWORD="${4:?Error: App-specific password required}"
+PROFILE="${2:-pathchanger-notary}"
 
 # Create DMG
 echo "Creating DMG..."
@@ -277,9 +280,7 @@ hdiutil create -volname PathChanger \
 # Submit for notarization with --wait flag (blocks until complete)
 echo "Submitting for notarization..."
 SUBMISSION=$(notarytool submit PathChanger.dmg \
-  --apple-id "$APPLE_ID" \
-  --team-id "$TEAM_ID" \
-  --password "$PASSWORD" \
+  --keychain-profile "$PROFILE" \
   --wait 2>&1)
 
 echo "$SUBMISSION"
@@ -301,9 +302,7 @@ if [ "$STATUS" = "Accepted" ]; then
     # Get log
     echo "Downloading log..."
     notarytool log "$REQUEST_ID" \
-      --apple-id "$APPLE_ID" \
-      --team-id "$TEAM_ID" \
-      --password "$PASSWORD" \
+      --keychain-profile "$PROFILE" \
       > notarization-log.json
     
     # Staple ticket
@@ -321,7 +320,8 @@ fi
 Usage:
 ```bash
 chmod +x notarize.sh
-./notarize.sh ./build/PathChanger.app user@example.com XXXXXXXXXX "app-specific-password"
+./notarytool-store-credentials-first   # one-time: store the keychain profile
+./notarize.sh ./build/PathChanger.app pathchanger-notary
 ```
 
 ---
@@ -366,9 +366,7 @@ codesign -dv --verbose=4 PathChanger.app 2>&1 | grep -i runtime
 **Status check:**
 ```bash
 notarytool info REQUEST_ID \
-  --apple-id your-email@example.com \
-  --team-id XXXXXXXXXX \
-  --password password
+  --keychain-profile pathchanger-notary
 ```
 
 ---

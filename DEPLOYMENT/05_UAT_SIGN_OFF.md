@@ -70,10 +70,10 @@ This document serves as the sign-off sheet for User Acceptance Testing of PathCh
   - Result: ______________
 
 ### Code Quality Verification
-- [ ] Codacy analysis completed
-  - Issues found: ______________
-  - Security issues: ______________
-  - Quality score: ______________
+- [ ] CI gates green on the release commit
+  - config-validation (lockfile/wrapper/release-config validators): YES / NO
+  - security-scan incl. `scripts/check-sensitive-data.py`: YES / NO
+  - test suite + coverage thresholds: YES / NO
 
 - [ ] No compilation warnings
   - Result: ______________

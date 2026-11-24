@@ -1,6 +1,6 @@
 # AGENT_LOG — retired AGENTS.md entries
 
-History retired from `AGENTS.md` per its continuity rule ("retire completed entries here; never delete history silently"). Entries are preserved verbatim as they stood when retired, grouped by retirement date and source section. Newest first.
+History retired from `AGENTS.md` per its continuity rule ("retire completed entries here; never delete history silently"). Entries are preserved verbatim as they stood when retired — except real device/network/personal identifiers, which were sanitized to documentation-safe synthetics under F-17 — grouped by retirement date and source section. Newest first.
 
 ---
 
