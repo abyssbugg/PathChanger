@@ -17,7 +17,7 @@ PathChanger is a macOS application that enables GPS location spoofing on trusted
 ### Requirements
 
 - macOS 14.0 or later
-- An unlocked, trusted iOS 17+ device with Developer Mode enabled
+- An unlocked, trusted iOS 17-or-later device with Developer Mode enabled
 - PathChanger-managed Python runtime (bootstrapped by the app itself)
 
 ### iOS Compatibility
