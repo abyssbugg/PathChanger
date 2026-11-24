@@ -822,7 +822,6 @@ class AppState: ObservableObject, LocationTerminationHandling {
         set { device.isWiFiTransportAvailable = newValue }
     }
     // MARK: Shared Managers
-    let simulationEngine: SimulationEngine
     let errorHandler: ErrorHandler
     let locationSessionCoordinator: LocationSessionCoordinator
 
@@ -1099,7 +1098,6 @@ class AppState: ObservableObject, LocationTerminationHandling {
             errorHandler: sharedErrorHandler,
             settingsDefaults: stopTravelSettingsDefaults
         )
-        self.simulationEngine = SimulationEngine(locationBridge: sharedBridge)
         if usesScriptedInjector {
 #if DEBUG
             sessionCoordinator.connectionReady(ScriptedLocationInjector.sessionIdentity)
@@ -1163,13 +1161,15 @@ class AppState: ObservableObject, LocationTerminationHandling {
 
         device.onDeviceSelected = { [weak self] selected in
             guard let self else { return }
-            simulationEngine.setDevice(selected)
             self.stopTunnelReconnectIfAnotherPhoneIsSelected(selected)
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 if await self.restorePublishedManagedLocationSession(for: selected) {
                     return
                 }
+                // The selection may have moved on during the restore probe: only the
+                // phone still selected may publish a ready session.
+                guard self.selectedDevice?.id == selected.id else { return }
 
                 let transport: LocationTransport = selected.connectionType == .usb ? .usb : .wifi
                 let endpointClass: LocationEndpointClass = .unresolved
@@ -1592,7 +1592,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
                 managedLocationSessionSource.discardInheritedHeldSessions()
                 locationClearTask = nil
             }
-            let producers = [simulationTask, joystickTask, joystickStartTask, locationRecoveryTask, automaticReconnectTask].compactMap { $0 }
+            let producers = [simulationTask, joystickTask, joystickStartTask, locationRecoveryTask, automaticReconnectTask, locationReapplyTask].compactMap { $0 }
             let applications = Array(applicationTasks.values)
             producers.forEach { $0.cancel() }
             applications.forEach { $0.cancel() }
@@ -1619,6 +1619,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
             joystickTask = nil
             joystickDeliveryID = nil
             locationRecoveryTask = nil
+            locationReapplyTask = nil
             simulation.isSimulating = false
             simulation.isPaused = false
             simulation.resetJoystick()
@@ -2113,6 +2114,13 @@ class AppState: ObservableObject, LocationTerminationHandling {
                 statusMessage = "Location update queued; awaiting acknowledgement"
                 return nil
             }
+            if result == .clearingInProgress {
+                // A Clear owns the location dimension: this receipt changes nothing and
+                // the Clear's own outcome decides what the GUI shows. No rejection text.
+                Logger.info("[Apply] Receipt arrived while Clear was in progress (\(mode)); ignored", category: .session)
+                pendingApplications.removeValue(forKey: request.id)
+                return nil
+            }
 
             Logger.error(
                 "[Apply] Receipt rejected (\(mode)): \(String(describing: result)); " +
@@ -2512,14 +2520,24 @@ class AppState: ObservableObject, LocationTerminationHandling {
     func stopSimulation() async {
         simulationTask?.cancel()
         joystickTask?.cancel()
+        // A joystick start still in flight must not apply its start point after Stop.
+        joystickStartTask?.cancel()
         simulationTask = nil
         routePlaybackID = nil
         joystickTask = nil
+        joystickStartTask = nil
 
         isPaused = false
         isSimulating = false
         joystickDirection = .zero
-        locationSessionCoordinator.completeMovement()
+        // Only a movement that was actually running may complete: completing from
+        // .idle fabricated a finished run the GUI then showed as done.
+        switch locationSessionCoordinator.state.movement {
+        case .moving, .paused:
+            locationSessionCoordinator.completeMovement()
+        case .idle, .completed:
+            break
+        }
         if route.playbackState.isActive {
             route.pausePlayback()
         }
@@ -2559,6 +2577,27 @@ class AppState: ObservableObject, LocationTerminationHandling {
     /// `startSimulation`, which is invoked by the explicit Move action.
     func stageLocation(_ coordinate: LocationCoordinate, for mode: AppMode) {
         guard coordinate.isValid else { return }
+        // Mode and capacity guards run before any planning state mutates: a rejected
+        // click must not retarget the staged point or the coordinator's desired
+        // location (a stale desired location is what Move would apply).
+        switch mode {
+        case .jump:
+            guard !isRouteMovementActive else { return }
+            guard currentRoute.count < mode.maxStops else {
+                statusMessage = "Jump holds 12 stops"
+                return
+            }
+        case .twospot:
+            guard !isRouteMovementActive else { return }
+        case .route:
+            guard !isRouteMovementActive else { return }
+            guard currentRoute.count < mode.maxStops else {
+                statusMessage = "Multi-spot holds 24 stops"
+                return
+            }
+        case .teleport, .settings, .joystick:
+            break
+        }
         targetLocation = coordinate
         if let locationMode = mode.locationMode {
             locationSessionCoordinator.select(coordinate, mode: locationMode)
@@ -2573,18 +2612,11 @@ class AppState: ObservableObject, LocationTerminationHandling {
         case .jump:
             // Adding a stop never interrupts a Jump: each Move applies one hop.
             // (`isSimulating` is true after ANY applied location, so the old guard
-            // silently dropped every stop clicked after a Teleport.) A route that
-            // another mode is playing must not change under it.
-            guard !isRouteMovementActive else { return }
-            guard currentRoute.count < mode.maxStops else {
-                statusMessage = "Jump holds 12 stops"
-                return
-            }
+            // silently dropped every stop clicked after a Teleport.)
             addRouteWaypoint(coordinate)
         case .twospot:
             // Two endpoints (PRODUCT_REQUIREMENTS 3.3): the first click is the start,
             // the second the destination; later clicks move the destination.
-            guard !isRouteMovementActive else { return }
             if currentRoute.count >= 2 {
                 route.removeLastWaypoint()
             }
@@ -2600,11 +2632,6 @@ class AppState: ObservableObject, LocationTerminationHandling {
                 statusMessage = "Start spot set: click the destination"
             }
         case .route:
-            guard !isRouteMovementActive else { return }
-            guard currentRoute.count < mode.maxStops else {
-                statusMessage = "Multi-spot holds 24 stops"
-                return
-            }
             addRouteWaypoint(coordinate)
         case .joystick:
             routeProgress = 0
@@ -3256,20 +3283,28 @@ class AppState: ObservableObject, LocationTerminationHandling {
         joystickTask = Task { @MainActor [weak self] in
             guard let self else { return }
             while !Task.isCancelled, self.joystickDeliveryID == deliveryID {
+                // Ticks are scheduled against a monotonic deadline, not a full sleep
+                // after each round trip: an apply taking 30 ms of a 100 ms interval
+                // sleeps only the remaining 70 ms, so the delivered rate stays ~interval
+                // regardless of helper latency (the Stop travel loop's pattern).
+                let tickBegan = Date()
+                func sleepRemainder() async {
+                    await self.routeDelay(max(0, interval - Date().timeIntervalSince(tickBegan)))
+                }
                 guard !self.isPaused else {
-                    await self.routeDelay(interval)
+                    await sleepRemainder()
                     continue
                 }
                 var direction = self.joystickDirection
                 guard hypot(direction.x, direction.y) >= JoystickMovement.deadZone else {
-                    await self.routeDelay(interval)
+                    await sleepRemainder()
                     continue
                 }
                 if self.smoothTurns {
                     direction = self.smoothedDirection(direction)
                 }
                 guard let acknowledged = self.locationSessionCoordinator.state.lastAcknowledgedReceipt?.coordinate else {
-                    await self.routeDelay(interval)
+                    await sleepRemainder()
                     continue
                 }
                 let next = JoystickMovement.nextCoordinate(
@@ -3285,12 +3320,12 @@ class AppState: ObservableObject, LocationTerminationHandling {
                     }
                     if receipt == nil,
                        case .ready = self.locationSessionCoordinator.state.connection {
-                        await self.routeDelay(interval)
+                        await sleepRemainder()
                         continue
                     }
                     guard self.locationSessionCoordinator.state.connection.isReady else { break }
                 }
-                await self.routeDelay(interval)
+                await sleepRemainder()
             }
             if self.joystickDeliveryID == deliveryID {
                 self.joystickTask = nil
