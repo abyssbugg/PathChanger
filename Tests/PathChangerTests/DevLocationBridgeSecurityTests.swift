@@ -384,19 +384,60 @@ final class DevLocationBridgeSecurityTests: XCTestCase {
     }
 
     func testAllAllowedFlagsAreAccepted() {
-        // Test each allowed flag is accepted
-        let flags = ["-m", "--udid", "--rsd", "--no-color", "--", "-h", "--help"]
-        for flag in flags {
-            let args: [String]
-            if flag == "-m" {
-                args = ["-m", "pymobiledevice3", "developer", "dvt", "ls"]
-            } else if flag == "--" {
-                args = ["-m", "pymobiledevice3", "developer", "dvt", "simulate-location", "set", "--udid", "00008030001234567890123456789012345678ab", "--", "35.0", "139.0"]
-            } else {
-                args = ["-m", "pymobiledevice3", "developer", "dvt", "ls", flag, "00008030001234567890123456789012345678ab"]
-            }
+        // Test each allowed flag is accepted, with the arity its real form requires:
+        // --udid takes a UDID, --rsd takes an IPv6 address and a port, and the
+        // boolean/help flags take none (-h/--help must be terminal).
+        let udid = "00008030001234567890123456789012345678ab"
+        let cases: [(flag: String, args: [String])] = [
+            ("-m", ["-m", "pymobiledevice3", "developer", "dvt", "ls"]),
+            ("--udid", ["-m", "pymobiledevice3", "developer", "dvt", "ls", "--udid", udid]),
+            ("--rsd", ["-m", "pymobiledevice3", "developer", "dvt", "ls", "--rsd", "fe80::1", "62078"]),
+            ("--no-color", ["-m", "pymobiledevice3", "developer", "dvt", "ls", "--no-color", "--udid", udid]),
+            ("--", ["-m", "pymobiledevice3", "developer", "dvt", "simulate-location", "set", "--udid", udid, "--", "35.0", "139.0"]),
+            ("-h", ["-m", "pymobiledevice3", "developer", "dvt", "ls", "-h"]),
+            ("--help", ["-m", "pymobiledevice3", "developer", "dvt", "ls", "--help"]),
+        ]
+        for (flag, args) in cases {
             XCTAssertNoThrow(try SubprocessCommandValidator.validateCommandStructure(args), "Flag \(flag) should be allowed")
         }
+    }
+
+    func testFlagPayloadAndArityAreValidated() {
+        let udid = "00008030001234567890123456789012345678ab"
+        let prefix = ["-m", "pymobiledevice3", "developer", "dvt", "simulate-location", "set"]
+
+        // --flag=value payloads are checked, not just the flag name.
+        XCTAssertNoThrow(try SubprocessCommandValidator.validateCommandStructure(
+            prefix + ["--udid=\(udid)", "--", "35.0", "139.0"]))
+        XCTAssertThrowsError(try SubprocessCommandValidator.validateCommandStructure(
+            prefix + ["--udid=not-a-udid", "--", "35.0", "139.0"]))
+        XCTAssertThrowsError(try SubprocessCommandValidator.validateCommandStructure(
+            prefix + ["--rsd=fe80::1", "--", "35.0", "139.0"]))
+        XCTAssertThrowsError(try SubprocessCommandValidator.validateCommandStructure(
+            prefix + ["--no-color=yes", "--udid", udid, "--", "35.0", "139.0"]))
+
+        // Separate-token arity: --udid needs exactly one UDID value.
+        XCTAssertThrowsError(try SubprocessCommandValidator.validateCommandStructure(
+            prefix + ["--udid"]))
+        XCTAssertThrowsError(try SubprocessCommandValidator.validateCommandStructure(
+            prefix + ["--udid", "62078", "--", "35.0", "139.0"]))
+        XCTAssertThrowsError(try SubprocessCommandValidator.validateCommandStructure(
+            prefix + ["--udid", "--rsd", "fe80::1", "62078", "--", "35.0", "139.0"]))
+
+        // --rsd needs an IPv6 address and a port — a UDID is neither.
+        XCTAssertThrowsError(try SubprocessCommandValidator.validateCommandStructure(
+            prefix + ["--rsd", udid, "62078", "--", "35.0", "139.0"]))
+        XCTAssertThrowsError(try SubprocessCommandValidator.validateCommandStructure(
+            prefix + ["--rsd", "fe80::1", "--", "35.0", "139.0"]))
+        XCTAssertThrowsError(try SubprocessCommandValidator.validateCommandStructure(
+            prefix + ["--rsd", "fe80::1", "70000", "--", "35.0", "139.0"]))
+
+        // -h/--help take no arguments and must be terminal: `-h <UDID>` is not a
+        // real invocation shape.
+        XCTAssertThrowsError(try SubprocessCommandValidator.validateCommandStructure(
+            ["-m", "pymobiledevice3", "developer", "dvt", "ls", "-h", udid]))
+        XCTAssertThrowsError(try SubprocessCommandValidator.validateCommandStructure(
+            ["-m", "pymobiledevice3", "developer", "dvt", "ls", "--help", "--udid", udid]))
     }
 
     func testAllAllowedSubcommandsAreAccepted() {
