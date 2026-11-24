@@ -14,7 +14,7 @@
 //  `RouteInterpolator` returns 0 for invalid input, whereas `RouteRecorder` assumes it has
 //  already filtered). Validate before calling if the result matters.
 //
-//  Note: `MapService` and `GPXParser` use `CLLocation.distance(from:)` instead, which is
+//  Note: `GPXParser` uses `CLLocation.distance(from:)` instead, which is
 //  ellipsoidal rather than spherical and therefore returns slightly different values for
 //  the same pair of points. Unifying those two is tracked separately.
 //

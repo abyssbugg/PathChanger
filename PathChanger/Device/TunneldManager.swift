@@ -437,6 +437,7 @@ enum TunnelProcessTerminator {
         let pipe = Pipe()
         process.executableURL = URL(fileURLWithPath: "/bin/ps")
         process.arguments = ["-o", "command=", "-p", String(pid)]
+        process.environment = ProcessEnvironment.configured()
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
         defer { try? pipe.fileHandleForReading.close() }

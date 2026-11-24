@@ -34,12 +34,11 @@ import Foundation
 /// ## Example
 ///
 /// ```swift
-/// let engine = SimulationEngine()
-/// engine.speed = .cycling
+/// let speed = SimulationSpeed.cycling
 ///
 /// // Get speed information
-/// print("Speed: \(engine.speed.metersPerSecond) m/s")
-/// print("Updates every: \(engine.speed.updateInterval) seconds")
+/// print("Speed: \(speed.metersPerSecond) m/s")
+/// print("Updates every: \(speed.updateInterval) seconds")
 /// ```
 enum SimulationSpeed: String, CaseIterable, Identifiable {
     case walking = "Walking"

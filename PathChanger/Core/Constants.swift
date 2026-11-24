@@ -98,15 +98,6 @@ enum AppConstants {
 
         /// Maximum command timeout (seconds)
         static let commandTimeoutMax: TimeInterval = 120.0
-
-        /// Default tunnel timeout (seconds)
-        static let defaultTunnelTimeout: TimeInterval = 45.0
-
-        /// Minimum tunnel timeout (seconds)
-        static let tunnelTimeoutMin: TimeInterval = 15.0
-
-        /// Maximum tunnel timeout (seconds)
-        static let tunnelTimeoutMax: TimeInterval = 180.0
     }
 
     // MARK: - Tunnel Configuration

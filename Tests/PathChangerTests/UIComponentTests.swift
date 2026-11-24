@@ -600,28 +600,17 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertLessThanOrEqual(timeout, 60.0)
     }
 
-    func testDefaultTunnelTimeout() {
-        let settings = AppSettings.shared
-        let timeout = settings.tunnelTimeout
-
-        // Should be within valid range
-        XCTAssertGreaterThan(timeout, 0)
-        XCTAssertLessThanOrEqual(timeout, 120.0)
-    }
-
     func testResetToDefaults() {
         let settings = AppSettings.shared
 
         // Modify values
         settings.commandTimeout = 5.0
-        settings.tunnelTimeout = 10.0
 
         // Reset
         settings.resetToDefaults()
 
         // Should be reset to defaults
         XCTAssertEqual(settings.commandTimeout, AppConstants.Timeout.defaultCommandTimeout)
-        XCTAssertEqual(settings.tunnelTimeout, AppConstants.Timeout.defaultTunnelTimeout)
     }
 }
 
