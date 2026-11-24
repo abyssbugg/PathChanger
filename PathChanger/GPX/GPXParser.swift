@@ -187,6 +187,7 @@ enum GPXParserError: Error, LocalizedError {
     case fileTooLarge(bytes: Int, limit: Int)
     case tooManyPoints(limit: Int)
     case invalidCoordinate(element: String, line: Int, reason: String)
+    case notRegularFile
 
     var errorDescription: String? {
         switch self {
@@ -203,6 +204,7 @@ enum GPXParserError: Error, LocalizedError {
             return "GPX file has more than \(limit) points"
         case .invalidCoordinate(let element, let line, let reason):
             return "Invalid coordinate in <\(element)> on line \(line): \(reason)"
+        case .notRegularFile: return "GPX path is not a regular file"
         }
     }
 }
@@ -218,6 +220,11 @@ class GPXParser: NSObject {
     /// Most points (waypoints, track and route points together) one file may hold;
     /// parsing stops at the first point past it.
     static let maximumPointCount = 200_000
+    /// Largest single text element kept (name, desc, author, time, ele): bounded so a
+    /// hostile document cannot grow memory without limit (F-16).
+    static let maximumTextLength = 65_536
+    /// Deepest XML nesting accepted; legitimate GPX nests a handful of levels (F-16).
+    static let maximumElementDepth = 256
     let maximumFileBytes: Int
     let maximumPointCount: Int
     private var pointCount = 0
@@ -248,6 +255,8 @@ class GPXParser: NSObject {
     private var elementStack: [String] = []
     private var currentAttributes: [String: String] = [:]
     private var currentText: String = ""
+    /// Length of `currentText`; kept separately so the cap check is O(1) per chunk (F-16).
+    private var currentTextLength = 0
     private var parseError: Error?
 
     // ISO8601 date formatters for GPX timestamps (primary with fractional seconds, fallback without)
@@ -298,6 +307,7 @@ class GPXParser: NSObject {
         currentRoute = nil
         currentElement = ""
         currentText = ""
+        currentTextLength = 0
         elementStack = []
         parseError = nil
         pointCount = 0
@@ -347,7 +357,13 @@ class GPXParser: NSObject {
     /// before it is read; the read itself stops one byte past the limit (a file that grew
     /// meanwhile is refused too).
     func parse(fileURL: URL) throws -> GPXFile {
-        let size = try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize
+        // Special files — directories, devices, FIFOs — are refused from their type
+        // before any read: FileHandle on a FIFO would block waiting for a writer (F-16).
+        let values = try? fileURL.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+        if values?.isRegularFile == false {
+            throw GPXParserError.notRegularFile
+        }
+        let size = values?.fileSize
         if let size, size > maximumFileBytes {
             throw GPXParserError.fileTooLarge(bytes: size, limit: maximumFileBytes)
         }
@@ -380,6 +396,16 @@ extension GPXParser: XMLParserDelegate {
         elementStack.append(currentElement)
         currentAttributes = attributeDict
         currentText = ""
+        currentTextLength = 0
+
+        // Legitimate GPX nests a handful of levels; deeper input is refused before the
+        // stack or any per-element state can grow without bound (F-16).
+        guard elementStack.count <= Self.maximumElementDepth else {
+            parseError = GPXParserError.parseError(
+                "XML nesting exceeds \(Self.maximumElementDepth) levels")
+            parser.abortParsing()
+            return
+        }
 
         switch currentElement {
         case "gpx":
@@ -415,7 +441,17 @@ extension GPXParser: XMLParserDelegate {
     }
 
     func parser(_ parser: XMLParser, foundCharacters string: String) {
-        currentText += string
+        // Text accumulation stops at maximumTextLength: the kept prefix is enough for
+        // name/desc/author and a hostile element cannot grow memory without limit (F-16).
+        let remaining = Self.maximumTextLength - currentTextLength
+        guard remaining > 0 else { return }
+        if string.count <= remaining {
+            currentText += string
+            currentTextLength += string.count
+        } else {
+            currentText += string.prefix(remaining)
+            currentTextLength = Self.maximumTextLength
+        }
     }
 
     func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
@@ -526,6 +562,7 @@ extension GPXParser: XMLParserDelegate {
         }
 
         currentText = ""
+        currentTextLength = 0
     }
 
     private var lastWaypointIndex: Int? {
