@@ -6,9 +6,18 @@
 
 # PathChanger Deployment and Acceptance
 
+> **Remediation update (2026-11):** the production-remediation program hardened the
+> packaging path. `build-app-bundle.sh` is now fail-closed (`REQUIRE_PRODUCTION_SIGNING=1`
+> rejects ad-hoc/empty identities and makes signing/verification fatal — this is the
+> path `release.yml`/`release-validation.yml` use), `install.sh` is non-destructive
+> (build → verify → backup → restore, never deletes the installed app up front), and
+> `build.sh`/`install.sh` are local-only conveniences not invoked by any release
+> workflow. The supported release path is a published GitHub release (`v*` tag) →
+> `release.yml` (signed, notarized, stapled, Sparkle-signed DMG + appcast).
+
 ## Current status
 
-**Not release-ready.** Automated tests are necessary but do not replace physical USB/Wi-Fi acceptance, visual review, signing, notarization, or owner sign-off. Historical performance numbers and unchecked templates are not release evidence.
+**Not release-ready / NOT PRODUCTION READY.** Automated tests are necessary but do not replace physical USB/Wi-Fi acceptance, visual review, signing, notarization, or owner sign-off. Stage 2 device-acceptance gates G1–G3 are **not passed** (owner decision 2026-11-23: close with the Wi-Fi discovery visibility limitation documented). Historical performance numbers and unchecked templates are not release evidence.
 
 ## Safety rules
 
@@ -22,17 +31,14 @@
 
 ## Artifact construction
 
-`build-app-bundle.sh` constructs and retains an app bundle under `APP_BUNDLE_BUILD_ROOT`, defaulting to `build`. It does not install, launch, or delete global applications.
+Supported build paths, in order of authority:
 
-```bash
-APP_BUNDLE_BUILD_ROOT="$PWD/build" ./build-app-bundle.sh
-```
-
-Installation is separate and explicit:
-
-```bash
-./install.sh
-```
+1. **Release workflow (production):** publish a GitHub release with a `vMAJOR.MINOR.PATCH` tag matching `Info.plist`. `release.yml` validates config/lockfiles/wrapper parity, requires all signing+notarization+Sparkle secrets (fail-closed), builds via `swift build -c release` + `build-app-bundle.sh` under `REQUIRE_PRODUCTION_SIGNING=1`, verifies bundle hygiene, creates and notarizes/staples the DMG, Sparkle-signs it, and generates `appcast.xml`.
+2. **Local development:** Xcode (`PathChanger.xcodeproj`, regenerated from `project.yml` via XcodeGen) or FlowDeck for agent-driven builds/tests/runs — Debug, Release, and the `ReleaseTesting` test configuration.
+3. **Local convenience scripts (owner-run, never a release artifact):**
+   - `./build.sh` — ad-hoc-signed bundle into `dist/` for local use.
+   - `./build-app-bundle.sh` — fail-closed bundler; without `REQUIRE_PRODUCTION_SIGNING=1` it produces ad-hoc dev builds only (not publishable).
+   - `./install.sh` — non-destructive local install to `/Applications` (build → verify → backup → restore).
 
 Agent-driven Apple builds, tests, launches, logs, and UI automation must use FlowDeck.
 ## Required gates

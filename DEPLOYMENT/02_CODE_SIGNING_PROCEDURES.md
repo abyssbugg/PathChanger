@@ -1,5 +1,17 @@
 # PathChanger Code Signing & Notarization Procedures
 
+> **Status note (2026-11, production remediation F-21/F-22):** the supported
+> production signing path is `.github/workflows/release.yml` — it fails closed on
+> missing secrets, imports the Developer ID certificate into a hardened temporary
+> keychain, builds via `build-app-bundle.sh` under `REQUIRE_PRODUCTION_SIGNING=1`,
+> notarizes and staples the DMG, verifies Gatekeeper/spctl, and Sparkle-signs the
+> artifact. The manual steps below are reference material for the owner; they are
+> not the release path and ad-hoc (`codesign -s -`) output is never a release
+> artifact. PathChanger is **deliberately unsandboxed** (owner decision): the only
+> entitlement in `Resources/PathChanger.entitlements` is
+> `com.apple.security.cs.allow-jit = false`, and `ENABLE_HARDENED_RUNTIME=YES`
+> applies to the Release configuration only.
+
 ## Table of Contents
 1. [Development Signing](#development-signing)
 2. [Distribution Signing](#distribution-signing)
@@ -65,57 +77,50 @@ security find-identity -v -p codesigning | grep "Developer ID Application"
 # A1B2C3D4E5F6G7H8I9J0 "Developer ID Application: Your Name (XXXXXXXXXX)"
 ```
 
-### Step 3: Update Entitlements for Distribution
+### Step 3: Entitlements for Distribution
 
-Edit `Resources/PathChanger.entitlements`:
+The authoritative file is `Resources/PathChanger.entitlements` (referenced by
+`CODE_SIGN_ENTITLEMENTS` in `project.yml`; it is **not** copied into the bundle's
+resource payload). Its current, deliberate contents are:
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" 
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
   "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <!-- Hardened Runtime (REQUIRED for notarization) -->
-    <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
-    <false/>
-    
-    <!-- Allow JIT if using Python/runtime compilation -->
+    <!-- JIT Compilation: DISABLED (hardened-runtime entitlement; the app is
+         deliberately UNSANDBOXED — see the file's own comments and F-21) -->
     <key>com.apple.security.cs.allow-jit</key>
-    <true/>
-    
-    <!-- Disable library validation if loading third-party libraries -->
-    <key>com.apple.security.cs.disable-library-validation</key>
     <false/>
-    
-    <!-- DO NOT include get-task-allow (breaks notarization) -->
-    <!-- <key>com.apple.security.get-task-allow</key> -->
-    
-    <!-- Required for device communication -->
-    <key>com.apple.security.device.usb</key>
-    <true/>
 </dict>
 </plist>
 ```
 
+Do **not** add App Sandbox category keys (`com.apple.security.network.*`,
+`device.*`, `files.*`, `personal-information.*`): they are inert without the
+`com.apple.security.app-sandbox` master key and the CI entitlements gate
+(`ci.yml` → Check Entitlements) fails the build if they appear. Likewise do not
+add `com.apple.security.get-task-allow` (breaks notarization) or
+`com.apple.security.automation.apple-events` (no AppleEvents usage exists;
+`NSAppleEventsUsageDescription` was removed from `Resources/Info.plist`).
+
 ### Step 4: Build for Distribution
 
+The release workflow's build is `swift build -c release` followed by
+`build-app-bundle.sh` under `REQUIRE_PRODUCTION_SIGNING=1`. Manual equivalents for
+owner reference (agent-driven work must use FlowDeck, never raw Apple CLIs):
+
 ```bash
-# Create archive
-xcode-select --install  # If needed
-
-# Navigate to project
-cd /Users/example/Desktop/PathChanger
-
-# Build release version
+# From the repository root
 swift build -c release
 
-# Create app bundle (if using Xcode project)
+# Or archive via the XcodeGen-generated project
 xcodebuild archive \
   -scheme PathChanger \
   -configuration Release \
   -archivePath ./PathChanger.xcarchive \
   -derivedDataPath ./build \
-  -signingStyle automatic \
   -destination 'platform=macOS'
 ```
 
@@ -335,7 +340,7 @@ security find-identity -v -p codesigning
 ### Issue: "Code object is not signed at all"
 **Solution:**
 ```bash
-# Re-sign the app
+# Re-sign for LOCAL development only — ad-hoc output is never a release artifact
 codesign -s - --force PathChanger.app
 ```
 
@@ -349,10 +354,12 @@ codesign -s - --force PathChanger.app
 
 ### Issue: "Hardened Runtime required"
 **Solution:**
-Ensure entitlements include:
-```xml
-<key>com.apple.security.cs.allow-jit</key>
-<true/>
+Hardened Runtime is a build setting, not an entitlement: `ENABLE_HARDENED_RUNTIME=YES`
+is set for the **Release** configuration in `project.yml` (Debug and ReleaseTesting
+stay ad-hoc/dev-signed). Verify the shipped signature carries the runtime flag:
+
+```bash
+codesign -dv --verbose=4 PathChanger.app 2>&1 | grep -i runtime
 ```
 
 ### Issue: "Notarization takes too long"

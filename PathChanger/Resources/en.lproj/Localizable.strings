@@ -6,7 +6,7 @@
 */
 
 // MARK: - App
-"app.name" = "Location Spoofer";
+"app.name" = "PathChanger";
 "app.version" = "Version %@";
 
 // MARK: - Common Actions
@@ -28,7 +28,7 @@
 "action.help" = "Help";
 
 // MARK: - Onboarding
-"onboarding.welcome.title" = "Welcome to Location Spoofer";
+"onboarding.welcome.title" = "Welcome to PathChanger";
 "onboarding.welcome.subtitle" = "Simulate GPS locations on your iOS device";
 "onboarding.step1.title" = "Connect Device";
 "onboarding.step1.description" = "Connect your iOS device via USB or WiFi";
@@ -155,8 +155,8 @@
 "error.rateLimited" = "Too many requests. Please slow down.";
 "error.timeout" = "Operation timed out";
 "error.developerModeRequired" = "Developer Mode must be enabled on the device";
-"error.pythonNotFound" = "Python 3 not found. Please install it.";
-"error.pymobiledeviceNotFound" = "pymobiledevice3 not found. Please install it.";
+"error.pythonNotFound" = "PathChanger's managed Python runtime is missing. Reinstall it from the app's dependency check.";
+"error.pymobiledeviceNotFound" = "pymobiledevice3 is missing from PathChanger's managed runtime. Reinstall it from the app's dependency check.";
 "error.connectionFailed" = "Failed to connect to device";
 
 // MARK: - Toasts
@@ -188,7 +188,7 @@
 "dependency.pymobiledevice" = "pymobiledevice3 is required";
 "dependency.installInstructions" = "Installation Instructions";
 "dependency.brewCommand" = "brew install python@3.13";
-"dependency.pipCommand" = "Managed automatically by PathChanger: Python 3.13 + pymobiledevice3 11.12.5";
+"dependency.pipCommand" = "Managed automatically by PathChanger (pyenv-managed Python, rolling-latest pymobiledevice3)";
 
 // MARK: - Verified Location Session
 "location.status.connection" = "Connection";

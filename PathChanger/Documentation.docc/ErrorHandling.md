@@ -25,7 +25,7 @@ PathChanger uses a consistent, type-safe error handling approach with:
 | ``DeviceError`` | DeviceManager | Device discovery and connection failures |
 | ``LocationInjectionError`` | DevLocationBridge | Location injection failures |
 | ``PersistentBridgeError`` | PersistentLocationBridge | Persistent bridge process errors |
-| ``PrivilegedCommandError`` | TunneldManager | Privileged command validation |
+| ``PrivilegedTunnelCommand/ValidationError`` | PrivilegedTunnelCommand | Privileged command validation |
 
 ### Validation Errors
 
@@ -39,8 +39,6 @@ PathChanger uses a consistent, type-safe error handling approach with:
 
 | Error Type | Module | Purpose |
 |-----------|--------|---------|
-| ``CloudSyncError`` | CloudSync | Cloud synchronization failures |
-| ``HealthCheckError`` | HealthCheckServer | Health endpoint errors |
 | ``QueueError`` | RateLimiter | Rate limiting queue errors |
 | ``PythonResolverError`` | PythonPathResolver | Python dependency errors |
 
@@ -158,7 +156,7 @@ do {
     Logger.error(
         "Operation failed: \(error.localizedDescription)",
         category: .device,
-        metadata: ["deviceId": device.id]
+        metadata: LogMetadata(deviceUDID: device.id, operationType: "inject")
     )
     throw error
 }

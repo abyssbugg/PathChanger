@@ -18,18 +18,18 @@
 
 ### Before Submitting
 1. Fork the repository and create a feature branch
-2. Run tests locally: `swift test`
-3. Verify SwiftLint passes: `swiftlint lint`
+2. Run tests locally: `./scripts/test.sh` (wraps `swift test` with scratch-path/framework-linking workarounds for iCloud-synced checkouts; plain `swift test` also works in a normal checkout)
+3. Verify SwiftLint passes: `swiftlint lint --strict`
 4. Check code coverage: `./scripts/coverage.sh`
 
 ### CI Pipeline
 All PRs trigger automated checks (`.github/workflows/ci.yml`):
-- **Build**: Debug + Release configurations
-- **Tests**: All unit tests must pass (100% pass rate required)
-- **Coverage**: Generates report via `llvm-cov`, uploads to CodeCov
-- **Lint**: SwiftLint validation
-- **Security**: Secret scanning, entitlement validation
-- **Documentation**: DocC build verification
+- **Config & Lockfile Validation**: release-config coherence, W1 SwiftPM/Xcode-wrapper lockfile convergence, generated-project parity — all required gates
+- **Build**: Debug + Release configurations via `swift build`
+- **Tests**: `swift test --enable-code-coverage` with `PATHCHANGER_RUN_DEVICE_TESTS=0` (device tests stay skipped)
+- **Coverage**: `llvm-cov` export to `coverage.lcov` (fails the job on error; no external upload)
+- **Lint**: SwiftLint (`swiftlint lint --quiet`; install and lint failures fail the job)
+- **Security**: secret-pattern scan, `scripts/check-sensitive-data.py` identity gate, entitlements lint (unsandboxed contract enforced)
 
 ### Review Process
 - PRs target `main` or `develop` branches
@@ -40,9 +40,9 @@ All PRs trigger automated checks (`.github/workflows/ci.yml`):
 ## Testing Requirements
 
 ### Standards
-- **100% test pass rate** (82/82 tests passing)
-- **>70% code coverage** maintained
-- Add tests for new features/bug fixes
+- **All tests must pass** — the suite is 60+ XCTest files / ~2000 tests; CI runs `swift test` with device tests disabled
+- **Code coverage** is measured via `scripts/coverage.sh` / CI `llvm-cov` export; there is no enforced percentage threshold — do not claim a coverage number without a fresh measurement
+- Add tests for new features/bug fixes; device- and privilege-dependent tests stay opt-in via `PATHCHANGER_RUN_DEVICE_TESTS=1`
 
 ### Running Tests
 ```bash
@@ -121,8 +121,8 @@ New contributors can start with:
 
 ## Questions?
 
-- **Issues**: [GitHub Issues](https://github.com/yourusername/PathChanger/issues)
-- **Discussions**: [GitHub Discussions](https://github.com/yourusername/PathChanger/discussions)
+- **Issues**: [GitHub Issues](https://github.com/abyssbugg/PathChanger/issues)
+- **Discussions**: [GitHub Discussions](https://github.com/abyssbugg/PathChanger/discussions)
 
 ---
 
