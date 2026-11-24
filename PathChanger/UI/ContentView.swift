@@ -93,8 +93,9 @@ enum TunnelPillAction: Equatable {
 
     /// The pill stays clickable while reconnecting even after discovery dropped the lost
     /// phone from the selection: it is the only way to stop the reconnect from the window.
-    static func isEnabled(hasSelectedDevice: Bool, isWaitingForDevice: Bool, isAutoReconnecting: Bool) -> Bool {
-        hasSelectedDevice || isWaitingForDevice || isAutoReconnecting
+    static func isEnabled(hasSelectedDevice: Bool, isWaitingForDevice: Bool, isAutoReconnecting: Bool,
+                          isRunning: Bool = false) -> Bool {
+        hasSelectedDevice || isWaitingForDevice || isAutoReconnecting || isRunning
     }
 }
 
@@ -225,7 +226,7 @@ struct TunnelPillModel: Equatable {
             ),
             isEnabled: TunnelPillAction.isEnabled(
                 hasSelectedDevice: hasSelectedDevice, isWaitingForDevice: isWaitingForDevice,
-                isAutoReconnecting: isAutoReconnecting
+                isAutoReconnecting: isAutoReconnecting, isRunning: isRunning
             ),
             hasSelectedDevice: hasSelectedDevice,
             stopUnconfirmed: stopUnconfirmed,
@@ -1214,52 +1215,6 @@ struct TunnelNoticeView: View {
     }
 }
 
-struct IOS18WarningBanner: View {
-    let device: Device
-    @State private var isExpanded = false
-    @State private var showDialog = false
-    @State private var isDismissed = false
-
-    var body: some View {
-        if !isDismissed && !AppPreferences.shared.isIOS18WarningDismissed(for: device.id) {
-            HStack(spacing: 12) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(Organic.accent600)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("iOS \(device.iosVersion) — keep the tunnel running")
-                        .font(Organic.body(13, weight: .semibold))
-                    if isExpanded {
-                        Text("If the pin snaps back, start the tunnel again and leave PathChanger open.")
-                            .font(Organic.body(11))
-                            .foregroundStyle(Organic.neutral600)
-                    }
-                }
-                Spacer()
-                Button("Learn More") { showDialog = true }
-                    .buttonStyle(.plain)
-                    .font(Organic.body(12, weight: .bold))
-                    .foregroundStyle(Organic.accent700)
-                Button {
-                    AppPreferences.shared.setIOS18WarningDismissed(for: device.id)
-                    isDismissed = true
-                } label: {
-                    Image(systemName: "xmark")
-                        .foregroundStyle(Organic.neutral600)
-                }
-                .buttonStyle(.plain)
-            }
-            .padding(12)
-            .background(Organic.accent100)
-            .sheet(isPresented: $showDialog) {
-                IOS18WarningDialogView(
-                    deviceVersion: device.iosVersion,
-                    onDismiss: { showDialog = false },
-                    onLearnMore: { url in NSWorkspace.shared.open(url) }
-                )
-            }
-        }
-    }
-}
 
 #if DEBUG
 struct ContentView_Previews: PreviewProvider {

@@ -10,8 +10,6 @@ import SwiftUI
 struct SettingsView: View {
     @EnvironmentObject var appState: AppState
     @StateObject private var tunneldManager = TunneldManager.shared
-    @AppStorage("autoRefreshDevices") private var autoRefreshDevices: Bool = true
-    @AppStorage("refreshInterval") private var refreshInterval: Double = 5.0
     @AppStorage("showCoordinatesOnMap") private var showCoordinatesOnMap: Bool = true
     @State private var showDiagnostics: Bool = false
     @State private var confirmTunnelStop = false
@@ -20,24 +18,6 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            Section("Device Connection") {
-                Toggle("Auto-refresh device list", isOn: $autoRefreshDevices)
-
-                if autoRefreshDevices {
-                    HStack {
-                        Text("Refresh interval")
-                        Spacer()
-                        Picker("", selection: $refreshInterval) {
-                            Text("5 seconds").tag(5.0)
-                            Text("10 seconds").tag(10.0)
-                            Text("30 seconds").tag(30.0)
-                            Text("60 seconds").tag(60.0)
-                        }
-                        .frame(width: 150)
-                    }
-                }
-            }
-
             // NEW: Connection Mode Section
             connectionModeSection
 
@@ -93,7 +73,7 @@ struct SettingsView: View {
                         .foregroundColor(.secondary)
                 }
 
-                Link("Documentation", destination: URL(string: "https://github.com/doronz88/pymobiledevice3")!)
+                Link("Documentation", destination: URL(string: "https://github.com/abyssbugg/PathChanger")!)
             }
         }
         .formStyle(.grouped)
@@ -459,21 +439,6 @@ struct SettingsView: View {
                 .frame(width: 150)
             }
 
-            HStack {
-                Text("Tunnel Start Timeout")
-                Spacer()
-                Picker("", selection: Binding(
-                    get: { AppSettings.shared.tunnelTimeout },
-                    set: { AppSettings.shared.tunnelTimeout = $0 }
-                )) {
-                    Text("30 seconds").tag(30.0)
-                    Text("45 seconds").tag(45.0)
-                    Text("60 seconds").tag(60.0)
-                    Text("90 seconds").tag(90.0)
-                }
-                .frame(width: 150)
-            }
-
             VStack(alignment: .leading, spacing: 4) {
                 Text("These timeouts control how long the app waits for device communication.")
                     .font(.caption)
@@ -510,16 +475,7 @@ struct SettingsView: View {
 
                 // Navigation Commands
                 ShortcutGroup(title: "Navigation") {
-                    ShortcutRow(shortcut: "⌘⇧S", description: "Toggle sidebar")
                     ShortcutRow(shortcut: "⌘,", description: "Open settings")
-                }
-
-                Divider()
-
-                // Speed Control Commands
-                ShortcutGroup(title: "Speed Control") {
-                    ShortcutRow(shortcut: "⌘⌥↑", description: "Increase simulation speed")
-                    ShortcutRow(shortcut: "⌘⌥↓", description: "Decrease simulation speed")
                 }
             }
             .padding(.vertical, 8)

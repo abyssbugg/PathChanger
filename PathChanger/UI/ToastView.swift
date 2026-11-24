@@ -64,6 +64,9 @@ class ToastManager: ObservableObject {
     private var dismissTasks: [UUID: Task<Void, Never>] = [:]
     private let maxVisibleToasts = 3
 
+    /// Announces each toast to VoiceOver; replaceable in tests (stub: not yet wired).
+    var announceToast: (Toast) -> Void = { _ in }
+
     private init() {}
 
     /// Show a toast notification
@@ -72,6 +75,8 @@ class ToastManager: ObservableObject {
         guard !toasts.contains(where: { $0.message == toast.message }) else {
             return
         }
+
+        announceToast(toast)
 
         withAnimation(.spring(response: 0.4)) {
             toasts.append(toast)
