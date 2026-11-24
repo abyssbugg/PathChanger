@@ -2,303 +2,17 @@
 //  AccessibilityTests.swift
 //  PathChangerTests
 //
-//  Tests for accessibility identifiers, labels, hints, and keyboard navigation
-//  Validates WCAG 2.1 compliance requirements
+//  F-26: tests for accessibility behavior that is actually mounted. The identifier,
+//  label, hint, focus-manager, keyboard-shortcut and contrast-ratio tables described a
+//  UI that does not exist and had zero production call sites; they were removed rather
+//  than kept as passing-but-meaningless stubs. What remains tests real types and the
+//  VoiceOver announcer's actual delivery.
 //
 
 import XCTest
 @testable import PathChanger
 
-// MARK: - Accessibility Identifier Tests
-
-final class AccessibilityIdentifierTests: XCTestCase {
-
-    func testNavigationIdentifiersAreUnique() {
-        let identifiers = [
-            AccessibilityIdentifiers.Navigation.sidebar,
-            AccessibilityIdentifiers.Navigation.deviceList,
-            AccessibilityIdentifiers.Navigation.mainContent,
-            AccessibilityIdentifiers.Navigation.settingsButton
-        ]
-
-        let uniqueIdentifiers = Set(identifiers)
-        XCTAssertEqual(identifiers.count, uniqueIdentifiers.count, "Navigation identifiers must be unique")
-    }
-
-    func testDeviceIdentifiersAreUnique() {
-        let identifiers = [
-            AccessibilityIdentifiers.Devices.refreshButton,
-            AccessibilityIdentifiers.Devices.deviceRow,
-            AccessibilityIdentifiers.Devices.deviceName,
-            AccessibilityIdentifiers.Devices.deviceStatus,
-            AccessibilityIdentifiers.Devices.connectionIndicator
-        ]
-
-        let uniqueIdentifiers = Set(identifiers)
-        XCTAssertEqual(identifiers.count, uniqueIdentifiers.count, "Device identifiers must be unique")
-    }
-
-    func testSimulationIdentifiersAreUnique() {
-        let identifiers = [
-            AccessibilityIdentifiers.Simulation.startButton,
-            AccessibilityIdentifiers.Simulation.pauseButton,
-            AccessibilityIdentifiers.Simulation.stopButton,
-            AccessibilityIdentifiers.Simulation.speedSelector,
-            AccessibilityIdentifiers.Simulation.modeSelector,
-            AccessibilityIdentifiers.Simulation.loopToggle
-        ]
-
-        let uniqueIdentifiers = Set(identifiers)
-        XCTAssertEqual(identifiers.count, uniqueIdentifiers.count, "Simulation identifiers must be unique")
-    }
-
-    func testLocationIdentifiersAreUnique() {
-        let identifiers = [
-            AccessibilityIdentifiers.Location.mapView,
-            AccessibilityIdentifiers.Location.coordinateInput,
-            AccessibilityIdentifiers.Location.latitudeField,
-            AccessibilityIdentifiers.Location.longitudeField,
-            AccessibilityIdentifiers.Location.setLocationButton,
-            AccessibilityIdentifiers.Location.clearLocationButton,
-            AccessibilityIdentifiers.Location.searchField
-        ]
-
-        let uniqueIdentifiers = Set(identifiers)
-        XCTAssertEqual(identifiers.count, uniqueIdentifiers.count, "Location identifiers must be unique")
-    }
-
-    func testAllIdentifiersAreNonEmpty() {
-        // Navigation
-        XCTAssertFalse(AccessibilityIdentifiers.Navigation.sidebar.isEmpty)
-        XCTAssertFalse(AccessibilityIdentifiers.Navigation.deviceList.isEmpty)
-
-        // Devices
-        XCTAssertFalse(AccessibilityIdentifiers.Devices.refreshButton.isEmpty)
-        XCTAssertFalse(AccessibilityIdentifiers.Devices.deviceRow.isEmpty)
-
-        // Simulation
-        XCTAssertFalse(AccessibilityIdentifiers.Simulation.startButton.isEmpty)
-        XCTAssertFalse(AccessibilityIdentifiers.Simulation.pauseButton.isEmpty)
-        XCTAssertFalse(AccessibilityIdentifiers.Simulation.stopButton.isEmpty)
-
-        // Location
-        XCTAssertFalse(AccessibilityIdentifiers.Location.mapView.isEmpty)
-        XCTAssertFalse(AccessibilityIdentifiers.Location.coordinateInput.isEmpty)
-    }
-}
-
-// MARK: - Accessibility Label Tests
-
-final class AccessibilityLabelTests: XCTestCase {
-
-    func testActionLabelsAreDescriptive() {
-        // Action labels should be verbs or verb phrases
-        XCTAssertTrue(AccessibilityLabels.Actions.startSimulation.contains("Start"))
-        XCTAssertTrue(AccessibilityLabels.Actions.pauseSimulation.contains("Pause"))
-        XCTAssertTrue(AccessibilityLabels.Actions.stopSimulation.contains("Stop"))
-        XCTAssertTrue(AccessibilityLabels.Actions.refreshDevices.contains("Refresh"))
-        XCTAssertTrue(AccessibilityLabels.Actions.setLocation.contains("Set"))
-        XCTAssertTrue(AccessibilityLabels.Actions.clearLocation.contains("Clear"))
-    }
-
-    func testStatusLabelsIncludeContext() {
-        let connectedLabel = AccessibilityLabels.Status.tunnelConnected(mode: "USB")
-        XCTAssertTrue(connectedLabel.contains("connected"))
-        XCTAssertTrue(connectedLabel.contains("USB"))
-
-        let deviceLabel = AccessibilityLabels.Status.deviceConnected(name: "iPhone 15")
-        XCTAssertTrue(deviceLabel.contains("iPhone 15"))
-        XCTAssertTrue(deviceLabel.contains("connected"))
-    }
-
-    func testCoordinateValueFormatting() {
-        let label = AccessibilityLabels.Values.coordinate(latitude: 35.6762, longitude: 139.6503)
-        XCTAssertTrue(label.contains("Latitude"))
-        XCTAssertTrue(label.contains("Longitude"))
-        XCTAssertTrue(label.contains("35.6762"))
-        XCTAssertTrue(label.contains("139.6503"))
-    }
-
-    func testSpeedValueFormatting() {
-        let label = AccessibilityLabels.Values.speed(name: "Walking", metersPerSecond: 1.4)
-        XCTAssertTrue(label.contains("Walking"))
-        XCTAssertTrue(label.contains("1.4"))
-        XCTAssertTrue(label.contains("meters per second"))
-    }
-
-    func testProgressValueFormatting() {
-        let label = AccessibilityLabels.Values.progress(percentage: 0.75)
-        XCTAssertTrue(label.contains("75"))
-        XCTAssertTrue(label.contains("percent"))
-    }
-}
-
-// MARK: - Accessibility Hint Tests
-
-final class AccessibilityHintTests: XCTestCase {
-
-    func testHintsAreActionOriented() {
-        // Hints should describe what happens on interaction
-        XCTAssertTrue(AccessibilityHints.startSimulation.lowercased().contains("tap") ||
-                     AccessibilityHints.startSimulation.lowercased().contains("click"))
-
-        XCTAssertTrue(AccessibilityHints.pauseSimulation.lowercased().contains("tap") ||
-                     AccessibilityHints.pauseSimulation.lowercased().contains("click"))
-    }
-
-    func testHintsProvideContext() {
-        XCTAssertFalse(AccessibilityHints.speedSelector.isEmpty)
-        XCTAssertFalse(AccessibilityHints.modeSelector.isEmpty)
-        XCTAssertFalse(AccessibilityHints.coordinateInput.isEmpty)
-        XCTAssertFalse(AccessibilityHints.joystickControl.isEmpty)
-    }
-
-    func testHintsAreNotTooLong() {
-        // Hints should be concise (under 100 characters recommended)
-        XCTAssertLessThan(AccessibilityHints.startSimulation.count, 100)
-        XCTAssertLessThan(AccessibilityHints.pauseSimulation.count, 100)
-        XCTAssertLessThan(AccessibilityHints.stopSimulation.count, 100)
-        XCTAssertLessThan(AccessibilityHints.deviceRow.count, 100)
-    }
-}
-
-// MARK: - Keyboard Shortcut Tests
-
-final class KeyboardShortcutTests: XCTestCase {
-
-    func testLocationShortcutsUseCommandModifier() {
-        XCTAssertTrue(KeyboardShortcuts.setLocation.modifiers.contains(.command))
-        XCTAssertTrue(KeyboardShortcuts.clearLocation.modifiers.contains(.command))
-        XCTAssertTrue(KeyboardShortcuts.refreshDevices.modifiers.contains(.command))
-    }
-
-    func testSimulationShortcutsUseCommandModifier() {
-        XCTAssertTrue(KeyboardShortcuts.startSimulation.modifiers.contains(.command))
-        XCTAssertTrue(KeyboardShortcuts.pauseSimulation.modifiers.contains(.command))
-        XCTAssertTrue(KeyboardShortcuts.stopSimulation.modifiers.contains(.command))
-    }
-
-    func testNavigationShortcutsUseMultipleModifiers() {
-        XCTAssertTrue(KeyboardShortcuts.showSidebar.modifiers.contains(.command))
-        XCTAssertTrue(KeyboardShortcuts.showSidebar.modifiers.contains(.shift))
-    }
-
-    func testSpeedControlShortcutsUseMultipleModifiers() {
-        XCTAssertTrue(KeyboardShortcuts.speedUp.modifiers.contains(.command))
-        XCTAssertTrue(KeyboardShortcuts.speedUp.modifiers.contains(.option))
-        XCTAssertTrue(KeyboardShortcuts.speedDown.modifiers.contains(.command))
-        XCTAssertTrue(KeyboardShortcuts.speedDown.modifiers.contains(.option))
-    }
-}
-
-// MARK: - Focus Manager Tests
-
-@MainActor
-final class FocusManagerTests: XCTestCase {
-
-    func testInitialFocusIsNil() {
-        let manager = FocusManager.shared
-        // Reset focus for testing
-        manager.moveFocus(to: .sidebar)
-        manager.currentFocus = nil
-        XCTAssertNil(manager.currentFocus)
-    }
-
-    func testMoveFocusUpdatesCurrentFocus() {
-        let manager = FocusManager.shared
-
-        manager.moveFocus(to: .deviceList)
-        XCTAssertEqual(manager.currentFocus, .deviceList)
-
-        manager.moveFocus(to: .mapView)
-        XCTAssertEqual(manager.currentFocus, .mapView)
-    }
-
-    func testNextFocusCyclesThroughElements() {
-        let manager = FocusManager.shared
-
-        manager.currentFocus = nil
-        manager.nextFocus()
-        XCTAssertEqual(manager.currentFocus, .sidebar)
-
-        manager.nextFocus()
-        XCTAssertEqual(manager.currentFocus, .deviceList)
-    }
-
-    func testPreviousFocusCyclesBackward() {
-        let manager = FocusManager.shared
-
-        manager.moveFocus(to: .deviceList)
-        manager.previousFocus()
-        XCTAssertEqual(manager.currentFocus, .sidebar)
-    }
-
-    func testFocusableElementsAreHashable() {
-        let elements: Set<FocusManager.FocusableElement> = [
-            .sidebar,
-            .deviceList,
-            .mapView,
-            .coordinateInput,
-            .joystickControl,
-            .routeList,
-            .simulationControls
-        ]
-
-        XCTAssertEqual(elements.count, 7)
-    }
-}
-
-// MARK: - Accessibility Announcer Tests
-
-@MainActor
-final class AccessibilityAnnouncerTests: XCTestCase {
-
-    func testSharedInstanceExists() {
-        let announcer = AccessibilityAnnouncer.shared
-        XCTAssertNotNil(announcer)
-    }
-
-    func testAnnouncementPriorityValues() {
-        // Just verify the enum values exist
-        let normal = AccessibilityAnnouncer.AnnouncementPriority.normal
-        let high = AccessibilityAnnouncer.AnnouncementPriority.high
-
-        XCTAssertNotEqual(String(describing: normal), String(describing: high))
-    }
-
-    func testDeviceAnnouncementMethods() {
-        let announcer = AccessibilityAnnouncer.shared
-
-        // These should not crash
-        announcer.announceDeviceConnected("Test iPhone")
-        announcer.announceDeviceDisconnected("Test iPhone")
-    }
-
-    func testSimulationAnnouncementMethods() {
-        let announcer = AccessibilityAnnouncer.shared
-
-        // These should not crash
-        announcer.announceSimulationStarted("Route")
-        announcer.announceSimulationPaused()
-        announcer.announceSimulationStopped()
-    }
-
-    func testLocationAnnouncementMethod() {
-        let announcer = AccessibilityAnnouncer.shared
-
-        // This should not crash
-        announcer.announceLocationSet(latitude: 35.6762, longitude: 139.6503)
-    }
-
-    func testErrorAnnouncementMethod() {
-        let announcer = AccessibilityAnnouncer.shared
-
-        // This should not crash
-        announcer.announceError("Test error message")
-    }
-}
-
-// MARK: - Toast Type Accessibility Tests
+// MARK: - Toast accessibility (real ToastType)
 
 final class ToastAccessibilityTests: XCTestCase {
 
@@ -310,19 +24,12 @@ final class ToastAccessibilityTests: XCTestCase {
     }
 
     func testToastTypesHaveDistinctColors() {
-        // Colors should be different for each type for visual distinction
         XCTAssertNotEqual(String(describing: ToastType.success.color), String(describing: ToastType.error.color))
         XCTAssertNotEqual(String(describing: ToastType.warning.color), String(describing: ToastType.info.color))
     }
-
-    func testToastIdentifiersExist() {
-        XCTAssertFalse(AccessibilityIdentifiers.Toast.container.isEmpty)
-        XCTAssertFalse(AccessibilityIdentifiers.Toast.message.isEmpty)
-        XCTAssertFalse(AccessibilityIdentifiers.Toast.dismissButton.isEmpty)
-    }
 }
 
-// MARK: - Onboarding Accessibility Tests
+// MARK: - Onboarding accessibility (real OnboardingStep)
 
 final class OnboardingAccessibilityTests: XCTestCase {
 
@@ -338,18 +45,9 @@ final class OnboardingAccessibilityTests: XCTestCase {
             XCTAssertFalse(step.icon.isEmpty, "Step \(step) should have an icon")
         }
     }
-
-    func testOnboardingIdentifiersExist() {
-        XCTAssertFalse(AccessibilityIdentifiers.Onboarding.welcomeStep.isEmpty)
-        XCTAssertFalse(AccessibilityIdentifiers.Onboarding.dependenciesStep.isEmpty)
-        XCTAssertFalse(AccessibilityIdentifiers.Onboarding.deviceSetupStep.isEmpty)
-        XCTAssertFalse(AccessibilityIdentifiers.Onboarding.completeStep.isEmpty)
-        XCTAssertFalse(AccessibilityIdentifiers.Onboarding.nextButton.isEmpty)
-        XCTAssertFalse(AccessibilityIdentifiers.Onboarding.previousButton.isEmpty)
-    }
 }
 
-// MARK: - Simulation Type Accessibility Tests
+// MARK: - Simulation speed accessibility (real SimulationSpeed)
 
 final class SimulationTypeAccessibilityTests: XCTestCase {
 
@@ -366,45 +64,54 @@ final class SimulationTypeAccessibilityTests: XCTestCase {
     }
 }
 
-// MARK: - WCAG 2.1 Compliance Tests
+// MARK: - Announcer delivery (lane L-ui, F-26)
 
-final class WCAGComplianceTests: XCTestCase {
+/// `announce` used to post a notification with no user info, so the message was dropped
+/// and VoiceOver heard nothing. The payload — message and priority — must actually be
+/// posted, through an injectable seam so tests never touch AppKit.
+@MainActor
+final class AccessibilityAnnouncerDeliveryTests: XCTestCase {
 
-    func testInteractiveElementsHaveLabels() {
-        // Verify all interactive element identifiers have corresponding labels defined
-        XCTAssertFalse(AccessibilityLabels.Actions.startSimulation.isEmpty)
-        XCTAssertFalse(AccessibilityLabels.Actions.pauseSimulation.isEmpty)
-        XCTAssertFalse(AccessibilityLabels.Actions.stopSimulation.isEmpty)
-        XCTAssertFalse(AccessibilityLabels.Actions.refreshDevices.isEmpty)
-        XCTAssertFalse(AccessibilityLabels.Actions.setLocation.isEmpty)
-        XCTAssertFalse(AccessibilityLabels.Actions.clearLocation.isEmpty)
+    private func capturePosts(
+        _ announcer: AccessibilityAnnouncer,
+        _ body: (AccessibilityAnnouncer) -> Void
+    ) -> [(element: Any, userInfo: [NSAccessibility.NotificationUserInfoKey: Any])] {
+        var posted: [(Any, [NSAccessibility.NotificationUserInfoKey: Any])] = []
+        let previous = announcer.postAnnouncement
+        announcer.postAnnouncement = { element, userInfo in posted.append((element, userInfo)) }
+        defer { announcer.postAnnouncement = previous }
+        body(announcer)
+        return posted
     }
 
-    func testStatusMessagesAreDescriptive() {
-        // Status messages should provide meaningful information
-        let tunnelStatus = AccessibilityLabels.Status.tunnelDisconnected
-        XCTAssertTrue(tunnelStatus.lowercased().contains("disconnect"))
-
-        let simStatus = AccessibilityLabels.Status.simulationPaused
-        XCTAssertTrue(simStatus.lowercased().contains("pause"))
+    func testAnnouncePostsTheMessageItself() {
+        let announcer = AccessibilityAnnouncer.shared
+        let posted = capturePosts(announcer) { $0.announce("Route imported") }
+        XCTAssertEqual(posted.count, 1, "one announcement per call")
+        XCTAssertEqual(posted.first?.userInfo[.announcement] as? String, "Route imported",
+                       "the spoken text is the message, not an empty notification")
     }
 
-    func testNavigationLabelsExist() {
-        XCTAssertFalse(AccessibilityLabels.Navigation.sidebar.isEmpty)
-        XCTAssertFalse(AccessibilityLabels.Navigation.deviceSection.isEmpty)
-        XCTAssertFalse(AccessibilityLabels.Navigation.routeSection.isEmpty)
-        XCTAssertFalse(AccessibilityLabels.Navigation.settingsSection.isEmpty)
+    func testAnnounceMapsPriorityOntoTheAnnouncementLevel() {
+        let announcer = AccessibilityAnnouncer.shared
+        let normal = capturePosts(announcer) { $0.announce("Simulation paused") }
+        let high = capturePosts(announcer) { $0.announce("Tunnel lost", priority: .high) }
+        let normalLevel = normal.first?.userInfo[.priority] as? Int
+        let highLevel = high.first?.userInfo[.priority] as? Int
+        XCTAssertNotNil(normalLevel)
+        XCTAssertNotNil(highLevel)
+        XCTAssertGreaterThan(highLevel ?? 0, normalLevel ?? 0,
+                             "high priority interrupts; normal waits for the current speech")
     }
 
-    func testAccessibilityShortcutsExist() {
-        // Verify keyboard shortcuts are defined
-        XCTAssertNotNil(KeyboardShortcuts.setLocation)
-        XCTAssertNotNil(KeyboardShortcuts.clearLocation)
-        XCTAssertNotNil(KeyboardShortcuts.refreshDevices)
-        XCTAssertNotNil(KeyboardShortcuts.startSimulation)
-        XCTAssertNotNil(KeyboardShortcuts.pauseSimulation)
-        XCTAssertNotNil(KeyboardShortcuts.stopSimulation)
-        XCTAssertNotNil(KeyboardShortcuts.showSidebar)
-        XCTAssertNotNil(KeyboardShortcuts.showSettings)
+    func testConvenienceAnnouncementsCarryTheirText() {
+        let announcer = AccessibilityAnnouncer.shared
+        let posted = capturePosts(announcer) {
+            $0.announceError("Tunnel refused")
+            $0.announceLocationSet(latitude: 35.5, longitude: 139.5)
+        }
+        XCTAssertEqual(posted.count, 2)
+        XCTAssertEqual(posted[0].userInfo[.announcement] as? String, "Error: Tunnel refused")
+        XCTAssertFalse((posted[1].userInfo[.announcement] as? String ?? "").isEmpty)
     }
 }
