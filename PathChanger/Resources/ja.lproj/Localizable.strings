@@ -6,7 +6,7 @@
 */
 
 // MARK: - App
-"app.name" = "Location Spoofer";
+"app.name" = "PathChanger";
 "app.version" = "バージョン %@";
 
 // MARK: - Common Actions
@@ -28,7 +28,7 @@
 "action.help" = "ヘルプ";
 
 // MARK: - Onboarding
-"onboarding.welcome.title" = "Location Spooferへようこそ";
+"onboarding.welcome.title" = "PathChangerへようこそ";
 "onboarding.welcome.subtitle" = "iOSデバイスのGPS位置情報をシミュレート";
 "onboarding.step1.title" = "デバイスを接続";
 "onboarding.step1.description" = "iOSデバイスをUSBまたはWiFiで接続してください";
@@ -155,8 +155,8 @@
 "error.rateLimited" = "リクエストが多すぎます。しばらくお待ちください。";
 "error.timeout" = "操作がタイムアウトしました";
 "error.developerModeRequired" = "デバイスで開発者モードを有効にする必要があります";
-"error.pythonNotFound" = "Python 3が見つかりません。インストールしてください。";
-"error.pymobiledeviceNotFound" = "pymobiledevice3が見つかりません。インストールしてください。";
+"error.pythonNotFound" = "PathChanger の管理対象 Python ランタイムが見つかりません。アプリの依存関係チェックから再インストールしてください。";
+"error.pymobiledeviceNotFound" = "PathChanger の管理対象ランタイムに pymobiledevice3 がありません。アプリの依存関係チェックから再インストールしてください。";
 "error.connectionFailed" = "デバイスへの接続に失敗しました";
 
 // MARK: - Toasts
@@ -188,7 +188,7 @@
 "dependency.pymobiledevice" = "pymobiledevice3が必要です";
 "dependency.installInstructions" = "インストール手順";
 "dependency.brewCommand" = "brew install python@3.13";
-"dependency.pipCommand" = "PathChanger が管理: Python 3.13 + pymobiledevice3 11.12.5";
+"dependency.pipCommand" = "PathChanger が自動管理（pyenv 管理の Python、最新版の pymobiledevice3）";
 
 // MARK: - Verified Location Session
 "location.status.connection" = "接続";
@@ -212,7 +212,7 @@
 "location.status.application.active.spoofing" = "アクティブ / 保持中";
 "location.status.application.active.uncertain" = "不確定";
 "location.status.application.uncertain" = "不確定";
-"location.status.application.lost" = "失われた";
+"location.status.application.lost" = "喪失";
 "location.status.application.clearing" = "クリア中";
 "location.status.application.failed" = "失敗";
 
