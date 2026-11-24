@@ -103,7 +103,8 @@ final class LocationStatusPresentationTests: XCTestCase {
         let paths = [
             "PathChanger/UI/ContentView.swift",
             "PathChanger/UI/ModeContextCard.swift",
-            "PathChanger/UI/OrganicChrome.swift"
+            "PathChanger/UI/OrganicChrome.swift",
+            "PathChanger/UI/StopTravelCardText.swift"
         ]
         let source = try paths.map { try String(contentsOf: root.appendingPathComponent($0), encoding: .utf8) }.joined()
         for identifier in [
