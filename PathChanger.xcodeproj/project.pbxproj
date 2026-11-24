@@ -135,7 +135,6 @@
 		DB30ADD65E47E1FFA18DE0FA /* ArgumentSanitizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 69988D2399411C815014B10D /* ArgumentSanitizer.swift */; };
 		DC727E6337321449695EF418 /* ConstantsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B46095046F517506D398A080 /* ConstantsTests.swift */; };
 		DEC66ED2198A3C2FBEDD3F68 /* ToastView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 25D3DC43F9AE02C06CBDD830 /* ToastView.swift */; };
-		E1FA073C5C26B25717B72D2B /* MapService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5BA5A1243C1DDA57D70B3B9 /* MapService.swift */; };
 		E2DB9F04E54DA54B0407180F /* MapZoomTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CCFFAADD273DE4B9D88C2C23 /* MapZoomTests.swift */; };
 		E637B963EEF63C66389090D5 /* GUIUpdateLoadTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B02DB809ADA8BE3D1CB7BB91 /* GUIUpdateLoadTests.swift */; };
 		E67C01B2326C0180DFF788E0 /* OnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4F0E3FAA85666E3F272E03C /* OnboardingView.swift */; };
@@ -259,7 +258,6 @@
 		A1C46DAE9ABD7AA2E1B882ED /* TravelTrailTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TravelTrailTests.swift; sourceTree = "<group>"; };
 		A220D3E5291B39F8E25F46B0 /* DependencyValidator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DependencyValidator.swift; sourceTree = "<group>"; };
 		A2F74877F2384499B6704B3D /* LocationSearchService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocationSearchService.swift; sourceTree = "<group>"; };
-		A5BA5A1243C1DDA57D70B3B9 /* MapService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MapService.swift; sourceTree = "<group>"; };
 		AA30155B576ECF6E6E0E8C75 /* StopPanelLayoutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StopPanelLayoutTests.swift; sourceTree = "<group>"; };
 		B02DB809ADA8BE3D1CB7BB91 /* GUIUpdateLoadTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GUIUpdateLoadTests.swift; sourceTree = "<group>"; };
 		B18BFA22E645A1549A4008B1 /* ReliabilityManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReliabilityManager.swift; sourceTree = "<group>"; };
@@ -327,7 +325,6 @@
 		05A852B43E76322F2403E59F /* MapLayer */ = {
 			isa = PBXGroup;
 			children = (
-				A5BA5A1243C1DDA57D70B3B9 /* MapService.swift */,
 				DDBF8992ADD8A35D08FBE982 /* RoutePreview.swift */,
 				4BC69EE6D9821EC8EF7926E4 /* TravelTrail.swift */,
 			);
@@ -819,7 +816,6 @@
 				D2CC7A8085742CF35B78B2EC /* LocationSessionCoordinator.swift in Sources */,
 				63906957012E83B6625EBF28 /* LocationSessionState.swift in Sources */,
 				B7DC831DEADB65CAF0588836 /* Logger.swift in Sources */,
-				E1FA073C5C26B25717B72D2B /* MapService.swift in Sources */,
 				603B583E30CEEC01B1B0A51F /* ModeContextCard.swift in Sources */,
 				E67C01B2326C0180DFF788E0 /* OnboardingView.swift in Sources */,
 				783286901D5F56B3AE284B46 /* OrganicChrome.swift in Sources */,
