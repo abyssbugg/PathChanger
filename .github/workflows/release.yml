@@ -75,20 +75,30 @@ jobs:
 
         VERSION="${RELEASE_TAG#v}"
         PLIST_VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Resources/Info.plist)
-        BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" Resources/Info.plist)
 
         [ "$VERSION" = "$PLIST_VERSION" ] || {
           echo "Release tag version ($VERSION) does not match Info.plist ($PLIST_VERSION)" >&2
           exit 1
         }
-        [[ "$BUILD" =~ ^[0-9]+$ ]] || {
-          echo "CFBundleVersion must be numeric: $BUILD" >&2
+
+        # P1-1: Derive monotonic build number from GitHub run number
+        MONOTONIC_BUILD="${{ github.run_number }}"
+        echo "Monotonic build number from run: $MONOTONIC_BUILD"
+        
+        # Update Info.plist with monotonic build number before building
+        /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $MONOTONIC_BUILD" Resources/Info.plist
+        
+        # Verify it was set correctly
+        VERIFY_BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" Resources/Info.plist)
+        [[ "$VERIFY_BUILD" == "$MONOTONIC_BUILD" ]] || {
+          echo "Failed to update CFBundleVersion to $MONOTONIC_BUILD (got $VERIFY_BUILD)" >&2
           exit 1
         }
-
+        
+        BUILD="$MONOTONIC_BUILD"
         echo "version=$VERSION" >> "$GITHUB_OUTPUT"
         echo "build=$BUILD" >> "$GITHUB_OUTPUT"
-        echo "Version: $VERSION, Build: $BUILD"
+        echo "Version: $VERSION, Build: $BUILD (monotonic from run #$MONOTONIC_BUILD)"
 
     - name: Validate Release Secrets
       env:
@@ -346,6 +356,15 @@ jobs:
         assert sig and re.fullmatch(r"[A-Za-z0-9+/]+={0,2}", sig), "edSignature is not a single base64 value"
         print("appcast.xml verified: well-formed, single base64 edSignature")
         PY
+
+    - name: Validate Monotonic Build Number
+      run: |
+        set -euo pipefail
+        BUILD="${{ steps.version.outputs.build }}"
+        python3 scripts/validate-monotonic-build.py \
+          --new-build "$BUILD" \
+          --appcast-path "build/appcast.xml"
+        echo "✓ Build number $BUILD is monotonically greater than all previous builds"
 
     - name: Upload Release Assets
       env:
