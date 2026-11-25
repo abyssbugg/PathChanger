@@ -2,7 +2,7 @@
 
 > **Status (2026-11, l-docs reconciliation):** the entries below are **historical**.
 > The August-2026 audit lineage rated production-release confidence "not acceptable"
-> (Consolidated-Source-Of-Truth-Aug-23-2026.md §A); the production-remediation program
+> (see `docs/archive/2026-08-audit/Consolidated-Source-Of-Truth-Aug-23-2026.md` §A); the production-remediation program
 > (`fix/production-remediation`) has since remediated findings F-01–F-26 and closed
 > Stage 2 with owner-accepted device-gate limitations. **The app is NOT PRODUCTION
 > READY** — nothing here is a release claim. Current truth lives in `README.md`,

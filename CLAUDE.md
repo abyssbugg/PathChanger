@@ -489,7 +489,7 @@ For governed work, preserve the required sequence: implementation/evidence → f
 - `CLAUDE.md` contains stable operating rules only.
 - `AGENTS.md` is the binding project-rules file (the WHAT): identity, locked decisions, product model, docs map, gotcha ledger, and open items. Keep it current — when a decision changes, update it; when work completes, retire its entry to `docs/archive/AGENT_LOG.md`; promote new durable gotchas into the ledger. Never delete history silently.
 - `PRODUCT_REQUIREMENTS.md` is the binding functional contract for five-mode behavior, spoof persistence, transport recovery, state truth, and product acceptance.
-- `Consolidated-Source-Of-Truth-Aug-23-2026.md` is the repository’s reconciled historical documentation baseline; later user-approved requirements and accepted evidence may supersede its status or priority claims without rewriting history.
+- `docs/archive/2026-08-audit/Consolidated-Source-Of-Truth-Aug-23-2026.md` is the repository’s reconciled historical documentation baseline; later user-approved requirements and accepted evidence may supersede its status or priority claims without rewriting history.
 - Governance contracts and accepted evidence belong in the private PathChanger evidence repository when the user authorizes that workflow.
 - Repository documentation must distinguish documented-and-evidenced, documented-but-asserted, suspected, unknown, and superseded claims.
 - Do not edit accepted historical evidence to make a later result look cleaner. Add a correction or successor record.
