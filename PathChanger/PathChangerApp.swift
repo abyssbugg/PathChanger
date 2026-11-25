@@ -248,7 +248,7 @@ struct PathChangerApp: App {
                     .environmentObject(appState)
                     .environmentObject(tunneldManager)
                     .defaultAppStorage(AppPreferences.store)
-                    .frame(minWidth: 1100, minHeight: 740)
+                    .frame(minWidth: 1180, minHeight: 760)
                     .onAppear {
                         appDelegate.terminationHandler = appState
                         guard AppRuntimeEnvironment.allowsAutomaticStartup else {
