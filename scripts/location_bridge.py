@@ -49,6 +49,23 @@ import uuid
 from typing import Optional, Tuple
 from contextlib import AsyncExitStack
 
+
+def _measure_transport(channel: str) -> str:
+    """Compute the measured physical transport from the opened lane.
+    
+    USB for direct usbmux lanes, WiFi for all RSD lanes.
+    This is the MEASURED transport of the opened connection,
+    not the requested connection_type.
+    """
+    if channel in ("usbmuxDirect", "usbLockdown", "networkLockdown"):
+        return "usb"
+    elif channel in ("userspaceRSD", "mobdev2RSD", "remotePairingRSD", 
+                     "nativeRSD", "explicitRSD", "managedTunneldRSD"):
+        return "wifi"
+    else:
+        return "unknown"
+
+
 # Every device call is bounded: a silently dropped Wi-Fi link produces no EOF, and
 # an unbounded await would park the request (and the app's request gate) forever.
 CONNECT_TIMEOUT_SECONDS = 30.0
@@ -1726,7 +1743,7 @@ def _record_location_result(record_path: str, request: dict, response: dict) -> 
             "device_id_sha256": device_digest,
             "request_id": request["request_id"],
             "session_generation": request["session_generation"],
-            "physical_transport": request.get("connection_type", "USB"),
+            "physical_transport": _measure_transport(response.get("actual_channel", "unknown")),
             "actual_channel": response["actual_channel"],
             "endpoint_class": response["endpoint_class"],
             "coordinate": {
@@ -1755,7 +1772,7 @@ def _record_location_result(record_path: str, request: dict, response: dict) -> 
         "success": bool(response.get("success")),
         "error": response.get("error"),
         "code": response.get("code"),
-        "physical_transport": request.get("connection_type", "USB"),
+        "physical_transport": _measure_transport(response.get("actual_channel", "unknown")),
         "actual_channel": response.get("actual_channel"),
         "endpoint_class": response.get("endpoint_class"),
         "coordinate": (
