@@ -1,3 +1,5 @@
+> Historical (archived 2026-11-25): describes the August 2026 state; not current. See AGENTS.md and PRODUCT_REQUIREMENTS.md.
+
 # PathChanger Master Recovery and Integration Roadmap
 
 > **Status 2026-08-14 — READ THIS FIRST.** This file is a backlog, not a delete list and not permission to merge `feat/ui-redesign`. Shipping source is Desktop `main`. Do not pin pymobiledevice3. Do not install Python.framework. Do not merge the managed-Python worktree. Do not `git reset --hard`. Python policy: Homebrew-first, Apple last, latest pymobiledevice3, min 6.1.5. Elevate only tunnel start/stop. New UI is ported in slices onto `main`; never merge the 52-commit redesign branch.

@@ -1,3 +1,5 @@
+> Historical (archived 2026-11-25): describes the August 2026 state; not current. See AGENTS.md and PRODUCT_REQUIREMENTS.md.
+
 # Consolidated Source of Truth — Aug 23, 2026
 
 > **Purpose:** Reconcile the eight original Aug. 23 project documents into one documentation baseline and implementation plan before any code is changed, with the subsequent audit-closure artifact registered as a ninth verification appendix.

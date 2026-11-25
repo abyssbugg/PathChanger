@@ -1,3 +1,5 @@
+> Historical (archived 2026-11-25): describes the August 2026 state; not current. See AGENTS.md and PRODUCT_REQUIREMENTS.md.
+
 # TODO — Aug 23, 2026
 
 ## Status

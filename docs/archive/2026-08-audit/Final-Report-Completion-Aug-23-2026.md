@@ -1,3 +1,5 @@
+> Historical (archived 2026-11-25): describes the August 2026 state; not current. See AGENTS.md and PRODUCT_REQUIREMENTS.md.
+
 # Final Report Completion
 
 A formal implementation plan, **PathChanger Tunnel Lifecycle Remediation**, has been created. It contains the dependency-ordered changes, affected files, validation requirements, exit gates, and rollback boundaries for Stages 0–8.

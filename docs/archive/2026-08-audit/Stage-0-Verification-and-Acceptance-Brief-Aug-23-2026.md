@@ -1,3 +1,5 @@
+> Historical (archived 2026-11-25): describes the August 2026 state; not current. See AGENTS.md and PRODUCT_REQUIREMENTS.md.
+
 # Stage 0 Verification and Acceptance Brief — Aug. 23, 2026
 
 > **For agentic workers:** Before executing this brief, load `executing-plans`, `flowdeck`, and `verification-before-completion`. Execute one work packet at a time and stop at every stated gate.
