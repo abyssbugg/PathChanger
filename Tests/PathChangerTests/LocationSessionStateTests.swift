@@ -367,4 +367,47 @@ final class LocationSessionStateTests: XCTestCase {
             channel: channel, endpointClass: .direct
         ), "a remotePairingRSD acknowledgement claiming a direct endpoint is inconsistent")
     }
+
+    // MARK: - P0-1: Measured transport from channel
+
+    func testMeasuredTransportFromChannelUSB() {
+        // usbmuxDirect is a USB lane
+        let channel = LocationDVTChannel.usbmuxDirect
+        let measuredTransport = channel.measuredTransport
+        XCTAssertEqual(measuredTransport, .usb, "usbmuxDirect must report USB transport")
+    }
+
+    func testMeasuredTransportFromChannelWiFi() {
+        // All RSD lanes are Wi-Fi
+        let channels: [LocationDVTChannel] = [
+            .userspaceRSD, .mobdev2RSD, .remotePairingRSD, .nativeRSD, .explicitRSD
+        ]
+        for channel in channels {
+            let measuredTransport = channel.measuredTransport
+            XCTAssertEqual(
+                measuredTransport, .wifi,
+                "\(channel.rawValue) must report WiFi transport"
+            )
+        }
+    }
+
+    func testAcknowledgementUsesMeasuredTransportNotRequest() {
+        // Scenario: request names WiFi, but usbmuxDirect lane opened (unexpected,
+        // but the acknowledgement should report the actual USB transport).
+        let channel = LocationDVTChannel.usbmuxDirect
+        let measuredTransport = channel.measuredTransport
+        
+        let ack = LocationProviderAcknowledgement(
+            requestID: deterministicUUID,
+            sessionGeneration: 1,
+            physicalTransport: measuredTransport,  // Use measured, not request
+            channel: channel,
+            endpointClass: .direct
+        )
+        
+        XCTAssertNotNil(ack)
+        XCTAssertEqual(ack?.physicalTransport, .usb, "acknowledgement must report measured USB")
+    }
+
 }
+

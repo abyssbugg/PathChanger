@@ -98,6 +98,22 @@ struct LocationDVTChannel: RawRepresentable, Codable, Hashable, Sendable {
         }
     }
 
+    /// The physical transport this lane measures: USB for direct usbmux lanes,
+    /// WiFi for all RSD lanes. This is the MEASURED transport of the opened
+    /// connection, not the requested connection_type.
+    var measuredTransport: LocationTransport {
+        switch self {
+        case .usbmuxDirect, .usbLockdown, .networkLockdown:
+            // usbmuxDirect is used for both USB and Network visibility,
+            // but it's a usbmux lane: measure it as USB.
+            return .usb
+        case .explicitRSD, .nativeRSD, .userspaceRSD, .mobdev2RSD, .remotePairingRSD, .managedTunneldRSD:
+            return .wifi
+        default:
+            return .wifi  // unknown lanes default to wifi
+        }
+    }
+
     private static let supportedChannels: Set<Self> = [
         .usbLockdown, .networkLockdown, .usbmuxDirect, .explicitRSD,
         .nativeRSD, .userspaceRSD, .mobdev2RSD, .remotePairingRSD, .managedTunneldRSD,
