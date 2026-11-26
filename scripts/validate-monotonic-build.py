@@ -54,6 +54,31 @@ def validate_monotonic_build(new_build: int, appcast_path: str) -> bool:
     return True
 
 
+def validate_monotonic_build_with_flag(new_build: int, appcast_path: str, allow_first_release: bool) -> bool:
+    """Wrapper for validate_monotonic_build that handles --allow-first-release flag."""
+    max_existing = get_max_build_from_appcast(appcast_path)
+    
+    # If appcast is missing or empty and flag is set, allow it
+    if max_existing is None:
+        if allow_first_release:
+            print(f"OK: First release (build {new_build}) allowed with --allow-first-release")
+            return True
+        else:
+            print(f"ERROR: Could not extract any valid builds from {appcast_path}", file=sys.stderr)
+            return False
+    
+    # Normal validation
+    if new_build <= max_existing:
+        print(
+            f"ERROR: New build {new_build} must be > max existing build {max_existing}",
+            file=sys.stderr,
+        )
+        return False
+    
+    print(f"OK: New build {new_build} > max existing {max_existing}")
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Validate monotonic build number against Sparkle appcast (P1-1)"
@@ -69,10 +94,15 @@ def main():
         required=True,
         help="Path to the Sparkle appcast.xml file",
     )
+    parser.add_argument(
+        "--allow-first-release",
+        action="store_true",
+        help="Allow the first release (missing or empty appcast) without validation",
+    )
     
     args = parser.parse_args()
     
-    if not validate_monotonic_build(args.new_build, args.appcast_path):
+    if not validate_monotonic_build_with_flag(args.new_build, args.appcast_path, args.allow_first_release):
         sys.exit(1)
 
 
