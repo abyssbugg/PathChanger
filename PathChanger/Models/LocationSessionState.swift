@@ -22,6 +22,7 @@ enum LocationMode: String, CaseIterable, Codable, Sendable {
 enum LocationTransport: String, Codable, Sendable {
     case usb
     case wifi
+    case unknown
 }
 
 extension LocationTransport {
@@ -34,6 +35,7 @@ extension LocationTransport {
         switch self {
         case .usb: return "USB"
         case .wifi: return "Network"
+        case .unknown: return "unknown"
         }
     }
 
@@ -43,6 +45,7 @@ extension LocationTransport {
         switch value.lowercased() {
         case "usb": self = .usb
         case "network", "wifi": self = .wifi
+        case "unknown": self = .unknown
         default: return nil
         }
     }

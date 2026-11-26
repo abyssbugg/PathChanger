@@ -513,7 +513,8 @@ struct ManagedLocationHelperResult: Codable, Equatable {
             message: nil,
             ready: nil,
             channel: actualChannel,
-            endpoint_class: endpointClass
+            endpoint_class: endpointClass,
+            physicalTransport: physicalTransport
         )
     }
 }
@@ -1854,23 +1855,24 @@ struct PersistentBridgeWireResponse: Codable, Sendable {
         case mounted
     }
 
+    var physicalTransport: String?
+    
     var invalidatesManagedHelperState: Bool {
         code == "UNAUTHORIZED"
     }
 
-    func acknowledgement(
-        physicalTransport: LocationTransport
-    ) throws -> LocationProviderAcknowledgement {
+    func acknowledgement() throws -> LocationProviderAcknowledgement {
         guard success,
               let requestID = request_id,
               let generation = session_generation,
               let channel,
               let endpoint_class,
               let endpointClass = LocationEndpointClass(rawValue: endpoint_class),
+              let measuredTransport = LocationTransport(helperWireValue: physicalTransport ?? "unknown"),
               let acknowledgement = LocationProviderAcknowledgement(
                   requestID: requestID,
                   sessionGeneration: generation,
-                  physicalTransport: physicalTransport,
+                  physicalTransport: measuredTransport,
                   channel: LocationDVTChannel(rawValue: channel),
                   endpointClass: endpointClass
               ) else {
@@ -2481,7 +2483,7 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
         // the transport-failure line in `logCommandFailure` and the line above).
         Logger.endRepeats(key: "PersistentBridge.set_location", category: .device)
 
-        let acknowledgement = try response.acknowledgement(physicalTransport: physicalTransport)
+        let acknowledgement = try response.acknowledgement()
         usesTunnelTransport = acknowledgement.endpointClass == .remoteServiceDiscovery
         currentSession = LocationSessionIdentity(
             stableDeviceID: device.id,
@@ -2561,7 +2563,7 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
             throw PersistentBridgeError.bridgeError(response.error ?? "Unknown error")
         }
 
-        let acknowledgement = try response.acknowledgement(physicalTransport: physicalTransport)
+        let acknowledgement = try response.acknowledgement()
         usesTunnelTransport = acknowledgement.endpointClass == .remoteServiceDiscovery
         do {
             try await refreshAdoptedHelperSessions()

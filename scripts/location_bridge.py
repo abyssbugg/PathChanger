@@ -1386,6 +1386,7 @@ class DeviceConnection:
                 "success": True,
                 "actual_channel": channel,
                 "endpoint_class": endpoint_class,
+                "measured_transport": _get_measured_transport_for_provider(used),
             }
         except Exception as error:
             if used is not None:
@@ -1415,6 +1416,7 @@ class DeviceConnection:
                 "success": True,
                 "actual_channel": channel,
                 "endpoint_class": endpoint_class,
+                "measured_transport": _get_measured_transport_for_provider(used),
             }
         except Exception as error:
             if used is not None:
@@ -1715,6 +1717,56 @@ def _device_id_digest(request: dict) -> str:
     return hashlib.sha256(request["udid"].encode()).hexdigest()
 
 
+
+def _normalize_measured_transport(measured: str) -> str:
+    """Normalize measured transport value from device or lane.
+    
+    Maps wire values to canonical forms:
+    - 'USB' or 'usb' -> 'usb'
+    - 'Network', 'network', or 'wifi' -> 'network'
+    - Anything else or None -> 'unknown'
+    """
+    if not measured:
+        return "unknown"
+    normalized = str(measured).lower()
+    if normalized == "usb":
+        return "usb"
+    elif normalized in ("network", "wifi"):
+        return "network"
+    else:
+        return "unknown"
+
+
+def _get_measured_transport_for_provider(cached_service: dict) -> str:
+    """Extract the measured transport from a cached service provider.
+    
+    For usbmuxDirect and userspaceRSD lanes that opened through usbmux lockdown,
+    read the device.connection_type (USB/Network). For mobdev2RSD and 
+    remotePairingRSD, hardcode Network (provably network lanes). For others,
+    return 'unknown'.
+    """
+    if cached_service is None:
+        return "unknown"
+    
+    try:
+        channel = cached_service.get("channel", "")
+        provider = cached_service.get("provider")
+        
+        # mobdev2RSD and remotePairingRSD are provably network
+        if channel in ("mobdev2RSD", "remotePairingRSD"):
+            return "network"
+        
+        # usbmuxDirect and userspaceRSD: read from device.connection_type
+        if channel in ("usbmuxDirect", "userspaceRSD"):
+            # provider is a lockdown device with connection_type attribute
+            connection_type = getattr(provider, "connection_type", None)
+            return _normalize_measured_transport(connection_type)
+        
+        # Other channels (native, explicit, unknown): cannot measure
+        return "unknown"
+    except Exception:
+        return "unknown"
+
 def _record_location_result(record_path: str, request: dict, response: dict) -> None:
     """Atomically persist bounded provider results and active-session ownership."""
     record = _read_helper_record(record_path)
@@ -1726,7 +1778,7 @@ def _record_location_result(record_path: str, request: dict, response: dict) -> 
             "device_id_sha256": device_digest,
             "request_id": request["request_id"],
             "session_generation": request["session_generation"],
-            "physical_transport": request.get("connection_type", "USB"),
+            "physical_transport": _normalize_measured_transport(response.get("measured_transport")),
             "actual_channel": response["actual_channel"],
             "endpoint_class": response["endpoint_class"],
             "coordinate": {
@@ -1755,7 +1807,7 @@ def _record_location_result(record_path: str, request: dict, response: dict) -> 
         "success": bool(response.get("success")),
         "error": response.get("error"),
         "code": response.get("code"),
-        "physical_transport": request.get("connection_type", "USB"),
+        "physical_transport": _normalize_measured_transport(response.get("measured_transport")),
         "actual_channel": response.get("actual_channel"),
         "endpoint_class": response.get("endpoint_class"),
         "coordinate": (
