@@ -43,7 +43,9 @@ During agent-driven development, use FlowDeck for package resolution, builds, te
 
 ## Testing
 
-The suite is 60+ XCTest files / ~2000 tests. Locally, run `./scripts/test.sh` — it wraps `swift test` with scratch-path and framework-linking workarounds for iCloud-synced checkouts — and during agent-driven development FlowDeck drives the same suite. The scheme's test action builds the `ReleaseTesting` configuration. A small number of tests require a physical device and stay skipped unless `PATHCHANGER_RUN_DEVICE_TESTS=1` is set explicitly.
+The suite is 60+ XCTest files / ~2000 tests. Locally, run `./scripts/test.sh` — it wraps `swift test` with scratch-path and framework-linking workarounds for iCloud-synced checkouts — and during agent-driven development FlowDeck drives the same suite. The scheme's test action builds the `ReleaseTesting` configuration (release-derived with testability and DEBUG-only hooks, not shipping Release). A small number of tests require a physical device and stay skipped unless `PATHCHANGER_RUN_DEVICE_TESTS=1` is set explicitly.
+
+**CI gate:** The `.github/workflows/ci.yml` build job runs the PathChanger scheme test action via `xcodebuild test -scheme PathChanger -configuration ReleaseTesting` with `PATHCHANGER_RUN_DEVICE_TESTS=0` and `PATHCHANGER_RUN_PRIVILEGED_TESTS=0`, failing the job on any test failure. No `|| true` or `continue-on-error` applies to the test step (verified by `Tests/scripts/test_ci_workflow.py`).
 
 ## Verification
 

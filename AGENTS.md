@@ -105,7 +105,7 @@ Every entry below was paid for — in code comments, audit findings, or live inc
 
 ### Toolchain & build
 
-- **`swift test` requires full Xcode.** Apple Command Line Tools alone provide no `xctest`/`XCTest.framework`; CI is the XCTest source of truth on CLT-only machines (README §Testing).
+- **`swift test` requires full Xcode, but CI runs the scheme test action via xcodebuild.** Apple Command Line Tools alone provide no `xctest`/`XCTest.framework`; the CI gate is the PathChanger scheme test action (`.github/workflows/ci.yml` build job, `xcodebuild test -scheme PathChanger -configuration ReleaseTesting` with `PATHCHANGER_RUN_DEVICE_TESTS=0` and `PATHCHANGER_RUN_PRIVILEGED_TESTS=0`), which is the source of truth for the documented configuration. The test fails the job on any test failure. Local runs use `./scripts/test.sh` (SwiftPM-wrapped for iCloud workarounds). The scheme's test action builds the `ReleaseTesting` configuration — release-derived with testability and DEBUG-only hooks, not shipping Release. (README §Testing, .github/workflows/ci.yml, Tests/scripts/test_ci_workflow.py).
 - **The scheme's test action runs the `ReleaseTesting` configuration** — release-derived with testability and DEBUG-only hooks, *not* shipping Release. Always state this caveat when reporting "Release tests" (`CLAUDE.md` §9).
 - **Two project definitions, one truth**: `Package.swift` is the SwiftPM source; `PathChanger.xcodeproj` is an XcodeGen wrapper generated from `project.yml`. Never hand-edit `project.pbxproj`; run `scripts/validate-xcode-wrapper.py` after every `project.yml` change and before committing regenerated files.
 - **Sparkle must stay `exact:`-pinned** — a `from:` range once drifted between SwiftPM and Xcode lockfiles (`Package.swift` comment).
