@@ -167,6 +167,13 @@ CLAUDE.md: fad8b540239316d7e0e801dd4f3804934d87a1f5594a61d1c47248da685b56c5
 PRODUCT_REQUIREMENTS.md: d4c2a05a43c4b9fba844752d60e20409bfa6ae28eb1330af9d0d835725269f55
 ```
 
+Re-recorded 2026-11-25 after archive path reference updates to docs/ in `CLAUDE.md` and `AGENTS.md` (P4 remediation):
+
+```text
+CLAUDE.md: d01dce7fabd13d2620c7d97560efe90ec32e2c4c2d03dde2fe2a6928e6d067cb
+PRODUCT_REQUIREMENTS.md: d4c2a05a43c4b9fba844752d60e20409bfa6ae28eb1330af9d0d835725269f55
+```
+
 - [x] **Step 2: Create a global documentation worktree**
 
 Use the normalized `main` as the base:
