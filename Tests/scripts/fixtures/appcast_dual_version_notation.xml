@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+  <channel>
+    <title>PathChanger Updates</title>
+    <item>
+      <title>Version 1.0</title>
+      <pubDate>Mon, 01 Jan 2024 00:00:00 GMT</pubDate>
+      <enclosure url="https://example.com/PathChanger-1.0.dmg" sparkle:version="2" type="application/octet-stream" />
+    </item>
+    <item>
+      <title>Version 1.1</title>
+      <pubDate>Mon, 15 Jan 2024 00:00:00 GMT</pubDate>
+      <sparkle:version>5</sparkle:version>
+      <sparkle:shortVersionString>1.1</sparkle:shortVersionString>
+      <enclosure url="https://example.com/PathChanger-1.1.dmg" type="application/octet-stream" />
+    </item>
+  </channel>
+</rss>
