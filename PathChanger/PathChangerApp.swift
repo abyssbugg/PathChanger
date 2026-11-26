@@ -79,8 +79,19 @@ struct LocationStatusPresentation: Equatable {
         switch state.connection {
         case .unavailable:
             connectionLabel = Self.localizedStatus("location.status.connection.unavailable", comment: "Connection unavailable")
-        case .ready(let identity):
-            let transport = identity.transport == .usb ? "usb" : "wifi"
+        case .ready:
+            // The transport is what the helper MEASURED for the connection that
+            // carried the current applied receipt (P0-1). The session's
+            // `transport` is only the requested connection key, so without a
+            // current receipt the transport is not proven and reads unknown.
+            let measured = current?.measuredTransport ?? .unknown
+            let transport: String = {
+                switch measured {
+                case .usb: return "usb"
+                case .network: return "wifi"
+                case .unknown: return "unknown"
+                }
+            }()
             let key = "location.status.connection.ready.\(transport)"
             connectionLabel = Self.localizedStatus(key, comment: "Connection ready")
         case .reconnecting:
@@ -138,7 +149,8 @@ struct LocationStatusPresentation: Equatable {
         let source = ready?.stableDeviceID ?? "unknown"
         let checksum = source.utf8.reduce(UInt32(5381)) { (($0 << 5) &+ $0) &+ UInt32($1) } & 0xFFFF
         let alias = String(format: "Device-%04X", checksum)
-        let transport = ready.map { Self.transportName($0.transport) } ?? "Unavailable"
+        let measuredName = Self.measuredTransportName(current?.measuredTransport ?? .unknown)
+        let transport = ready.map { "\(Self.transportName($0.transport)) requested, measured \(measuredName)" } ?? "Unavailable"
         let endpoint = ready.map { $0.endpointClass == .direct ? "Direct" : "RSD" } ?? "Unavailable"
         let generation = ready?.generation ?? state.lastAcknowledgedReceipt?.sessionGeneration ?? 0
         let request = state.lastAcknowledgedReceipt.map { String($0.requestID.uuidString.suffix(4)) } ?? "—"
@@ -154,6 +166,7 @@ struct LocationStatusPresentation: Equatable {
         "location.status.connection.unavailable": "Unavailable",
         "location.status.connection.ready.usb": "Ready over USB",
         "location.status.connection.ready.wifi": "Ready over Wi-Fi",
+        "location.status.connection.ready.unknown": "Ready · transport unknown",
         "location.status.connection.reconnecting": "Reconnecting",
         "location.status.connection.failed": "Lost",
         "location.status.application.idle": "Idle",
@@ -179,6 +192,13 @@ struct LocationStatusPresentation: Equatable {
         if case .applying = phase { return true }; if case .clearing = phase { return true }; return false
     }
     private static func transportName(_ value: LocationTransport) -> String { value == .usb ? "USB" : "Wi-Fi" }
+    private static func measuredTransportName(_ value: MeasuredTransport) -> String {
+        switch value {
+        case .usb: return "USB"
+        case .network: return "Wi-Fi"
+        case .unknown: return "unknown"
+        }
+    }
 }
 
 /// How the map marks the location (PRODUCT_REQUIREMENTS 5.2): spoofed when the device

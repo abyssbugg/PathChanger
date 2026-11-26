@@ -473,7 +473,11 @@ struct ManagedLocationHelperResult: Codable, Equatable {
     let success: Bool
     let error: String?
     let code: String?
+    /// What the helper measured (`USB`/`Network`/`unknown`). Records from
+    /// builds before measurement held the requested echo here instead.
     let physicalTransport: String
+    /// The requested connection key; absent in records from older builds.
+    var requestedTransport: String? = nil
     let actualChannel: String?
     let endpointClass: String?
     let coordinate: ManagedLocationHelperCoordinate?
@@ -486,6 +490,7 @@ struct ManagedLocationHelperResult: Codable, Equatable {
         case sessionGeneration = "session_generation"
         case success, error, code
         case physicalTransport = "physical_transport"
+        case requestedTransport = "requested_transport"
         case actualChannel = "actual_channel"
         case endpointClass = "endpoint_class"
         case coordinate
@@ -513,7 +518,11 @@ struct ManagedLocationHelperResult: Codable, Equatable {
             message: nil,
             ready: nil,
             channel: actualChannel,
-            endpoint_class: endpointClass
+            endpoint_class: endpointClass,
+            physical_transport: ManagedLocationHelperSession.measuredWireValue(
+                physicalTransport: physicalTransport,
+                requestedTransport: requestedTransport
+            )
         )
     }
 }
@@ -522,7 +531,11 @@ struct ManagedLocationHelperSession: Codable, Equatable {
     let deviceIDSHA256: String
     let requestID: String
     let sessionGeneration: UInt64
+    /// What the helper measured (`USB`/`Network`/`unknown`). Records from
+    /// builds before measurement held the requested echo here instead.
     let physicalTransport: String
+    /// The requested connection key; absent in records from older builds.
+    var requestedTransport: String? = nil
     let actualChannel: String
     let endpointClass: String
     let coordinate: ManagedLocationHelperCoordinate
@@ -533,6 +546,7 @@ struct ManagedLocationHelperSession: Codable, Equatable {
         case requestID = "request_id"
         case sessionGeneration = "session_generation"
         case physicalTransport = "physical_transport"
+        case requestedTransport = "requested_transport"
         case actualChannel = "actual_channel"
         case endpointClass = "endpoint_class"
         case coordinate
@@ -549,9 +563,42 @@ struct ManagedLocationHelperSession: Codable, Equatable {
         deviceIDSHA256 == Self.deviceIDHash(deviceID)
     }
 
+    /// The connection key a record was made under: `requested_transport`, or
+    /// for records from older builds the echoed `physical_transport`.
+    static func connectionKey(
+        physicalTransport: String,
+        requestedTransport: String?
+    ) -> LocationTransport? {
+        if let requestedTransport {
+            return LocationTransport(helperWireValue: requestedTransport)
+        }
+        return LocationTransport(helperWireValue: physicalTransport)
+    }
+
+    /// The measured transport a record proves. An older record (no
+    /// `requested_transport`) holds only the requested echo, which is not a
+    /// measurement, so it proves nothing.
+    static func measuredWireValue(
+        physicalTransport: String,
+        requestedTransport: String?
+    ) -> String? {
+        requestedTransport == nil ? nil : physicalTransport
+    }
+
+    var connectionKey: LocationTransport? {
+        Self.connectionKey(physicalTransport: physicalTransport, requestedTransport: requestedTransport)
+    }
+
+    var measuredTransport: MeasuredTransport {
+        MeasuredTransport(helperWireValue: Self.measuredWireValue(
+            physicalTransport: physicalTransport,
+            requestedTransport: requestedTransport
+        ))
+    }
+
     func locationReceipt(helperID: UUID) -> LocationInjectionReceipt? {
         guard let parsedRequestID = UUID(uuidString: requestID),
-              let parsedTransport = LocationTransport(helperWireValue: physicalTransport),
+              let parsedTransport = connectionKey,
               let parsedEndpoint = LocationEndpointClass(rawValue: endpointClass),
               coordinate.latitude.isFinite,
               coordinate.longitude.isFinite,
@@ -567,6 +614,7 @@ struct ManagedLocationHelperSession: Codable, Equatable {
             requestID: parsedRequestID,
             sessionGeneration: sessionGeneration,
             physicalTransport: parsedTransport,
+            measuredTransport: measuredTransport,
             channel: channel,
             endpointClass: parsedEndpoint
         ) else {
@@ -1833,6 +1881,9 @@ struct PersistentBridgeWireResponse: Codable, Sendable {
     var replaced: Bool?
     /// Developer Disk Image commands (ddi_status / ddi_mount).
     var mounted: Bool?
+    /// What the helper measured for the connection that carried the command:
+    /// `USB`, `Network`, or `unknown`. Parsed only by `MeasuredTransport`.
+    var physical_transport: String?
 
     /// The Python helper emits `actual_channel` on socket responses
     /// (scripts/location_bridge.py set_location/clear_location success
@@ -1852,12 +1903,15 @@ struct PersistentBridgeWireResponse: Codable, Sendable {
         case reason
         case replaced
         case mounted
+        case physical_transport
     }
 
     var invalidatesManagedHelperState: Bool {
         code == "UNAUTHORIZED"
     }
 
+    /// `physicalTransport` is the requested connection key; the measured
+    /// transport comes only from this reply's `physical_transport`.
     func acknowledgement(
         physicalTransport: LocationTransport
     ) throws -> LocationProviderAcknowledgement {
@@ -1871,6 +1925,7 @@ struct PersistentBridgeWireResponse: Codable, Sendable {
                   requestID: requestID,
                   sessionGeneration: generation,
                   physicalTransport: physicalTransport,
+                  measuredTransport: MeasuredTransport(helperWireValue: physical_transport),
                   channel: LocationDVTChannel(rawValue: channel),
                   endpointClass: endpointClass
               ) else {
@@ -3074,8 +3129,10 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
     var connectTransportProvider: (@MainActor (Device) -> LocationTransport?)?
 
     /// The hint `connect_device` sends. Location commands keep sending the session's
-    /// transport, so each receipt's `physical_transport` is what that request asked;
-    /// the helper keeps one connection per device whatever the hint.
+    /// transport as the connection key (`requested_transport` in the helper record);
+    /// each receipt's `physical_transport` is what the helper MEASURED for the
+    /// connection that carried it (`MeasuredTransport`), never this hint. The
+    /// helper keeps one connection per device whatever the hint.
     func connectTransport(for device: Device) -> LocationTransport {
         connectTransportProvider?(device) ?? (device.connectionType == .wifi ? .wifi : .usb)
     }
@@ -3149,6 +3206,7 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
               persisted.requestID == acknowledgement.requestID,
               persisted.sessionGeneration == acknowledgement.sessionGeneration,
               persisted.transport == acknowledgement.physicalTransport,
+              persisted.measuredTransport == acknowledgement.measuredTransport,
               persisted.actualChannel == acknowledgement.channel,
               persisted.endpointClass == acknowledgement.endpointClass,
               persisted.coordinate == coordinate else {
@@ -3156,6 +3214,8 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
                 "[PersistentBridge] Durable-application check failed after provider success: " +
                 "matchingSessions=\(matches.count) " +
                 "recordTransport=\(matches.first?.physicalTransport ?? "nil") " +
+                "recordRequested=\(matches.first?.requestedTransport ?? "nil") " +
+                "ackMeasured=\(acknowledgement.measuredTransport.rawValue) " +
                 "recordChannel=\(matches.first?.actualChannel ?? "nil") " +
                 "receiptParsed=\(matches.first?.locationReceipt(helperID: helperID) != nil) " +
                 "ackChannel=\(acknowledgement.channel.rawValue)",

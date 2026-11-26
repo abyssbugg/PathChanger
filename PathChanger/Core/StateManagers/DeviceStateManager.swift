@@ -402,6 +402,10 @@ final class DeviceStateManager: ObservableObject {
             throw DeviceError.deviceNotFound
         }
 
+        // A CHOICE, not a claim: this is the connection key the recovery session asks
+        // the helper for. What the phone is actually reached over is measured by the
+        // helper and arrives only on the next receipt (`measuredTransport`, P0-1); the
+        // GUI's transport truth reads that, never this value.
         let transport: LocationTransport
         if wifiDirectDeviceIds.contains(device.id) {
             transport = .wifi

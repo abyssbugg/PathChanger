@@ -6373,3 +6373,100 @@ private final class UnixSocketTestServer: @unchecked Sendable {
 
     deinit { close() }
 }
+
+// MARK: - P0-1 measured transport through the wire reply and helper record
+
+final class MeasuredTransportRecordTests: XCTestCase {
+    private func reply(_ physicalTransport: String?) throws -> PersistentBridgeWireResponse {
+        var object: [String: Any] = [
+            "success": true,
+            "request_id": "11111111-2222-3333-4444-555555555555",
+            "session_generation": 4,
+            "actual_channel": "userspaceRSD",
+            "endpoint_class": "remoteServiceDiscovery",
+        ]
+        if let physicalTransport { object["physical_transport"] = physicalTransport }
+        let data = try JSONSerialization.data(withJSONObject: object)
+        return try JSONDecoder().decode(PersistentBridgeWireResponse.self, from: data)
+    }
+
+    private func session(physical: String, requested: String?) -> ManagedLocationHelperSession {
+        ManagedLocationHelperSession(
+            deviceIDSHA256: ManagedLocationHelperSession.deviceIDHash("device-M"),
+            requestID: UUID().uuidString,
+            sessionGeneration: 5,
+            physicalTransport: physical,
+            requestedTransport: requested,
+            actualChannel: "userspaceRSD",
+            endpointClass: "remoteServiceDiscovery",
+            coordinate: ManagedLocationHelperCoordinate(latitude: 10, longitude: 20),
+            acknowledgedAt: 1_725_000_000
+        )
+    }
+
+    func testUSBRequestMeasuredOverNetworkKeepsKeyAndReportsNetwork() throws {
+        let ack = try reply("Network").acknowledgement(physicalTransport: .usb)
+        XCTAssertEqual(ack.physicalTransport, .usb, "key matching is unchanged")
+        XCTAssertEqual(ack.measuredTransport, .network, "truth comes from the reply, not the request")
+    }
+
+    func testWiFiRequestMeasuredOverUSBReportsUSB() throws {
+        let ack = try reply("USB").acknowledgement(physicalTransport: .wifi)
+        XCTAssertEqual(ack.physicalTransport, .wifi)
+        XCTAssertEqual(ack.measuredTransport, .usb)
+    }
+
+    func testReplyWithoutMeasurementIsUnknownWhateverWasRequested() throws {
+        XCTAssertEqual(try reply(nil).acknowledgement(physicalTransport: .usb).measuredTransport, .unknown)
+        XCTAssertEqual(try reply(nil).acknowledgement(physicalTransport: .wifi).measuredTransport, .unknown)
+        XCTAssertEqual(try reply("unknown").acknowledgement(physicalTransport: .wifi).measuredTransport, .unknown)
+    }
+
+    func testHelperRecordMeasuredUnknownDoesNotDropTheSession() throws {
+        let receipt = try XCTUnwrap(session(physical: "unknown", requested: "USB").locationReceipt(helperID: UUID()))
+        XCTAssertEqual(receipt.transport, .usb)
+        XCTAssertEqual(receipt.measuredTransport, .unknown)
+    }
+
+    func testHelperRecordSeparatesRequestedKeyFromMeasurement() throws {
+        let receipt = try XCTUnwrap(session(physical: "USB", requested: "Network").locationReceipt(helperID: UUID()))
+        XCTAssertEqual(receipt.transport, .wifi)
+        XCTAssertEqual(receipt.measuredTransport, .usb)
+    }
+
+    func testOlderRecordEchoIsAKeyButNotAMeasurement() throws {
+        let receipt = try XCTUnwrap(session(physical: "Network", requested: nil).locationReceipt(helperID: UUID()))
+        XCTAssertEqual(receipt.transport, .wifi, "older records stay readable")
+        XCTAssertEqual(receipt.measuredTransport, .unknown, "an echo of the request proves nothing")
+    }
+
+    func testHelperRecordDecodesRequestedTransportFromJSON() throws {
+        let json = """
+        {"device_id_sha256":"abc","request_id":"11111111-2222-3333-4444-555555555555",
+         "session_generation":2,"physical_transport":"Network","requested_transport":"USB",
+         "actual_channel":"userspaceRSD","endpoint_class":"remoteServiceDiscovery",
+         "coordinate":{"latitude":1,"longitude":2},"acknowledged_at":1}
+        """
+        let decoded = try JSONDecoder().decode(ManagedLocationHelperSession.self, from: Data(json.utf8))
+        let receipt = try XCTUnwrap(decoded.locationReceipt(helperID: UUID()))
+        XCTAssertEqual(receipt.transport, .usb)
+        XCTAssertEqual(receipt.measuredTransport, .network)
+    }
+
+    func testJournalResultCarriesMeasurementOnlyForNewRecords() throws {
+        func result(_ physical: String, _ requested: String?) -> ManagedLocationHelperResult {
+            ManagedLocationHelperResult(
+                command: "set_location", deviceIDSHA256: "abc",
+                requestID: "11111111-2222-3333-4444-555555555555", sessionGeneration: 1,
+                success: true, error: nil, code: nil,
+                physicalTransport: physical, requestedTransport: requested,
+                actualChannel: "userspaceRSD", endpointClass: "remoteServiceDiscovery",
+                coordinate: nil, completedAt: 1
+            )
+        }
+        XCTAssertEqual(try result("USB", "Network").wireResponse()
+            .acknowledgement(physicalTransport: .wifi).measuredTransport, .usb)
+        XCTAssertEqual(try result("Network", nil).wireResponse()
+            .acknowledgement(physicalTransport: .wifi).measuredTransport, .unknown)
+    }
+}

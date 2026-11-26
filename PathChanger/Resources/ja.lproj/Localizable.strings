@@ -204,6 +204,7 @@
 "location.status.connection.unavailable" = "利用不可";
 "location.status.connection.ready.usb" = "USB経由で準備完了";
 "location.status.connection.ready.wifi" = "Wi-Fi経由で準備完了";
+"location.status.connection.ready.unknown" = "準備完了（接続経路不明）";
 "location.status.connection.reconnecting" = "再接続中";
 "location.status.connection.failed" = "接続喪失";
 

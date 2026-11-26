@@ -306,11 +306,38 @@ def _prefetch_ddi_assets(provider) -> None:
         fetch_personalized()
 
 
+# Lanes that provably run over the network, and lanes whose transport is the usbmux
+# device actually opened (usbmuxd lists USB- and Wi-Fi-paired phones alike).
+_NETWORK_LANES = frozenset({"mobdev2RSD", "remotePairingRSD"})
+_USBMUX_LANES = frozenset({"usbmuxDirect", "userspaceRSD"})
+
+
+def _mux_transport(lockdown_client) -> Optional[str]:
+    """usbmux's own ConnectionType ("USB"/"Network") of an opened lockdown client."""
+    try:
+        value = lockdown_client.service.mux_device.connection_type
+    except Exception:
+        return None
+    return value if isinstance(value, str) else None
+
+
+def _measured_transport_for(channel: str, mux_connection_type) -> str:
+    """The measured physical transport of an opened lane: "USB", "Network" or
+    "unknown". Never the requested transport, never a default."""
+    if channel in _NETWORK_LANES:
+        return "Network"
+    if channel in _USBMUX_LANES and mux_connection_type in ("USB", "Network"):
+        return mux_connection_type
+    return "unknown"
+
+
 class DeviceConnection:
     """Manages cached connection to a device's DVT service."""
     
     def __init__(self):
         self._service_cache: dict = {}
+        # usbmux ConnectionType of the lockdown the pinned userspace tunnel opened.
+        self._observed_mux_transport: dict = {}
         self._dvt_module = None
         self._lockdown_module = None
         self._tunnel_module = None
@@ -666,7 +693,9 @@ class DeviceConnection:
                     failure["code"] = "local_network_blocked"
             return failure
         return {"success": True, "connected": True, "replaced": replaced,
-                "actual_channel": channel, "endpoint_class": endpoint_class}
+                "actual_channel": channel, "endpoint_class": endpoint_class,
+                "physical_transport": self._service_cache.get(cache_key, {}).get(
+                    "physical_transport", "unknown")}
 
     async def connection_status(self, udid: str, connection_type: Optional[str] = None) -> dict:
         """Bounded liveness probe. Never opens a connection.
@@ -691,7 +720,8 @@ class DeviceConnection:
                     "reason": f"{type(error).__name__}: {error}"}
         return {"success": True, "connected": True,
                 "actual_channel": cached["channel"],
-                "endpoint_class": cached["endpoint_class"]}
+                "endpoint_class": cached["endpoint_class"],
+                "physical_transport": cached.get("physical_transport", "unknown")}
 
     async def disconnect_device(self, udid: str, connection_type: Optional[str] = None) -> dict:
         """Close the device connection. This ends any location held over it."""
@@ -806,13 +836,17 @@ class DeviceConnection:
             tunnel = self._userspace_tunnel_factory(
                 serial=udid, autopair=True, remotepairing_fallback=False)
             async with _USBMUX_PROVIDER_SWAP_LOCK:
+                self._observed_mux_transport.pop(udid, None)
                 if connection_type in ("USB", "Network"):
                     # usbmuxd also lists Wi-Fi-paired devices: an explicit transport
                     # request pins the provider so the lane cannot silently cross.
                     rsd = await self._aopen_userspace_transport_only(
                         tunnel, udid, connection_type)
+                    observed_mux = self._observed_mux_transport.pop(udid, None)
                 else:
+                    # Unpinned: the lockdown it opened is not observed -> unknown.
                     rsd = await tunnel.aopen()
+                    observed_mux = None
             stack.push_async_callback(tunnel.aclose)
             dvt = await stack.enter_async_context(self._dvt_module(rsd))
             location = await stack.enter_async_context(self._location_module(dvt))
@@ -820,6 +854,7 @@ class DeviceConnection:
             endpoint_class = "remoteServiceDiscovery"
             self._service_cache[cache_key] = {
                 "stack": stack,
+                "physical_transport": _measured_transport_for(channel, observed_mux),
                 "provider": rsd,
                 "dvt": dvt,
                 "location": location,
@@ -860,7 +895,10 @@ class DeviceConnection:
             if serial == udid:
                 served = True
                 kwargs["connection_type"] = transport
-            return await original(serial=serial, autopair=autopair, **kwargs)
+            client = await original(serial=serial, autopair=autopair, **kwargs)
+            if serial == udid:
+                self._observed_mux_transport[udid] = _mux_transport(client)
+            return client
 
         module.create_using_usbmux = transport_only_usbmux
         try:
@@ -901,6 +939,7 @@ class DeviceConnection:
             endpoint_class = "direct"
             self._service_cache[cache_key] = {
                 "stack": stack,
+                "physical_transport": _measured_transport_for(channel, _mux_transport(provider)),
                 "provider": provider,
                 "dvt": dvt,
                 "location": location,
@@ -953,6 +992,7 @@ class DeviceConnection:
             endpoint_class = "remoteServiceDiscovery"
             self._service_cache[cache_key] = {
                 "stack": stack,
+                "physical_transport": _measured_transport_for(channel, None),
                 "provider": provider,
                 "dvt": dvt,
                 "location": location,
@@ -1107,6 +1147,7 @@ class DeviceConnection:
             endpoint_class = "remoteServiceDiscovery"
             self._service_cache[cache_key] = {
                 "stack": stack,
+                "physical_transport": _measured_transport_for(channel, None),
                 "provider": rsd,
                 "dvt": dvt,
                 "location": location,
@@ -1330,6 +1371,7 @@ class DeviceConnection:
             endpoint_class = "remoteServiceDiscovery"
             self._service_cache[cache_key] = {
                 "stack": stack,
+                "physical_transport": _measured_transport_for(channel, None),
                 "provider": rsd,
                 "dvt": dvt,
                 "location": location,
@@ -1386,6 +1428,7 @@ class DeviceConnection:
                 "success": True,
                 "actual_channel": channel,
                 "endpoint_class": endpoint_class,
+                "physical_transport": (used or {}).get("physical_transport", "unknown"),
             }
         except Exception as error:
             if used is not None:
@@ -1415,6 +1458,7 @@ class DeviceConnection:
                 "success": True,
                 "actual_channel": channel,
                 "endpoint_class": endpoint_class,
+                "physical_transport": (used or {}).get("physical_transport", "unknown"),
             }
         except Exception as error:
             if used is not None:
@@ -1726,7 +1770,8 @@ def _record_location_result(record_path: str, request: dict, response: dict) -> 
             "device_id_sha256": device_digest,
             "request_id": request["request_id"],
             "session_generation": request["session_generation"],
-            "physical_transport": request.get("connection_type", "USB"),
+            "physical_transport": response.get("physical_transport") or "unknown",
+            "requested_transport": request.get("connection_type"),
             "actual_channel": response["actual_channel"],
             "endpoint_class": response["endpoint_class"],
             "coordinate": {
@@ -1755,7 +1800,8 @@ def _record_location_result(record_path: str, request: dict, response: dict) -> 
         "success": bool(response.get("success")),
         "error": response.get("error"),
         "code": response.get("code"),
-        "physical_transport": request.get("connection_type", "USB"),
+        "physical_transport": response.get("physical_transport") or "unknown",
+        "requested_transport": request.get("connection_type"),
         "actual_channel": response.get("actual_channel"),
         "endpoint_class": response.get("endpoint_class"),
         "coordinate": (
