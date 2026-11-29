@@ -642,6 +642,182 @@ final class AutomaticReconnectTests: XCTestCase {
         XCTAssertEqual(fixture.state.lastError, AppState.transportCloseUnconfirmedText)
     }
 
+    // MARK: P0-4 automatic-recovery budget (owner, 2026-11-29)
+
+    /// One automatic burst that fails: the tunnel edge wakes the wait (and its spacing),
+    /// the burst's application fails, and the loop starts its next wait or ends.
+    private func failOneAutomaticBurst(_ fixture: Fixture) async throws {
+        if await fixture.injector.pendingApplicationCount() == 0 {
+            fixture.state.device.onTunnelActiveChanged?(true)
+        }
+        try await waitUntil("a burst") { await fixture.injector.pendingApplicationCount() == 1 }
+        let waits = await fixture.sleeper.recordedRequests().count
+        let applies = await applyCount(fixture.injector)
+        await fixture.injector.failNextApplication(code: "No route to host")
+        // Ended: the loop waits again, stopped, or (a tunnel edge still pending) already
+        // started the next burst.
+        try await waitUntil("the burst ended") {
+            let now = await fixture.sleeper.recordedRequests().count
+            let sent = await applyCount(fixture.injector)
+            return now > waits || sent > applies || !fixture.state.isAwaitingAutomaticReconnect
+        }
+    }
+
+    /// Exhaustion is truthful: the last receipt kept, Uncertain (never ended, never
+    /// Ready), Clear usable, and the user told to Reapply, Clear or Start.
+    private func assertTruthfulExhaustion(
+        _ fixture: Fixture, receiptID: UUID?, limit: AutoReconnectBudget.Limit,
+        file: StaticString = #filePath, line: UInt = #line
+    ) {
+        let state = fixture.state
+        let session = state.locationSessionCoordinator.state
+        XCTAssertEqual(state.automaticReconnectExhaustion, limit, file: file, line: line)
+        XCTAssertFalse(state.isAwaitingAutomaticReconnect, file: file, line: line)
+        XCTAssertNotNil(receiptID, file: file, line: line)
+        XCTAssertEqual(session.lastAcknowledgedReceipt?.requestID, receiptID, "the last receipt is kept", file: file, line: line)
+        guard case .uncertain = session.application else {
+            return XCTFail("expected Uncertain, got \(session.application)", file: file, line: line)
+        }
+        if case .ready = session.connection { XCTFail("never Ready", file: file, line: line) }
+        let presentation = state.locationPresentation
+        XCTAssertEqual(presentation.applicationLabel, "Uncertain", file: file, line: line)
+        XCTAssertFalse(presentation.isSpoofing, file: file, line: line)
+        XCTAssertFalse(presentation.connectionLabel.hasPrefix("Ready"), presentation.connectionLabel, file: file, line: line)
+        XCTAssertTrue(presentation.canClear, "Clear ends it", file: file, line: line)
+        let text = AppState.automaticReconnectExhaustedText(limit)
+        XCTAssertEqual(state.automaticReconnectNotice, text, file: file, line: line)
+        XCTAssertEqual(state.lastError, text, file: file, line: line)
+    }
+
+    /// Loses the phone and runs `bursts` failing automatic bursts.
+    private func exhaustByBursts(_ fixture: Fixture) async throws -> UUID? {
+        try seedHeldLocation(fixture)
+        let receiptID = fixture.state.locationSessionCoordinator.state.lastAcknowledgedReceipt?.requestID
+        losePhone(fixture)
+        try await waitUntil("the fallback timer") { await fixture.sleeper.pendingCount() == 1 }
+        fixture.state.device.wifiDirectDeviceIds = [deviceID]
+        for burst in 1...AutoReconnectBudget.maxBursts {
+            XCTAssertNil(fixture.state.automaticReconnectExhaustion, "not exhausted before burst \(burst)")
+            try await failOneAutomaticBurst(fixture)
+        }
+        try await waitUntil("the wait stopped") { !fixture.state.isAwaitingAutomaticReconnect }
+        return receiptID
+    }
+
+    func testAutomaticRecoveryStopsAfterTenBurstsAndSaysTheLocationIsUncertain() async throws {
+        let fixture = makeFixture()
+        let receiptID = try await exhaustByBursts(fixture)
+
+        assertTruthfulExhaustion(fixture, receiptID: receiptID, limit: .bursts)
+        let applies = await applyCount(fixture.injector)
+        XCTAssertEqual(applies, AutoReconnectBudget.maxBursts)
+        // Nothing more is tried on its own: not on a tunnel edge, not on a loss event.
+        fixture.state.device.onTunnelActiveChanged?(true)
+        fixture.state.device.onLocationSessionLoss?(.tunnelHealthLost)
+        await settle()
+        let after = await applyCount(fixture.injector)
+        XCTAssertEqual(after, applies)
+        XCTAssertFalse(fixture.state.isAwaitingAutomaticReconnect)
+        assertTruthfulExhaustion(fixture, receiptID: receiptID, limit: .bursts)
+    }
+
+    func testAutomaticRecoveryStopsAfterThirtyMinutesWithoutAnotherWake() async throws {
+        let fixture = makeFixture()
+        try seedHeldLocation(fixture)
+        let receiptID = fixture.state.locationSessionCoordinator.state.lastAcknowledgedReceipt?.requestID
+        losePhone(fixture)
+        try await waitUntil("the fallback timer") { await fixture.sleeper.pendingCount() == 1 }
+        fixture.state.device.wifiDirectDeviceIds = [deviceID]
+        try await failOneAutomaticBurst(fixture)
+        fixture.clock.now = fixture.clock.now.addingTimeInterval(AutoReconnectBudget.maxDuration - 5)
+        try await failOneAutomaticBurst(fixture)
+
+        let requests = await fixture.sleeper.recordedRequests()
+        let last = try XCTUnwrap(requests.last)
+        XCTAssertLessThanOrEqual(last, 5.001, "no wait outlasts the 30-minute budget: \(requests)")
+        XCTAssertNil(fixture.state.automaticReconnectExhaustion)
+        fixture.clock.now = fixture.clock.now.addingTimeInterval(5)
+        await fixture.sleeper.releaseOldest()
+
+        try await waitUntil("the wait stopped") { !fixture.state.isAwaitingAutomaticReconnect }
+        assertTruthfulExhaustion(fixture, receiptID: receiptID, limit: .duration)
+        let applies = await applyCount(fixture.injector)
+        XCTAssertEqual(applies, 2, "no burst after the 30 minutes")
+    }
+
+    func testReapplyAfterExhaustionStartsANewBudget() async throws {
+        let fixture = makeFixture(tunnelReconnect: liveTunnel())
+        _ = try await exhaustByBursts(fixture)
+        XCTAssertEqual(fixture.state.automaticReconnectExhaustion, .bursts)
+
+        fixture.state.device.selectedDevice = phone
+        let reapply = Task { await fixture.state.reapplyLocation() }
+        try await waitUntil("the manual reapply") { await fixture.injector.pendingApplicationCount() == 1 }
+        XCTAssertNil(fixture.state.automaticReconnectExhaustion, "an explicit Reapply ends the exhausted state")
+        // A connection loss (as in testAFailedReapplyLocationWaitsAgain) waits again.
+        await fixture.injector.failNextApplication(with: LocationInjectionError.endpointUnreachable)
+        await reapply.value
+
+        XCTAssertTrue(fixture.state.isAwaitingAutomaticReconnect, "a failed Reapply waits again, on a new budget")
+        XCTAssertNotEqual(fixture.state.automaticReconnectNotice,
+                          AppState.automaticReconnectExhaustedText(.bursts))
+        // The Reapply's own burst counts; the rest of the new budget still runs.
+        try await failOneAutomaticBurst(fixture)
+        XCTAssertTrue(fixture.state.isAwaitingAutomaticReconnect)
+        XCTAssertNil(fixture.state.automaticReconnectExhaustion)
+    }
+
+    func testMoveAfterExhaustionStartsANewBudget() async throws {
+        let fixture = makeFixture()
+        _ = try await exhaustByBursts(fixture)
+        XCTAssertEqual(fixture.state.automaticReconnectExhaustion, .bursts)
+
+        fixture.state.device.selectedDevice = phone
+        fixture.state.activeMode = .teleport
+        fixture.state.stageLocation(held, for: .teleport)
+        let move = Task { await fixture.state.startSimulation() }
+        try await waitUntil("the Move apply") { await fixture.injector.pendingApplicationCount() == 1 }
+        XCTAssertNil(fixture.state.automaticReconnectExhaustion, "an explicit Move ends the exhausted state")
+        await fixture.injector.releaseNextApplication(session: try await readyIdentity(fixture.state))
+        await move.value
+        XCTAssertTrue(fixture.state.locationSessionCoordinator.state.application.isActive)
+
+        fixture.state.device.wifiDirectDeviceIds = []
+        fixture.state.device.onLocationSessionLoss?(.tunnelHealthLost)
+        XCTAssertTrue(fixture.state.isAwaitingAutomaticReconnect, "a later loss waits again on a new budget")
+        XCTAssertNil(fixture.state.automaticReconnectExhaustion)
+    }
+
+    func testTheExhaustionTextSaysWhichLimitWasHitInEnglishAndJapanese() throws {
+        XCTAssertEqual(AppState.automaticReconnectExhaustedText(.bursts),
+                       "PathChanger stopped trying to reconnect after 10 attempts. The phone may still show the last location. Press Reapply to try again, Clear to end it, or Start to reconnect.")
+        XCTAssertEqual(AppState.automaticReconnectExhaustedText(.duration),
+                       "PathChanger stopped trying to reconnect after 30 minutes. The phone may still show the last location. Press Reapply to try again, Clear to end it, or Start to reconnect.")
+        let path = try XCTUnwrap(Bundle.main.path(forResource: "ja", ofType: "lproj"))
+        let ja = try XCTUnwrap(Bundle(path: path))
+        for key in ["autoReconnect.exhausted.bursts", "autoReconnect.exhausted.duration"] {
+            let text = ja.localizedString(forKey: key, value: "MISSING", table: nil)
+            XCTAssertNotEqual(text, "MISSING", key)
+            XCTAssertTrue(text.contains("「Clear」"), text)
+            XCTAssertTrue(text.contains("「Reapply」") && text.contains("「Start」"), text)
+        }
+        XCTAssertTrue(ja.localizedString(forKey: "autoReconnect.exhausted.bursts", value: nil, table: nil).contains("10"))
+        XCTAssertTrue(ja.localizedString(forKey: "autoReconnect.exhausted.duration", value: nil, table: nil).contains("30"))
+    }
+
+    func testTheBudgetIsPure() {
+        let start = Date(timeIntervalSinceReferenceDate: 1_000)
+        var budget = AutoReconnectBudget(startedAt: start, heldReceiptID: nil)
+        XCTAssertNil(budget.exhaustedLimit(now: start))
+        for _ in 1..<AutoReconnectBudget.maxBursts { budget.recordBurst() }
+        XCTAssertNil(budget.exhaustedLimit(now: start.addingTimeInterval(1_799)))
+        XCTAssertEqual(budget.remainingTime(now: start.addingTimeInterval(1_799)), 1, accuracy: 0.001)
+        XCTAssertEqual(budget.exhaustedLimit(now: start.addingTimeInterval(1_800)), .duration)
+        budget.recordBurst()
+        XCTAssertEqual(budget.exhaustedLimit(now: start), .bursts)
+        XCTAssertEqual(budget.remainingTime(now: start.addingTimeInterval(4_000)), 0)
+    }
+
     func testTheTunnelComingBackWakesTheWaitForThePhone() async throws {
         let fixture = makeFixture()
         try seedHeldLocation(fixture)

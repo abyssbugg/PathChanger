@@ -544,6 +544,37 @@ final class AppStateSimulationTests: XCTestCase {
         XCTAssertNil(state.locationSessionCoordinator.state.lastAcknowledgedReceipt)
     }
 
+    /// P0-4: a relaunch after automatic recovery gave up. The helper's record still
+    /// lists the held session but its connection is unconfirmed: the relaunch never shows
+    /// it Ready or held, starts no automatic wait, and Quit still asks about it.
+    func testARelaunchAfterExhaustionNeverShowsTheLocationReady() async throws {
+        let device = Device(id: "00008130-0011223344556677", displayName: "Test Device",
+                            connectionType: .wifi, productType: "iPhone17,1", productVersion: "27.0")
+        let session = ManagedLocationHelperSession(
+            deviceIDSHA256: ManagedLocationHelperSession.deviceIDHash(device.id),
+            requestID: UUID().uuidString, sessionGeneration: 11, physicalTransport: "Network",
+            actualChannel: "userspaceRSD", endpointClass: "remoteServiceDiscovery",
+            coordinate: ManagedLocationHelperCoordinate(latitude: 36.3, longitude: -86.6),
+            acknowledgedAt: 1_725_000_000
+        )
+        let source = FakeManagedLocationSessionSource(helperID: UUID(), sessions: [session])
+        source.hasRecordedHeldSessions = true
+        source.connectionStatus = .notConnected("no route to host")
+        let state = AppState(startBackgroundServices: false, managedLocationSessionSource: source)
+
+        state.selectDevice(device)
+        let restored = await state.restoreManagedLocationSessionFromSource()
+
+        XCTAssertFalse(restored)
+        let presentation = state.locationPresentation
+        XCTAssertFalse(presentation.connectionLabel.hasPrefix("Ready"), presentation.connectionLabel)
+        XCTAssertFalse(presentation.isSpoofing)
+        XCTAssertFalse(state.locationSessionCoordinator.state.application.isActive)
+        XCTAssertNil(state.automaticReconnectExhaustion)
+        XCTAssertFalse(state.isAwaitingAutomaticReconnect)
+        XCTAssertTrue(state.requiresLocationQuitDecision, "Quit still asks: the helper record lists a held session")
+    }
+
     /// Holds the helper liveness probe open until the test releases it.
     @MainActor
     private final class ProbeGate {
