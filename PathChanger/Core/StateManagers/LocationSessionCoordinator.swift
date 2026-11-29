@@ -20,6 +20,9 @@ enum LocationSessionTransitionError: Error, Equatable {
   case coordinateMismatch
   case recoveryExhausted
   case recoveryCancelled
+  /// A transport change could not confirm the old helper connection closed (P0-2): the
+  /// burst ends at once, with no further attempt over either transport.
+  case transportCloseUnconfirmed
   case stableDeviceMismatch
   /// A receipt or rejection arrived while a Clear owns the location dimension.
   /// Refused without mutating state: the Clear's outcome decides the phase.
@@ -564,6 +567,14 @@ final class LocationSessionCoordinator: ObservableObject {
             lastReceipt: state.lastAcknowledgedReceipt,
             reason: error.localizedDescription
           ))
+        }
+        // P0-3: the helper could not confirm the old connection closed before a
+        // transport change (P0-2). Any further attempt, over either transport, could open
+        // a replacement next to a connection that may still hold the location: end the
+        // burst now. The last receipt stays; the location reads uncertain.
+        if case .transportSwitchCloseUnconfirmed? = error as? PersistentLocationBridge.PersistentBridgeError {
+          finishRecoveryFailure(reason: error.localizedDescription, epoch: epoch, burstID: burstID)
+          return .transportCloseUnconfirmed
         }
       }
 

@@ -616,6 +616,32 @@ final class AutomaticReconnectTests: XCTestCase {
         XCTAssertEqual(requests, [60, 60, 20], "no further wait: the spacing ended when the tunnel came back")
     }
 
+    /// P0-3: a burst that ends because the old connection could not be confirmed closed
+    /// (P0-2) stops the automatic wait: nothing may open a replacement on its own next to
+    /// a connection that may still hold the location. The user is told what happened.
+    func testAnUnconfirmedTransportCloseStopsTheAutomaticWait() async throws {
+        let fixture = makeFixture()
+        try seedHeldLocation(fixture)
+        losePhone(fixture)
+        try await waitUntil("the fallback timer") { await fixture.sleeper.pendingCount() == 1 }
+
+        fixture.state.device.wifiDirectDeviceIds = [deviceID]
+        try await waitUntil("burst 1") { await fixture.injector.pendingApplicationCount() == 1 }
+        let waitsBefore = await fixture.sleeper.recordedRequests().count
+        await fixture.injector.failNextApplication(
+            with: PersistentLocationBridge.PersistentBridgeError.transportSwitchCloseUnconfirmed("close failed"))
+        try await waitUntil("the wait stopped") { !fixture.state.isAwaitingAutomaticReconnect }
+        await settle()
+
+        let waitsAfter = await fixture.sleeper.recordedRequests().count
+        XCTAssertEqual(waitsAfter, waitsBefore, "no further automatic wait")
+        let pending = await fixture.injector.pendingApplicationCount()
+        XCTAssertEqual(pending, 0)
+        XCTAssertFalse(fixture.state.locationSessionCoordinator.state.application.isActive)
+        XCTAssertNotNil(fixture.state.locationSessionCoordinator.state.lastAcknowledgedReceipt)
+        XCTAssertEqual(fixture.state.lastError, AppState.transportCloseUnconfirmedText)
+    }
+
     func testTheTunnelComingBackWakesTheWaitForThePhone() async throws {
         let fixture = makeFixture()
         try seedHeldLocation(fixture)
@@ -1876,22 +1902,142 @@ final class AutomaticReconnectDeviceStateTests: XCTestCase {
         manager.availableDevices = [phone]
         manager.networkAdvertisedDeviceIds = [deviceID]
 
-        let candidate = try await manager.establishRecoverySession(previous: previous)
+        let candidate = try await manager.establishRecoverySession(previous: previous, attempt: 1)
 
         XCTAssertEqual(candidate.transport, .wifi)
         XCTAssertEqual(candidate.generation, 4)
         XCTAssertEqual(manager.selectedDevice?.id, deviceID)
     }
 
-    func testABonjourOnlyPhoneDoesNotRecoverInUSBOnlyMode() async {
+    /// P0-3 (PRD §7.4): USB preferred asks for USB on its three preferred attempts
+    /// whatever discovery shows; its only Wi-Fi alternate is a usbmux Network route, so a
+    /// Bonjour-only sighting never crosses to Wi-Fi. (Replaces "does not recover", which
+    /// asserted a throw on the first attempt: the preferred attempt now asks the helper.)
+    func testABonjourOnlyPhoneInUSBModeIsAskedForUSBAndNeverCrossesToWiFi() async throws {
         let (manager, _) = manager(mode: .usb)
         manager.availableDevices = [phone]
         manager.networkAdvertisedDeviceIds = [deviceID]
 
+        let candidate = try await manager.establishRecoverySession(previous: previous, attempt: 1)
+        XCTAssertEqual(candidate.transport, .usb, "the preferred attempt asks for USB")
+
         do {
-            _ = try await manager.establishRecoverySession(previous: previous)
-            XCTFail("USB Only must not reconnect over Wi-Fi")
+            _ = try await manager.establishRecoverySession(previous: previous, attempt: 4)
+            XCTFail("USB preferred must not fall back to a Bonjour-only Wi-Fi route")
         } catch {}
+    }
+
+    // MARK: P0-3 - recovery honours the Preferred Connection, then the alternate
+
+    func testTheRecoveryPolicyTriesThePreferenceThreeTimesThenTheAlternate() {
+        XCTAssertEqual(DeviceStateManager.preferredRecoveryAttempts, 3)
+        for attempt in 1...3 {
+            XCTAssertEqual(DeviceStateManager.recoveryTransport(attempt: attempt, preferred: .usb), .usb)
+            XCTAssertEqual(DeviceStateManager.recoveryTransport(attempt: attempt, preferred: .wifi), .wifi)
+        }
+        for attempt in 4...10 {
+            XCTAssertEqual(DeviceStateManager.recoveryTransport(attempt: attempt, preferred: .usb), .wifi)
+            XCTAssertEqual(DeviceStateManager.recoveryTransport(attempt: attempt, preferred: .wifi), .usb)
+        }
+    }
+
+    func testUSBPreferenceIsTriedFirstEvenWhenUsbmuxListsTheWiFiRoute() async throws {
+        let (manager, _) = manager(mode: .usb)
+        manager.availableDevices = [phone]
+        manager.wifiDirectDeviceIds = [deviceID]
+
+        for attempt in 1...3 {
+            let candidate = try await manager.establishRecoverySession(previous: previous, attempt: attempt)
+            XCTAssertEqual(candidate.transport, .usb, "attempt \(attempt) asks for the preference")
+            XCTAssertEqual(candidate.generation, 4)
+            XCTAssertEqual(candidate.endpointClass, .unresolved)
+        }
+    }
+
+    func testWiFiPreferenceIsTriedFirstEvenWhenACableIsSeen() async throws {
+        let (manager, _) = manager(mode: .wifi)
+        manager.availableDevices = [phone]
+        manager.usbDirectDeviceIds = [deviceID]
+
+        for attempt in 1...3 {
+            let candidate = try await manager.establishRecoverySession(previous: previous, attempt: attempt)
+            XCTAssertEqual(candidate.transport, .wifi, "attempt \(attempt) asks for the preference")
+        }
+    }
+
+    func testAfterThreeUSBAttemptsRecoveryFallsBackToTheUsbmuxNetworkRoute() async throws {
+        let (manager, _) = manager(mode: .usb)
+        manager.availableDevices = [phone]
+        manager.wifiDirectDeviceIds = [deviceID]
+
+        let candidate = try await manager.establishRecoverySession(previous: previous, attempt: 4)
+
+        XCTAssertEqual(candidate.transport, .wifi)
+        XCTAssertEqual(manager.selectedDevice?.connectionType, .wifi)
+    }
+
+    func testAfterThreeWiFiAttemptsRecoveryFallsBackToTheCable() async throws {
+        let (manager, _) = manager(mode: .wifi)
+        manager.availableDevices = [phone]
+        manager.usbDirectDeviceIds = [deviceID]
+
+        let candidate = try await manager.establishRecoverySession(previous: previous, attempt: 4)
+
+        XCTAssertEqual(candidate.transport, .usb)
+        XCTAssertEqual(manager.selectedDevice?.connectionType, .usb)
+    }
+
+    func testWiFiPreferenceWithNoCableHasNoAlternate() async {
+        let (manager, _) = manager(mode: .wifi)
+        manager.availableDevices = [phone]
+        manager.wifiDirectDeviceIds = [deviceID]
+        manager.networkAdvertisedDeviceIds = [deviceID]
+
+        do {
+            _ = try await manager.establishRecoverySession(previous: previous, attempt: 4)
+            XCTFail("the USB alternate needs a cable usbmux lists")
+        } catch {}
+    }
+
+    func testThePreferenceDoesNotChangeWhileRecoveryUsesTheAlternate() async throws {
+        let (manager, deviceManager) = manager(mode: .usb)
+        manager.availableDevices = [phone]
+        manager.wifiDirectDeviceIds = [deviceID]
+
+        _ = try await manager.establishRecoverySession(previous: previous, attempt: 4)
+
+        XCTAssertEqual(deviceManager.connectionMode, .usb, "recovery never rewrites the preference (§7.4)")
+    }
+
+    func testAPhoneNoSourceSeesIsNotAskedFor() async {
+        let (manager, _) = manager(mode: .usb)
+        manager.availableDevices = [phone]
+
+        do {
+            _ = try await manager.establishRecoverySession(previous: previous, attempt: 1)
+            XCTFail("no discovery source sees the phone")
+        } catch {}
+    }
+
+    /// One recovery owner: only AppState's burst closure rebuilds a recovery session, and
+    /// it hands the burst's attempt number through (the order depends on it).
+    func testOnlyTheRecoveryBurstClosureEstablishesARecoverySession() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("PathChanger")
+        let files = try XCTUnwrap(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil))
+        var callers: [String] = []
+        for case let url as URL in files where url.pathExtension == "swift" {
+            let relative = String(url.path.dropFirst(root.path.count + 1))
+            let source = try String(contentsOf: url, encoding: .utf8)
+            for line in source.components(separatedBy: "\n")
+            where line.contains(".establishRecoverySession(") {
+                callers.append("\(relative): \(line.trimmingCharacters(in: .whitespaces))")
+            }
+        }
+        XCTAssertEqual(callers, [
+            "PathChangerApp.swift: return try await self.device.establishRecoverySession(previous: previous, attempt: attempt)",
+        ])
     }
 
     func testARememberedPhoneMissingFromTheListRecoversWhenReachable() async throws {
@@ -1901,7 +2047,7 @@ final class AutomaticReconnectDeviceStateTests: XCTestCase {
         manager.availableDevices = []
         manager.wifiDirectDeviceIds = [deviceID]
 
-        let candidate = try await manager.establishRecoverySession(previous: previous)
+        let candidate = try await manager.establishRecoverySession(previous: previous, attempt: 1)
 
         XCTAssertEqual(candidate.stableDeviceID, deviceID)
         XCTAssertEqual(manager.selectedDevice?.id, deviceID)

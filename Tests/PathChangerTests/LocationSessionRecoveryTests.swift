@@ -193,6 +193,47 @@ final class LocationSessionRecoveryTests: XCTestCase {
         XCTAssertFalse(coordinator.state.application.isActive)
     }
 
+    /// P0-3: a transport change whose old connection could not be confirmed closed
+    /// (P0-2's `transport_switch_close_unconfirmed`) ends the burst at once. No later
+    /// attempt, over either transport, may open a replacement next to a connection that
+    /// may still hold the location; the last receipt is kept and the location is uncertain.
+    func testAnUnconfirmedTransportCloseEndsTheBurstWithNoFurtherAttempt() async throws {
+        let injector = FakeLocationInjector()
+        let coordinator = LocationSessionCoordinator(injector: injector)
+        let first = session(transport: .usb, endpoint: .direct, generation: 1)
+        try seedActive(coordinator, session: first)
+        coordinator.connectionLost(reason: "USB disconnected")
+        let sleeper = RecordingRecoverySleeper()
+        var attempts: [Int] = []
+        let recovery = Task { @MainActor in
+            await coordinator.recover(
+                strategy: ReconnectionStrategy(maxAttempts: 5, initialDelaySeconds: 1, maxDelaySeconds: 1, backoffMultiplier: 1, jitterFactor: 0),
+                sleeper: sleeper,
+                establishSession: { attempt, previous in
+                    attempts.append(attempt)
+                    if attempt > 1 { throw DeviceError.connectionFailed("later attempt") }
+                    return self.session(transport: .wifi, endpoint: .unresolved,
+                                        generation: (previous?.generation ?? 1) + 1)
+                }
+            )
+        }
+
+        await injector.waitUntilApplicationPending()
+        await injector.failNextApplication(
+            with: PersistentLocationBridge.PersistentBridgeError.transportSwitchCloseUnconfirmed("close failed"))
+        let result = await recovery.value
+
+        XCTAssertEqual(result, .transportCloseUnconfirmed)
+        XCTAssertEqual(attempts, [1], "no attempt after an unconfirmed close")
+        let delays = await sleeper.recordedDelays()
+        XCTAssertEqual(delays, [], "the burst does not wait for another attempt")
+        XCTAssertEqual(coordinator.state.lastAcknowledgedReceipt?.sessionGeneration, 1)
+        XCTAssertFalse(coordinator.state.application.isActive)
+        XCTAssertEqual(coordinator.state.desiredLocation, coordinate)
+        let pending = await injector.pendingApplicationCount()
+        XCTAssertEqual(pending, 0)
+    }
+
     func testExplicitRetryRequiresANewerGeneration() async throws {
         let injector = FakeLocationInjector()
         let coordinator = LocationSessionCoordinator(injector: injector)

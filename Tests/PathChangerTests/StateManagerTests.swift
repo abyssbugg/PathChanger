@@ -521,7 +521,7 @@ final class DeviceStateManagerTests: XCTestCase {
             endpointClass: .remoteServiceDiscovery, generation: 3
         )
 
-        let candidate = try await manager.establishRecoverySession(previous: previous)
+        let candidate = try await manager.establishRecoverySession(previous: previous, attempt: 1)
 
         XCTAssertEqual(candidate.transport, .wifi)
         XCTAssertEqual(candidate.endpointClass, .unresolved)

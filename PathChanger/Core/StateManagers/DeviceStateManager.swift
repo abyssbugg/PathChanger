@@ -387,9 +387,27 @@ final class DeviceStateManager: ObservableObject {
         return !usbmuxUSB.contains(selectedDeviceID) && !usbmuxNetwork.contains(selectedDeviceID)
     }
 
-    /// Resolves the same stable device over a currently verified transport and advances generation.
+    /// Recovery attempts made over the Preferred Connection before the alternate is tried
+    /// (PRODUCT_REQUIREMENTS §7.4).
+    nonisolated static let preferredRecoveryAttempts = 3
+
+    /// The transport recovery attempt `attempt` (1-based) asks the helper for: the
+    /// Preferred Connection for the first `preferredRecoveryAttempts`, then the alternate.
+    /// It reads the preference only, never discovery (P0-3).
+    nonisolated static func recoveryTransport(attempt: Int, preferred: LocationTransport) -> LocationTransport {
+        guard attempt > preferredRecoveryAttempts else { return preferred }
+        switch preferred {
+        case .usb: return .wifi
+        case .wifi: return .usb
+        }
+    }
+
+    /// Resolves the same stable device for recovery attempt `attempt` and advances the
+    /// generation. The transport follows the Preferred Connection and its order
+    /// (`recoveryTransport`), never which discovery source happens to list the phone.
     func establishRecoverySession(
-        previous: LocationSessionIdentity
+        previous: LocationSessionIdentity,
+        attempt: Int
     ) async throws -> LocationSessionIdentity {
         isResolvingRecoverySession = true
         defer { isResolvingRecoverySession = false }
@@ -406,22 +424,29 @@ final class DeviceStateManager: ObservableObject {
         // the helper for. What the phone is actually reached over is measured by the
         // helper and arrives only on the next receipt (`measuredTransport`, P0-1); the
         // GUI's transport truth reads that, never this value.
-        let transport: LocationTransport
-        if wifiDirectDeviceIds.contains(device.id) {
-            transport = .wifi
-        } else if usbDirectDeviceIds.contains(device.id) {
-            transport = .usb
-        } else if networkAdvertisedDeviceIds.contains(device.id),
-                  deviceManager.helperConnectTransport(for: device.id) == .wifi {
-            // Only mobdev2 Bonjour sees it (usbmux can stop listing a Wi-Fi phone for
-            // minutes, live 2026-11-01): the helper's mobdev2 lane opens it. Never in
-            // USB Only mode, whose connect hint never crosses to Wi-Fi.
-            transport = .wifi
-        } else if isTunneldRunning,
-                  TunneldManager.shared.tunnelInfo?.isUsable == true {
-            transport = .wifi
-        } else {
-            throw DeviceError.connectionFailed("No verified transport is available")
+        //
+        // P0-3 (PRODUCT_REQUIREMENTS §7.4): the Preferred Connection first, then the
+        // alternate. Discovery only gates whether an attempt is worth making; it never
+        // picks the transport. The preference itself is never rewritten here.
+        let preferred = deviceManager.helperConnectTransport(for: device.id)
+        let transport = Self.recoveryTransport(attempt: attempt, preferred: preferred)
+        let seenByAnySource = usbDirectDeviceIds.contains(device.id)
+            || wifiDirectDeviceIds.contains(device.id)
+            || networkAdvertisedDeviceIds.contains(device.id)
+        guard seenByAnySource else {
+            throw DeviceError.connectionFailed("No discovery source sees the phone")
+        }
+        if transport != preferred {
+            // The alternate needs a route usbmux lists. With USB preferred that is the
+            // usbmux Network route only: a Bonjour-only sighting would need the mobdev2
+            // or pairing lanes, which USB mode never uses. With Wi-Fi preferred it is a
+            // cable. Recovery never pairs.
+            let alternateListed = transport == .wifi
+                ? wifiDirectDeviceIds.contains(device.id)
+                : usbDirectDeviceIds.contains(device.id)
+            guard alternateListed else {
+                throw DeviceError.connectionFailed("The alternate connection is unavailable")
+            }
         }
 
         self.selectedDevice = Device(

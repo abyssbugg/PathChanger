@@ -3530,11 +3530,11 @@ class AppState: ObservableObject, LocationTerminationHandling {
 
     /// Rebuilds the lost session over a verified transport (the burst then reapplies).
     private var establishRecoverySession: @MainActor (Int, LocationSessionIdentity?) async throws -> LocationSessionIdentity {
-        { [weak self] _, previous in
+        { [weak self] attempt, previous in
             guard let self, let previous else {
                 throw LocationSessionTransitionError.noReadySession
             }
-            return try await self.device.establishRecoverySession(previous: previous)
+            return try await self.device.establishRecoverySession(previous: previous, attempt: attempt)
         }
     }
 
@@ -3591,6 +3591,13 @@ class AppState: ObservableObject, LocationTerminationHandling {
     private func reportLocationRecoveryResult(_ result: LocationSessionTransitionError?) {
         guard let result, result != .recoveryCancelled else { return }
         Logger.info("[Recovery] Burst ended: \(result)", category: .session)
+        if result == .transportCloseUnconfirmed {
+            // P0-3: nothing reconnects on its own next to a connection that may still hold
+            // the location. Clear or Reapply location is the user's explicit next step.
+            cancelAutomaticReconnect(reason: "previous connection close unconfirmed")
+            lastError = Self.transportCloseUnconfirmedText
+            return
+        }
         if result == .recoveryExhausted {
             armAutomaticReconnectIfEligible(afterFailedBurst: true)
         }
@@ -3605,6 +3612,10 @@ class AppState: ObservableObject, LocationTerminationHandling {
 
     static let automaticReconnectWaitingText =
         "Connection lost — PathChanger reconnects and reapplies the location when the phone is back on Wi‑Fi or USB. Keep it unlocked, or press Reapply location once the tunnel is live."
+    /// P0-3: recovery stopped because the old helper connection could not be confirmed
+    /// closed before a transport change (P0-2).
+    static let transportCloseUnconfirmedText =
+        "PathChanger couldn't confirm the previous connection to the phone closed, so it stopped reconnecting rather than open a second one. The phone may still show the last location. Press Clear to end it, or Reapply location to try again."
     static let automaticReconnectingText =
         "Reconnecting to the phone and reapplying the location…"
 
