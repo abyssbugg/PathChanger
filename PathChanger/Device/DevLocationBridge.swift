@@ -264,6 +264,12 @@ enum LocationInjectionError: Error, LocalizedError {
     /// no session matching the one being cleared (none after a relaunch, a newer or lost
     /// one after a connection loss). Nothing was sent. Not a helper-side Clear failure.
     case noHeldSession(String)
+    /// P0-4: the provider acknowledged this application but its durable confirmation
+    /// failed. The receipt (nil when the acknowledgement could not be adopted) is kept:
+    /// the location is uncertain, never an apply that did not happen.
+    case appliedButUnconfirmed(LocationInjectionReceipt?, String)
+    /// P0-4: the provider acknowledged the Clear but its durable confirmation failed.
+    case clearedButUnconfirmed(String)
 
     /// True for the errors that mean the channel to the device is gone (not a
     /// one-off injection failure) — the class the coordinator maps to
@@ -303,6 +309,10 @@ enum LocationInjectionError: Error, LocalizedError {
             return "Location injection failed on iOS \(version). Keep USB or Wi-Fi tunnel running and retry."
         case .noHeldSession(let reason):
             return "This Mac holds no location session for the phone (\(reason)); nothing was sent."
+        case .appliedButUnconfirmed(_, let reason):
+            return "The iPhone acknowledged the location, but PathChanger could not confirm it afterwards (\(reason)). The location is uncertain."
+        case .clearedButUnconfirmed(let reason):
+            return "The iPhone acknowledged the Clear, but PathChanger could not confirm it afterwards (\(reason))."
         }
     }
 
@@ -635,6 +645,52 @@ enum LocationApplicationAcknowledgementRouter {
     }
 }
 
+extension LocationApplicationAcknowledgementRouter {
+    /// P0-4: the provider acknowledged, the durable confirmation failed. Returns the
+    /// error the apply throws.
+    static func acceptUnconfirmed(
+        request: LocationApplicationRequest,
+        provisionalSession: LocationBridgeSession,
+        acknowledgement: LocationProviderAcknowledgement,
+        reason: String,
+        generationTracker: inout LocationSessionGenerationTracker,
+        completedAt: Date = Date()
+    ) -> LocationInjectionError {
+        // The acknowledgement commits the session rotation it proves: no rollback. One
+        // that does not match this request or its record carries no receipt, and the
+        // record is left as the tracker has it.
+        guard acknowledgement.requestID == request.id,
+              let adopted = try? generationTracker.adopt(
+                  acknowledgement,
+                  stableDeviceID: request.target.stableDeviceID,
+                  sessionID: provisionalSession.sessionID
+              ) else {
+            return .appliedButUnconfirmed(nil, reason)
+        }
+        return .appliedButUnconfirmed(LocationInjectionReceipt(
+            session: adopted.sessionID,
+            acknowledgedCoordinate: request.coordinate,
+            acknowledgement: acknowledgement,
+            completedAt: completedAt,
+            outcome: .applied
+        ), reason)
+    }
+}
+
+/// P0-4: a Clear the provider acknowledged whose durable confirmation failed.
+enum LocationClearAcknowledgementRouter {
+    static func commitUnconfirmed(
+        session: LocationSessionIdentity,
+        reason: String,
+        generationTracker: inout LocationSessionGenerationTracker
+    ) -> LocationInjectionError {
+        // The provider ended the session: the record is invalidated as for a confirmed
+        // Clear (a retry still reaches the helper; the next apply opens a new session).
+        try? generationTracker.completeClear(session)
+        return .clearedButUnconfirmed(reason)
+    }
+}
+
 extension LocationInjectionReceipt {
     static func accepted(
         request: LocationApplicationRequest,
@@ -950,6 +1006,22 @@ actor DevLocationBridge: LocationInjecting {
                 session: session,
                 outcome: .queued
             )
+        } catch PersistentLocationBridge.PersistentBridgeError.acknowledgedButUnconfirmed(let acknowledgement, let reason) {
+            // P0-4 (audit #12, R-14): the provider applied the location; only its durable
+            // confirmation failed. The acknowledgement is device truth: the session it
+            // proves is adopted, never rolled back, and the location reads uncertain.
+            Logger.error(
+                "[Apply] Acknowledged but unconfirmed (\(request.mode), generation=\(acknowledgement.sessionGeneration)): " +
+                LogRedaction.redactingDeviceIdentifiers(reason),
+                category: .device
+            )
+            throw LocationApplicationAcknowledgementRouter.acceptUnconfirmed(
+                request: request,
+                provisionalSession: session,
+                acknowledgement: acknowledgement,
+                reason: reason,
+                generationTracker: &generationTracker
+            )
         } catch let cancellation as CancellationError {
             // The provider may still have applied the location before the cancel
             // landed, so the session record is kept: forgetting it would orphan a
@@ -1047,6 +1119,22 @@ actor DevLocationBridge: LocationInjecting {
                 for: device,
                 requestID: UUID(),
                 sessionGeneration: session.generation
+            )
+        } catch PersistentLocationBridge.PersistentBridgeError.acknowledgedButUnconfirmed(let acknowledged, let reason) {
+            // P0-4 (audit #12, R-14): the provider ended the session; only the durable
+            // confirmation failed. The session is ended, never restored.
+            guard Self.checkClearAcknowledgement(acknowledged, session: session).acceptsClear else {
+                Logger.error("[Clear] An unconfirmed Clear acknowledgement does not match the session", category: .device)
+                throw LocationInjectionError.injectionFailed("Clear acknowledgement does not match the active session")
+            }
+            Logger.error(
+                "[Clear] Acknowledged but unconfirmed: " + LogRedaction.redactingDeviceIdentifiers(reason),
+                category: .device
+            )
+            throw LocationClearAcknowledgementRouter.commitUnconfirmed(
+                session: session,
+                reason: reason,
+                generationTracker: &generationTracker
             )
         } catch {
             Logger.error(
@@ -1368,6 +1456,33 @@ actor DevLocationBridge: LocationInjecting {
                 }
 
                 stats.recordSuccess(latencyMs: 0) // Queue processing doesn't track individual latency
+            } catch PersistentLocationBridge.PersistentBridgeError.acknowledgedButUnconfirmed(let acknowledgement, let reason) {
+                // P0-4: a queued point the provider applied but nothing confirmed. Its
+                // receipt is device truth; the loss after it leaves the location uncertain.
+                if let context = queuedApplicationContexts.removeValue(forKey: queuedRequest.id) {
+                    let unconfirmed = LocationApplicationAcknowledgementRouter.acceptUnconfirmed(
+                        request: context.request,
+                        provisionalSession: context.session,
+                        acknowledgement: acknowledgement,
+                        reason: reason,
+                        generationTracker: &generationTracker
+                    )
+                    if case .appliedButUnconfirmed(let receipt?, _) = unconfirmed {
+                        emit(.receipt(receipt))
+                    } else {
+                        emit(.receipt(LocationInjectionReceipt(
+                            requestID: context.request.id,
+                            session: context.session.sessionID,
+                            coordinate: context.request.coordinate,
+                            transport: context.request.target.transport,
+                            endpointClass: context.endpointClass,
+                            sessionGeneration: context.session.generation,
+                            completedAt: Date(),
+                            outcome: .failed(code: reason)
+                        )))
+                    }
+                    emit(.sessionLost(nil, reason: reason))
+                }
             } catch {
                 // A queued application request owns a pending coordinator request:
                 // dropping the failure silently leaves the application phase `.applying`

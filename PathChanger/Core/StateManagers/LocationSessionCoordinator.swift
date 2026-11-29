@@ -11,6 +11,9 @@ enum LocationSessionTransitionError: Error, Equatable {
   case staleGeneration
   case clearUnavailable
   case clearFailed
+  /// P0-4: the provider acknowledged the Clear but it could not be confirmed durably:
+  /// the location is uncertain with nothing held; a retry reaches the helper again.
+  case clearUnconfirmed
   /// The injector refused the Clear before sending anything: it holds no session for
   /// the identity. The application phase stays `.clearing` for the caller to commit.
   case noHeldSession
@@ -334,6 +337,14 @@ final class LocationSessionCoordinator: ObservableObject {
     }
 
     let errorText = error.localizedDescription
+    // P0-4 (audit #12, R-14): the provider applied it; only the durable confirmation
+    // failed. The new receipt is kept and the location reads uncertain until a
+    // reconciliation confirms it, never failed and never rolled back to the old receipt.
+    if case .appliedButUnconfirmed(let receipt, _)? = error as? LocationInjectionError {
+      adoptUnconfirmedReceipt(receipt)
+      connectionLost(reason: errorText)
+      return nil
+    }
     // Connection-class rejections are not one-off failures: the channel to the
     // device is gone, so the connection becomes failed and the application
     // becomes uncertain while the last receipt is preserved (PRODUCT_REQUIREMENTS §4.2, §7.3).
@@ -572,6 +583,9 @@ final class LocationSessionCoordinator: ObservableObject {
           finishRecoveryFailure(reason: "Recovery cancelled", epoch: epoch, burstID: burstID)
           return .recoveryCancelled
         }
+        if case .appliedButUnconfirmed(let receipt, _)? = error as? LocationInjectionError {
+          adoptUnconfirmedReceipt(receipt)
+        }
         if currentReadySession != nil {
           connectionLost(reason: error.localizedDescription, advancingEpoch: false)
         } else {
@@ -726,10 +740,23 @@ final class LocationSessionCoordinator: ObservableObject {
       // stays `.clearing` for the caller, which asks the helper and commits with
       // `commitConfirmedClear`, `commitClearWithoutHeldSession` or `failClear`.
       return .noHeldSession
+    } catch LocationInjectionError.clearedButUnconfirmed(let reason) {
+      // P0-4: the provider ended the session; only the durable confirmation failed.
+      // Nothing is held or desired; the location is uncertain, and Move is not blocked.
+      commitClearWithoutHeldSession(reason: reason)
+      return .clearUnconfirmed
     } catch {
       failClear(reason: error.localizedDescription)
       return .clearFailed
     }
+  }
+
+  /// P0-4: a receipt the provider acknowledged whose durable confirmation failed is the
+  /// last thing the phone was told: it replaces the older receipt.
+  private func adoptUnconfirmedReceipt(_ receipt: LocationInjectionReceipt?) {
+    guard let receipt else { return }
+    state.lastAcknowledgedReceipt = receipt
+    state.desiredLocation = receipt.coordinate
   }
 
   /// The device holds no simulated location (a Clear the injector or the helper

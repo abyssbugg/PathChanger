@@ -127,6 +127,9 @@ struct ErrorClassifier {
                 return .retryable
             case .deviceNotFound, .tunneldNotRunning, .endpointUnreachable:
                 return .persistent
+            case .appliedButUnconfirmed, .clearedButUnconfirmed:
+                // P0-4: already acknowledged; the coordinator reconciles, never a blind resend.
+                return .persistent
             case .developerModeRequired, .unsupportedIOSVersion:
                 return .fatal
             case .invalidCoordinates, .rateLimited, .outputSizeExceeded:

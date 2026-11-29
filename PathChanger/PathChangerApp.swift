@@ -1703,6 +1703,19 @@ class AppState: ObservableObject, LocationTerminationHandling {
                 }
             }
             if let error = clearError {
+                if error == .clearUnconfirmed {
+                    // P0-4: the phone acknowledged the Clear; only confirming it failed. The
+                    // session ended, so nothing is held and Move is not blocked; the location
+                    // reads uncertain and a retried Clear reaches the helper.
+                    Logger.error("[Clear] Acknowledged but unconfirmed; the location is uncertain", category: .session)
+                    unresolvedClearSession = nil
+                    simulation.currentLocation = nil
+                    routeProgress = 0
+                    lastJoystickHeadingDegrees = nil
+                    statusMessage = (wasAwaitingReconnect ? "Stopped reconnecting. " : "")
+                        + Self.clearUnconfirmedText
+                    return
+                }
                 if error == .clearUnavailable, sessionToClear == nil {
                     // No connection to the phone, so nothing could reach it. The location
                     // stays Uncertain (the phone may still hold it) and Move is not blocked:
@@ -3635,6 +3648,10 @@ class AppState: ObservableObject, LocationTerminationHandling {
     /// closed before a transport change (P0-2).
     static let transportCloseUnconfirmedText =
         "PathChanger couldn't confirm the previous connection to the phone closed, so it stopped reconnecting rather than open a second one. The phone may still show the last location. Press Clear to end it, or Reapply location to try again."
+    /// P0-4: the phone acknowledged the Clear, but the helper could not confirm it.
+    static let clearUnconfirmedText =
+        "The iPhone acknowledged the Clear, but PathChanger could not confirm it. Press Clear again to make sure."
+
     /// P0-4: the words after automatic recovery stopped, naming the limit it hit.
     static func automaticReconnectExhaustedText(_ limit: AutoReconnectBudget.Limit) -> String {
         switch limit {

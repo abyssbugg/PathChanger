@@ -1637,7 +1637,8 @@ final class ManagedLocationHelperController {
     ) throws -> (token: String, expectation: ManagedLocationHelperExpectation) {
         let token = try paths.prepare(fileManager: fileManager)
         let expectation = try makeExpectation(
-            token: token, paths: paths, pythonPath: pythonPath, bridgePath: bridgePath
+            token: token, paths: paths, pythonPath: pythonPath, bridgePath: bridgePath,
+            freshDigests: true
         )
         return (token, expectation)
     }
@@ -1646,7 +1647,8 @@ final class ManagedLocationHelperController {
         token: String,
         paths: ManagedLocationHelperPaths,
         pythonPath: String,
-        bridgePath: String
+        bridgePath: String,
+        freshDigests: Bool = false
     ) throws -> ManagedLocationHelperExpectation {
         let canonicalPythonPath = URL(fileURLWithPath: pythonPath)
             .resolvingSymlinksInPath().standardizedFileURL.path
@@ -1656,9 +1658,9 @@ final class ManagedLocationHelperController {
             socketPath: paths.socketURL.path,
             adoptedSocketPaths: [paths.legacySocketURL.path],
             pythonPath: canonicalPythonPath,
-            pythonSHA256: try sha256(fileAtPath: canonicalPythonPath),
+            pythonSHA256: try LaunchEvidenceDigestCache.shared.digest(ofFileAtPath: canonicalPythonPath, fresh: freshDigests),
             bridgePath: canonicalBridgePath,
-            bridgeSHA256: try sha256(fileAtPath: canonicalBridgePath),
+            bridgeSHA256: try LaunchEvidenceDigestCache.shared.digest(ofFileAtPath: canonicalBridgePath, fresh: freshDigests),
             tokenSHA256: sha256(data: Data(token.utf8))
         )
     }
@@ -1749,6 +1751,69 @@ final class ManagedLocationHelperController {
 
     private nonisolated static func sha256(data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+/// P0-4 (audit #12, R-15): the SHA-256 of an immutable launch input (the managed Python
+/// and the bridge script), cached by the file's identity and change stamps so the
+/// refresh after every acknowledged point does not re-hash them.
+final class LaunchEvidenceDigestCache: @unchecked Sendable {
+    static let shared = LaunchEvidenceDigestCache()
+    private let lock = NSLock()
+    private var computed = 0
+    /// How many digests were computed from file contents (not served from the cache).
+    var computations: Int { lock.withLock { computed } }
+
+    /// The file's identity and change stamps. A rebuild, a replacement or an in-place
+    /// rewrite (same size included) changes at least one of them.
+    private struct Stamp: Equatable {
+        let device: Int64
+        let inode: UInt64
+        let size: Int64
+        let modifiedSeconds: Int
+        let modifiedNanoseconds: Int
+        let changedSeconds: Int
+        let changedNanoseconds: Int
+    }
+
+    private var entries: [String: (stamp: Stamp, digest: String)] = [:]
+
+    /// `fresh` hashes the contents whatever the cache holds (a helper launch records
+    /// evidence from the bytes it is about to run) and refreshes the cache entry.
+    func digest(ofFileAtPath path: String, fresh: Bool = false) throws -> String {
+        let before = Self.stamp(ofFileAtPath: path)
+        if !fresh, let before,
+           let entry = lock.withLock({ entries[path] }), entry.stamp == before {
+            return entry.digest
+        }
+        // A missing or unreadable file throws the same error as before the cache.
+        let data = try Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe)
+        let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        let after = Self.stamp(ofFileAtPath: path)
+        lock.withLock {
+            computed += 1
+            // Cached only when nothing changed while it was read.
+            if let before, before == after {
+                entries[path] = (before, digest)
+            } else {
+                entries[path] = nil
+            }
+        }
+        return digest
+    }
+
+    private static func stamp(ofFileAtPath path: String) -> Stamp? {
+        var info = stat()
+        guard stat(path, &info) == 0 else { return nil }
+        return Stamp(
+            device: Int64(info.st_dev),
+            inode: UInt64(info.st_ino),
+            size: Int64(info.st_size),
+            modifiedSeconds: Int(info.st_mtimespec.tv_sec),
+            modifiedNanoseconds: Int(info.st_mtimespec.tv_nsec),
+            changedSeconds: Int(info.st_ctimespec.tv_sec),
+            changedNanoseconds: Int(info.st_ctimespec.tv_nsec)
+        )
     }
 }
 
@@ -1976,6 +2041,11 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
         /// connection opened; a location held over the old one may still be on the
         /// phone. The helper's detail.
         case transportSwitchCloseUnconfirmed(String)
+        /// P0-4: the helper acknowledged the command (the provider applied or cleared
+        /// it), but refreshing the helper record or confirming it durably failed
+        /// afterwards. The acknowledgement is kept; the outcome is uncertain, never a
+        /// command that did not happen. Carries why the confirmation failed.
+        case acknowledgedButUnconfirmed(LocationProviderAcknowledgement, String)
         case pythonNotFound
         /// The location helper belongs to another PathChanger that is still running (its PID).
         case helperInUseByAnotherPathChanger(Int32)
@@ -2013,6 +2083,9 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
                 return "PathChanger could not confirm that the old connection to the iPhone closed before "
                     + "switching between USB and Wi-Fi, so it did not connect again. A location held over the "
                     + "old connection may still be on the iPhone (\(detail))"
+            case .acknowledgedButUnconfirmed(_, let detail):
+                return "The iPhone acknowledged the command, but PathChanger could not confirm it "
+                    + "afterwards (\(detail))"
             case .pythonNotFound:
                 return "Python3 not found in PATH"
             case .helperInUseByAnotherPathChanger(let pid):
@@ -2319,6 +2392,22 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
         return ended
     }
 
+    /// P0-4: runs the post-acknowledgement refresh and durable confirmation. Once the
+    /// provider acknowledged, a failure here must not read as a command that never ran.
+    static func confirmingAfterAcknowledgement(
+        _ acknowledgement: LocationProviderAcknowledgement,
+        _ confirm: () async throws -> Void
+    ) async throws -> LocationProviderAcknowledgement {
+        do {
+            try await confirm()
+        } catch {
+            // Every failure here, a cancellation too, comes after the provider applied
+            // the command: the acknowledgement travels with it (audit #12, R-14).
+            throw PersistentBridgeError.acknowledgedButUnconfirmed(acknowledgement, error.localizedDescription)
+        }
+        return acknowledgement
+    }
+
     func refreshAdoptedHelperSessions() async throws {
         guard isRunning, let helperController else {
             Logger.error("[PersistentBridge] Cannot refresh helper sessions: the helper is not running", category: .device)
@@ -2566,12 +2655,26 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
             generation: acknowledgement.sessionGeneration
         )
 
-        try await refreshAdoptedHelperSessions()
-        try confirmDurableApplication(
-            acknowledgement,
-            coordinate: coordinate,
-            deviceID: device.id
-        )
+        // P0-4: the provider applied the location. A refresh or durable-confirmation
+        // failure from here on is reported with the acknowledgement, never as a
+        // command that did not run.
+        do {
+            _ = try await Self.confirmingAfterAcknowledgement(acknowledgement) {
+                try await self.refreshAdoptedHelperSessions()
+                try self.confirmDurableApplication(
+                    acknowledgement,
+                    coordinate: coordinate,
+                    deviceID: device.id
+                )
+            }
+        } catch {
+            Logger.error(
+                "[PersistentBridge] The helper acknowledged the location, but confirming it failed: " +
+                LogRedaction.redactingDeviceIdentifiers(error.localizedDescription),
+                category: .device
+            )
+            throw error
+        }
 
         Logger.debug("[PersistentBridge] Location set in \(String(format: "%.1f", duration * 1000))ms", category: .device)
         return acknowledgement
@@ -2640,14 +2743,18 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
         let acknowledgement = try response.acknowledgement(physicalTransport: physicalTransport)
         usesTunnelTransport = acknowledgement.endpointClass == .remoteServiceDiscovery
         do {
-            try await refreshAdoptedHelperSessions()
-            try confirmDurableClear(for: device.id)
+            _ = try await Self.confirmingAfterAcknowledgement(acknowledgement) {
+                try await self.refreshAdoptedHelperSessions()
+                try self.confirmDurableClear(for: device.id)
+            }
         } catch {
             Logger.error(
                 "[PersistentBridge] The helper reported the Clear done, but confirming it failed: " +
                 LogRedaction.redactingDeviceIdentifiers(error.localizedDescription),
                 category: .device
             )
+            // The provider ended the session: nothing may build on it.
+            currentSession = nil
             throw error
         }
         currentSession = nil
