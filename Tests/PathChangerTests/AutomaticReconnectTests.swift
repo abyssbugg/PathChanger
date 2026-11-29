@@ -805,6 +805,22 @@ final class AutomaticReconnectTests: XCTestCase {
         XCTAssertTrue(ja.localizedString(forKey: "autoReconnect.exhausted.duration", value: nil, table: nil).contains("30"))
     }
 
+    /// P0-4: the phone acknowledged the Clear but the helper could not confirm it durably.
+    func testAClearThePhoneAcknowledgedButNotDurablyIsUncertainAndNeverBlocksMove() async throws {
+        let fixture = makeFixture()
+        try seedHeldLocation(fixture)
+        await fixture.injector.setClearError(LocationInjectionError.clearedButUnconfirmed("record still lists it"))
+
+        await fixture.state.clearLocation()
+
+        XCTAssertNil(fixture.state.moveBlockedByClear, "an acknowledged Clear never blocks Move")
+        XCTAssertEqual(fixture.state.statusMessage, AppState.clearUnconfirmedText)
+        guard case .uncertain(let receipt, _) = fixture.state.locationSessionCoordinator.state.application else {
+            return XCTFail("got \(fixture.state.locationSessionCoordinator.state.application)")
+        }
+        XCTAssertNil(receipt)
+    }
+
     func testTheBudgetIsPure() {
         let start = Date(timeIntervalSinceReferenceDate: 1_000)
         var budget = AutoReconnectBudget(startedAt: start, heldReceiptID: nil)

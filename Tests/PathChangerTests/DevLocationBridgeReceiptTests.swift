@@ -457,6 +457,86 @@ final class DevLocationBridgeReceiptTests: XCTestCase {
         XCTAssertEqual(receipt.outcome, .applied)
     }
 
+    // MARK: - P0-4 post-acknowledgement semantics
+
+    func testAnUnconfirmedAcknowledgementIsAdoptedNotRolledBack() throws {
+        let request = LocationApplicationRequest(
+            id: UUID(),
+            target: .init(stableDeviceID: "device", transport: .usb),
+            coordinate: .init(latitude: 37.33182, longitude: -122.03118),
+            mode: .teleport
+        )
+        var tracker = LocationSessionGenerationTracker()
+        let provisional = tracker.resolve(stableDeviceID: "device", transport: .usb, endpointClass: .direct)
+        let acknowledgement = try XCTUnwrap(LocationProviderAcknowledgement(
+            requestID: request.id, sessionGeneration: provisional.generation,
+            physicalTransport: .usb, channel: .nativeRSD, endpointClass: .remoteServiceDiscovery
+        ))
+        let error = LocationApplicationAcknowledgementRouter.acceptUnconfirmed(
+            request: request, provisionalSession: provisional, acknowledgement: acknowledgement,
+            reason: "record refresh failed", generationTracker: &tracker
+        )
+        guard case .appliedButUnconfirmed(let receipt?, let reason) = error else {
+            return XCTFail("the acknowledgement was dropped: \(error)")
+        }
+        XCTAssertEqual(reason, "record refresh failed")
+        XCTAssertEqual(receipt.requestID, request.id)
+        XCTAssertEqual(receipt.sessionGeneration, provisional.generation)
+        XCTAssertEqual(receipt.endpointClass, .remoteServiceDiscovery)
+        XCTAssertEqual(receipt.outcome, .applied)
+        // The tracker holds the acknowledged session (not rolled back): its Clear reaches the helper.
+        XCTAssertNoThrow(try tracker.beginClear(LocationSessionIdentity(
+            stableDeviceID: "device", transport: .usb,
+            endpointClass: .remoteServiceDiscovery, generation: provisional.generation
+        )))
+    }
+
+    func testAnUnconfirmedClearStillEndsTheSession() throws {
+        var tracker = LocationSessionGenerationTracker()
+        let provisional = tracker.resolve(stableDeviceID: "device", transport: .usb, endpointClass: .direct)
+        let session = LocationSessionIdentity(
+            stableDeviceID: "device", transport: .usb, endpointClass: .direct, generation: provisional.generation
+        )
+        let error = LocationClearAcknowledgementRouter.commitUnconfirmed(
+            session: session, reason: "record still lists it", generationTracker: &tracker
+        )
+        guard case .clearedButUnconfirmed(let reason) = error else { return XCTFail("\(error)") }
+        XCTAssertEqual(reason, "record still lists it")
+        XCTAssertNoThrow(try tracker.beginClear(session), "a retried Clear still reaches the helper")
+        let next = tracker.resolve(stableDeviceID: "device", transport: .usb, endpointClass: .direct)
+        XCTAssertGreaterThan(next.generation, provisional.generation,
+                             "the acknowledged Clear must end the session, never roll it back")
+    }
+
+    func testApplyAndClearRouteAPostAcknowledgementFailureWithoutRollback() throws {
+        let path = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("PathChanger/Device/DevLocationBridge.swift").path
+        let source = try String(contentsOfFile: path, encoding: .utf8)
+        let marker = "catch PersistentLocationBridge.PersistentBridgeError.acknowledgedButUnconfirmed("
+        for (signature, handler, call) in [
+            ("func apply(_ request: LocationApplicationRequest)", "acceptUnconfirmed(", "try await setLocation("),
+            ("func clear(target: LocationInjectionTarget", "commitUnconfirmed(", "PersistentLocationBridge.shared.clearLocation("),
+        ] {
+            guard let start = source.range(of: signature)?.lowerBound,
+                  let end = source.range(of: "\n    }\n", range: start..<source.endIndex)?.upperBound else {
+                XCTFail("could not isolate \(signature)")
+                continue
+            }
+            let body = String(source[start..<end])
+            let arm = try XCTUnwrap(body.range(of: marker), "\(signature) has no post-acknowledgement arm")
+            let armEnd = body.range(of: "} catch", range: arm.upperBound..<body.endIndex)?.lowerBound ?? body.endIndex
+            let armText = String(body[arm.lowerBound..<armEnd])
+            XCTAssertTrue(armText.contains(handler), "\(signature) does not keep the acknowledgement")
+            XCTAssertFalse(armText.contains("rollbackApply"), "\(signature) rolls back an acknowledged command")
+            let callSite = try XCTUnwrap(body.range(of: call), "\(signature) no longer calls the provider")
+            if let generic = body.range(of: "} catch {", range: callSite.upperBound..<body.endIndex) {
+                XCTAssertLessThan(arm.lowerBound, generic.lowerBound,
+                                  "\(signature): the generic catch runs before the post-acknowledgement arm")
+            }
+        }
+    }
+
     func testReceiptEchoesAcceptedRequestAndSession() {
         let request = LocationApplicationRequest(
             id: UUID(),

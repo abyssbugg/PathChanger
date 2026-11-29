@@ -156,6 +156,72 @@ final class LocationSessionCoordinatorTests: XCTestCase {
     }
   }
   
+  // MARK: - P0-4 post-acknowledgement semantics
+
+  private func seedHeldReceipt(_ coordinate: LocationCoordinate) throws -> LocationSessionIdentity {
+    let identity = LocationSessionIdentity(
+      stableDeviceID: "device-123", transport: .wifi, endpointClass: .direct, generation: 1
+    )
+    coordinator.connectionReady(identity)
+    coordinator.select(coordinate, mode: .teleport)
+    let request = try coordinator.beginApplication()
+    XCTAssertNil(coordinator.accept(LocationInjectionReceipt(
+      requestID: request.id, session: UUID(), coordinate: coordinate, transport: .wifi,
+      endpointClass: .direct, sessionGeneration: 1, completedAt: Date(), outcome: .applied
+    )))
+    return identity
+  }
+
+  func test_reject_applyAcknowledgedThenRefreshThrows_keepsTheNewReceiptAndIsUncertain() throws {
+    _ = try seedHeldReceipt(LocationCoordinate(latitude: 36.30, longitude: -86.62))
+    let second = LocationCoordinate(latitude: 36.40, longitude: -86.70)
+    coordinator.select(second, mode: .teleport)
+    let request = try coordinator.beginApplication()
+    let acknowledged = LocationInjectionReceipt(
+      requestID: request.id, session: UUID(), coordinate: second, transport: .wifi,
+      endpointClass: .direct, sessionGeneration: 1, completedAt: Date(), outcome: .applied
+    )
+
+    _ = coordinator.reject(
+      requestID: request.id,
+      error: LocationInjectionError.appliedButUnconfirmed(acknowledged, "record refresh failed")
+    )
+
+    guard case .uncertain(let lastReceipt, _) = coordinator.state.application else {
+      return XCTFail("an acknowledged apply must read uncertain, got \(coordinator.state.application)")
+    }
+    XCTAssertEqual(lastReceipt?.coordinate, second, "the acknowledged location is what the phone may hold")
+    XCTAssertEqual(coordinator.state.lastAcknowledgedReceipt?.requestID, request.id,
+                   "the acknowledgement was dropped")
+    guard case .failed = coordinator.state.connection else {
+      return XCTFail("the connection reconciles (fails, then recovers), got \(coordinator.state.connection)")
+    }
+  }
+
+  func test_clear_acknowledgedThenConfirmThrows_isUncertainWithNothingHeldAndARetryReachesTheInjector() async throws {
+    _ = try seedHeldReceipt(LocationCoordinate(latitude: 36.30, longitude: -86.62))
+    await fakeInjector.setClearError(LocationInjectionError.clearedButUnconfirmed("record still lists it"))
+
+    let error = await coordinator.clear()
+
+    XCTAssertEqual(error, .clearUnconfirmed)
+    guard case .uncertain(let lastReceipt, _) = coordinator.state.application else {
+      return XCTFail("an acknowledged Clear must read uncertain, got \(coordinator.state.application)")
+    }
+    XCTAssertNil(lastReceipt, "an acknowledged Clear must not keep claiming the old location")
+    XCTAssertNil(coordinator.state.lastAcknowledgedReceipt)
+    XCTAssertNil(coordinator.state.desiredLocation, "nothing is reapplied after an acknowledged Clear")
+
+    await fakeInjector.setClearError(nil)
+    let retry = await coordinator.clear()
+    XCTAssertNil(retry, "a retried Clear is never wedged")
+    guard case .idle = coordinator.state.application else {
+      return XCTFail("a confirmed retry ends idle, got \(coordinator.state.application)")
+    }
+    let clears = await fakeInjector.calls().filter { if case .clear = $0 { return true }; return false }.count
+    XCTAssertEqual(clears, 2, "the retry reached the injector")
+  }
+
   override func setUp() {
     super.setUp()
     fakeInjector = FakeLocationInjector()

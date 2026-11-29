@@ -105,6 +105,57 @@ final class PersistentBridgeRequestSerializerTests: XCTestCase {
         XCTAssertTrue(source.contains("return try await sendCommandSerialized(request)"))
     }
 
+    // MARK: - P0-4 post-acknowledgement semantics
+
+    private func postAckAcknowledgement() throws -> LocationProviderAcknowledgement {
+        try XCTUnwrap(LocationProviderAcknowledgement(
+            requestID: UUID(), sessionGeneration: 7, physicalTransport: .wifi,
+            channel: .nativeRSD, endpointClass: .remoteServiceDiscovery
+        ))
+    }
+
+    /// Apply/Clear acknowledged, then the record refresh or durable confirmation throws:
+    /// the error carries the acknowledgement instead of reading as a command never run.
+    func testAConfirmationFailureAfterTheAcknowledgementKeepsTheAcknowledgement() async throws {
+        let acknowledgement = try postAckAcknowledgement()
+        do {
+            _ = try await PersistentLocationBridge.confirmingAfterAcknowledgement(acknowledgement) {
+                throw ManagedLocationHelperController.ControllerError.helperIdentityMismatch
+            }
+            XCTFail("a failed confirmation must still throw")
+        } catch PersistentLocationBridge.PersistentBridgeError.acknowledgedButUnconfirmed(let kept, let reason) {
+            XCTAssertEqual(kept, acknowledgement)
+            XCTAssertFalse(reason.isEmpty)
+        } catch {
+            XCTFail("the acknowledgement was dropped: \(error)")
+        }
+    }
+
+    func testAConfirmedAcknowledgementIsReturnedUnchanged() async throws {
+        let acknowledgement = try postAckAcknowledgement()
+        let returned = try await PersistentLocationBridge.confirmingAfterAcknowledgement(acknowledgement) {}
+        XCTAssertEqual(returned, acknowledgement)
+    }
+
+    func testSetAndClearConfirmThroughThePostAcknowledgementSeam() throws {
+        let source = try String(contentsOfFile: Self.bridgeSourcePath, encoding: .utf8)
+        for signature in ["func setLocation(", "func clearLocation("] {
+            guard let start = source.range(of: signature)?.lowerBound,
+                  let end = source.range(of: "\n    func ", range: start..<source.endIndex)?.lowerBound else {
+                XCTFail("could not isolate \(signature)")
+                continue
+            }
+            let body = String(source[start..<end])
+            let seam = try XCTUnwrap(
+                body.range(of: "confirmingAfterAcknowledgement(acknowledgement)"),
+                "\(signature) confirms outside the post-acknowledgement seam"
+            )
+            let refresh = try XCTUnwrap(body.range(of: "refreshAdoptedHelperSessions()"))
+            XCTAssertLessThan(seam.lowerBound, refresh.lowerBound,
+                              "\(signature) refreshes before entering the seam")
+        }
+    }
+
     private static var bridgeSourcePath: String {
         URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
@@ -112,6 +163,62 @@ final class PersistentBridgeRequestSerializerTests: XCTestCase {
             .deletingLastPathComponent()
             .appendingPathComponent("PathChanger/Device/PersistentLocationBridge.swift")
             .path
+    }
+}
+
+/// P0-4 (audit #12, R-15): the launch inputs are hashed once per file version, not per point.
+@MainActor
+final class LaunchEvidenceDigestCacheTests: XCTestCase {
+    func testAnUnchangedLaunchInputIsHashedOnceAndAChangedOneAgain() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pathchanger-digest-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("location_bridge.py")
+        try Data("one".utf8).write(to: file)
+        let cache = LaunchEvidenceDigestCache()
+        let first = try cache.digest(ofFileAtPath: file.path)
+        XCTAssertEqual(try cache.digest(ofFileAtPath: file.path), first)
+        XCTAssertEqual(cache.computations, 1, "an unchanged launch input was hashed again")
+        try Data("two, longer".utf8).write(to: file)
+        let rebuilt = try cache.digest(ofFileAtPath: file.path)
+        XCTAssertNotEqual(rebuilt, first, "a rebuilt launch input kept its old digest")
+        XCTAssertEqual(cache.computations, 2)
+        try Data("uno, longer".utf8).write(to: file)  // same size, new contents
+        XCTAssertNotEqual(try cache.digest(ofFileAtPath: file.path), rebuilt,
+                          "a same-size rewrite kept its old digest")
+    }
+
+    func testTheRefreshAfterEachPointDoesNotRehashTheLaunchInputs() async throws {
+        let root = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
+            .appendingPathComponent("pathchanger-digest-refresh-\(UUID().uuidString.prefix(8))")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let python = root.appendingPathComponent("python3")
+        let bridge = root.appendingPathComponent("location_bridge.py")
+        try Data("python stand-in".utf8).write(to: python)
+        try Data("bridge stand-in".utf8).write(to: bridge)
+        let controller = ManagedLocationHelperController(
+            paths: ManagedLocationHelperPaths(baseDirectory: root.appendingPathComponent("helper", isDirectory: true)),
+            pythonPath: python.path,
+            bridgePath: bridge.path
+        )
+        func refresh() async {
+            do {
+                _ = try await controller.refreshConnection()
+                XCTFail("harness: there is no helper record, so the refresh fails")
+            } catch ManagedLocationHelperController.ControllerError.invalidRecord {
+            } catch {
+                XCTFail("harness: \(error)")
+            }
+        }
+        let before = LaunchEvidenceDigestCache.shared.computations
+        await refresh()
+        let afterFirst = LaunchEvidenceDigestCache.shared.computations
+        XCTAssertEqual(afterFirst - before, 2, "harness: the first refresh hashes both launch inputs")
+        for _ in 0..<5 { await refresh() }
+        XCTAssertEqual(LaunchEvidenceDigestCache.shared.computations, afterFirst,
+                       "every refresh re-hashed the unchanged launch inputs")
     }
 }
 
