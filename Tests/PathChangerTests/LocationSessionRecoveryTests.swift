@@ -275,7 +275,7 @@ final class LocationSessionRecoveryTests: XCTestCase {
 
         let request = try coordinator.beginApplication()
         _ = coordinator.reject(
-            requestID: request.requestID,
+            requestID: request.id,
             error: PersistentLocationBridge.PersistentBridgeError.transportSwitchCloseUnconfirmed("close failed"))
 
         XCTAssertTrue(coordinator.previousConnectionMayHoldLocation)
@@ -289,7 +289,7 @@ final class LocationSessionRecoveryTests: XCTestCase {
         try seedActive(coordinator, session: session(transport: .usb, endpoint: .direct, generation: 1))
         let request = try coordinator.beginApplication()
         _ = coordinator.reject(
-            requestID: request.requestID,
+            requestID: request.id,
             error: PersistentLocationBridge.PersistentBridgeError.transportSwitchCloseUnconfirmed("close failed"))
         XCTAssertTrue(coordinator.previousConnectionMayHoldLocation)
 
