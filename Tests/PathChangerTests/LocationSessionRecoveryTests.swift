@@ -266,6 +266,44 @@ final class LocationSessionRecoveryTests: XCTestCase {
         XCTAssertFalse(coordinator.previousConnectionMayHoldLocation)
     }
 
+    /// An explicit apply (Reapply, a Move hop) the helper refuses with an unconfirmed
+    /// close sets the flag on its own, without a recovery burst before it.
+    func testAnApplyRefusedOnAnUnconfirmedCloseSetsThePreviousConnectionMayHoldFlag() throws {
+        let coordinator = LocationSessionCoordinator(injector: FakeLocationInjector())
+        try seedActive(coordinator, session: session(transport: .usb, endpoint: .direct, generation: 1))
+        XCTAssertFalse(coordinator.previousConnectionMayHoldLocation)
+
+        let request = try coordinator.beginApplication()
+        _ = coordinator.reject(
+            requestID: request.requestID,
+            error: PersistentLocationBridge.PersistentBridgeError.transportSwitchCloseUnconfirmed("close failed"))
+
+        XCTAssertTrue(coordinator.previousConnectionMayHoldLocation)
+        XCTAssertFalse(coordinator.state.application.isActive)
+    }
+
+    /// A later failure of another kind (the phone not found, a burst that cannot rebuild
+    /// a session) is not device truth: the old connection may still hold the location.
+    func testALaterOrdinaryFailureKeepsThePreviousConnectionMayHoldFlag() async throws {
+        let coordinator = LocationSessionCoordinator(injector: FakeLocationInjector())
+        try seedActive(coordinator, session: session(transport: .usb, endpoint: .direct, generation: 1))
+        let request = try coordinator.beginApplication()
+        _ = coordinator.reject(
+            requestID: request.requestID,
+            error: PersistentLocationBridge.PersistentBridgeError.transportSwitchCloseUnconfirmed("close failed"))
+        XCTAssertTrue(coordinator.previousConnectionMayHoldLocation)
+
+        let result = await coordinator.recover(
+            strategy: ReconnectionStrategy(maxAttempts: 1, initialDelaySeconds: 1, maxDelaySeconds: 1, backoffMultiplier: 1, jitterFactor: 0),
+            sleeper: RecordingRecoverySleeper(),
+            establishSession: { _, _ in throw DeviceError.connectionFailed("No discovery source sees the phone") }
+        )
+
+        XCTAssertEqual(result, .recoveryExhausted)
+        XCTAssertFalse(coordinator.state.application.isActive)
+        XCTAssertTrue(coordinator.previousConnectionMayHoldLocation)
+    }
+
     func testExplicitRetryRequiresANewerGeneration() async throws {
         let injector = FakeLocationInjector()
         let coordinator = LocationSessionCoordinator(injector: injector)
