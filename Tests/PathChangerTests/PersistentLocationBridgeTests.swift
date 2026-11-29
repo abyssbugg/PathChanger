@@ -3356,9 +3356,12 @@ asyncio.run(verify())
 
             status = await bridge.process_command(c, {"cmd": "connection_status",
                 "udid": "dev", "connection_type": "Network"})
+            # P0-1: the reply names the measured transport; the fake tunnel's usbmux
+            # lockdown reports none, so it is unknown, never the requested hint.
             assert status == {"success": True, "connected": True,
                 "actual_channel": "userspaceRSD",
-                "endpoint_class": "remoteServiceDiscovery"}, status
+                "endpoint_class": "remoteServiceDiscovery",
+                "physical_transport": "unknown"}, status
 
             # A dead connection is reported as not connected and torn down.
             ls_error = ConnectionResetError("tunnel gone")
@@ -5465,7 +5468,10 @@ asyncio.run(verify())
             assert session["device_id_sha256"]
             assert session["request_id"] == "set-request"
             assert session["session_generation"] == 7
-            assert session["physical_transport"] == "USB"
+            # P0-1: the record keeps the measured transport (nothing measured here) apart
+            # from the transport the request asked for.
+            assert session["physical_transport"] == "unknown"
+            assert session["requested_transport"] == "USB"
             assert session["actual_channel"] == "native_rsd"
             assert session["endpoint_class"] == "remote_service_discovery"
             assert session["coordinate"] == {"latitude": 37.33182, "longitude": -122.03118}
@@ -5475,7 +5481,8 @@ asyncio.run(verify())
             assert set_result["request_id"] == "set-request"
             assert set_result["session_generation"] == 7
             assert set_result["success"] is True
-            assert set_result["physical_transport"] == "USB"
+            assert set_result["physical_transport"] == "unknown"
+            assert set_result["requested_transport"] == "USB"
             assert set_result["actual_channel"] == "native_rsd"
             assert set_result["endpoint_class"] == "remote_service_discovery"
             assert set_result["device_id_sha256"] == session["device_id_sha256"]
