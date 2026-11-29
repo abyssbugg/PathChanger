@@ -69,6 +69,11 @@ enum LocationSessionLossEvent: Equatable, Sendable {
 @MainActor
 final class LocationSessionCoordinator: ObservableObject {
   @Published private(set) var state: LocationSessionState = LocationSessionState()
+  /// A transport change could not confirm the old helper connection closed (P0-2), so
+  /// that connection may still hold the last location. Ends only with device truth: a
+  /// new applied receipt, a helper-confirmed restore, a confirmed Clear or a user Stop
+  /// (`setApplicationPhase` to `.active` or `.idle`). The GUI never reads Ready meanwhile.
+  @Published private(set) var previousConnectionMayHoldLocation = false
   /// Advances on every connection failure (a loss or a failed recovery), even one with
   /// the same reason text, so a caller that awaited can tell a newer failure from the one
   /// it started with.
@@ -112,6 +117,10 @@ final class LocationSessionCoordinator: ObservableObject {
   /// flight, so a stale copy must not reach SystemDiagnostics or a later Clear.
   private func setApplicationPhase(_ phase: LocationApplicationPhase) {
     state.application = phase
+    switch phase {
+    case .active, .idle: previousConnectionMayHoldLocation = false
+    case .applying, .uncertain, .lost, .clearing, .failed: break
+    }
     if case .applying = phase {} else {
       state.heldWhileApplying = nil
     }
@@ -344,6 +353,9 @@ final class LocationSessionCoordinator: ObservableObject {
       // Or a transport change could not confirm the old connection closed (P0-2): no
       // new connection opened, and the old one may still hold the last receipt.
       connectionLost(reason: errorText)
+      if case .transportSwitchCloseUnconfirmed? = error as? PersistentLocationBridge.PersistentBridgeError {
+        previousConnectionMayHoldLocation = true
+      }
       return nil
     default:
       break
@@ -574,6 +586,7 @@ final class LocationSessionCoordinator: ObservableObject {
         // burst now. The last receipt stays; the location reads uncertain.
         if case .transportSwitchCloseUnconfirmed? = error as? PersistentLocationBridge.PersistentBridgeError {
           finishRecoveryFailure(reason: error.localizedDescription, epoch: epoch, burstID: burstID)
+          previousConnectionMayHoldLocation = true
           return .transportCloseUnconfirmed
         }
       }

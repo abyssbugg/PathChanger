@@ -1511,6 +1511,39 @@ final class AutomaticReconnectTests: XCTestCase {
         XCTAssertTrue(fixture.state.isAwaitingAutomaticReconnect)
     }
 
+    /// P0-3, owner-approved 2026-11-29: after recovery stopped on an unconfirmed close, an
+    /// explicit Reapply may restart the automatic wait. While it waits the GUI keeps the
+    /// location uncertain, says the old connection may still hold it, and never reads Ready.
+    func testAReapplyAfterAnUnconfirmedCloseWaitsWithTheLocationUncertainNeverReady() async throws {
+        let fixture = makeFixture(tunnelReconnect: liveTunnel())
+        try seedHeldLocation(fixture)
+        losePhone(fixture)
+        try await waitUntil("the fallback timer") { await fixture.sleeper.pendingCount() == 1 }
+        fixture.state.device.wifiDirectDeviceIds = [deviceID]
+        try await waitUntil("burst 1") { await fixture.injector.pendingApplicationCount() == 1 }
+        await fixture.injector.failNextApplication(
+            with: PersistentLocationBridge.PersistentBridgeError.transportSwitchCloseUnconfirmed("close failed"))
+        try await waitUntil("the wait stopped") { !fixture.state.isAwaitingAutomaticReconnect }
+        XCTAssertTrue(fixture.state.locationSessionCoordinator.previousConnectionMayHoldLocation)
+
+        fixture.state.device.selectedDevice = phone
+        let reapply = Task { await fixture.state.reapplyLocation() }
+        try await waitUntil("the explicit reapply") { await fixture.injector.pendingApplicationCount() == 1 }
+        await fixture.injector.failNextApplication(
+            with: PersistentLocationBridge.PersistentBridgeError.transportSwitchCloseUnconfirmed("still unconfirmed"))
+        await reapply.value
+
+        XCTAssertTrue(fixture.state.isAwaitingAutomaticReconnect, "an explicit Reapply restarts the wait")
+        XCTAssertEqual(fixture.state.automaticReconnectNotice, AppState.automaticReconnectOldConnectionText)
+        let presentation = fixture.state.locationPresentation
+        XCTAssertEqual(presentation.applicationLabel, "Uncertain")
+        XCTAssertFalse(presentation.isSpoofing)
+        XCTAssertNil(presentation.appliedCoordinate)
+        XCTAssertEqual(presentation.connectionLabel, "Reconnecting")
+        XCTAssertFalse(presentation.connectionLabel.localizedCaseInsensitiveContains("ready"))
+        XCTAssertNotNil(fixture.state.locationSessionCoordinator.state.lastAcknowledgedReceipt)
+    }
+
     func testABurstCancelledWhileRebuildingTheSessionSendsNothing() async throws {
         let fixture = makeFixture()
         try seedHeldLocation(fixture)

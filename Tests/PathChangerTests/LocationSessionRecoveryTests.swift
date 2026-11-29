@@ -225,6 +225,7 @@ final class LocationSessionRecoveryTests: XCTestCase {
 
         XCTAssertEqual(result, .transportCloseUnconfirmed)
         XCTAssertEqual(attempts, [1], "no attempt after an unconfirmed close")
+        XCTAssertTrue(coordinator.previousConnectionMayHoldLocation)
         let delays = await sleeper.recordedDelays()
         XCTAssertEqual(delays, [], "the burst does not wait for another attempt")
         XCTAssertEqual(coordinator.state.lastAcknowledgedReceipt?.sessionGeneration, 1)
@@ -232,6 +233,37 @@ final class LocationSessionRecoveryTests: XCTestCase {
         XCTAssertEqual(coordinator.state.desiredLocation, coordinate)
         let pending = await injector.pendingApplicationCount()
         XCTAssertEqual(pending, 0)
+    }
+
+    /// The "old connection may still hold it" flag ends only with device truth: a new
+    /// applied receipt (the helper opens a connection only after a confirmed close).
+    func testANewAppliedReceiptEndsThePreviousConnectionMayHoldFlag() async throws {
+        let injector = FakeLocationInjector()
+        let coordinator = LocationSessionCoordinator(injector: injector)
+        try seedActive(coordinator, session: session(transport: .usb, endpoint: .direct, generation: 1))
+        coordinator.connectionLost(reason: "USB disconnected")
+        let strategy = ReconnectionStrategy(maxAttempts: 1, initialDelaySeconds: 1, maxDelaySeconds: 1, backoffMultiplier: 1, jitterFactor: 0)
+        let first = Task { @MainActor in
+            await coordinator.recover(strategy: strategy, sleeper: RecordingRecoverySleeper(),
+                                      establishSession: { _, _ in self.session(transport: .wifi, endpoint: .unresolved, generation: 2) })
+        }
+        await injector.waitUntilApplicationPending()
+        await injector.failNextApplication(
+            with: PersistentLocationBridge.PersistentBridgeError.transportSwitchCloseUnconfirmed("close failed"))
+        _ = await first.value
+        XCTAssertTrue(coordinator.previousConnectionMayHoldLocation)
+
+        let recovered = session(transport: .wifi, endpoint: .unresolved, generation: 3)
+        let second = Task { @MainActor in
+            await coordinator.recover(strategy: strategy, sleeper: RecordingRecoverySleeper(),
+                                      establishSession: { _, _ in recovered })
+        }
+        await injector.waitUntilApplicationPending()
+        await injector.releaseNextApplication(session: recovered)
+        _ = await second.value
+
+        XCTAssertTrue(coordinator.state.application.isActive)
+        XCTAssertFalse(coordinator.previousConnectionMayHoldLocation)
     }
 
     func testExplicitRetryRequiresANewerGeneration() async throws {

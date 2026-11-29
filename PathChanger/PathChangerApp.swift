@@ -3610,6 +3610,10 @@ class AppState: ObservableObject, LocationTerminationHandling {
 
     // MARK: Automatic reconnect (PRODUCT_REQUIREMENTS §7.3)
 
+    /// P0-3 (owner-approved 2026-11-29): the wait an explicit Reapply restarts after a
+    /// transport change could not confirm the old connection closed. Never Ready.
+    static let automaticReconnectOldConnectionText =
+        "Location uncertain — PathChanger couldn't confirm the previous connection to the phone closed, so it may still hold the last location. PathChanger reconnects only once that connection is confirmed closed. Press Clear to end it."
     static let automaticReconnectWaitingText =
         "Connection lost — PathChanger reconnects and reapplies the location when the phone is back on Wi‑Fi or USB. Keep it unlocked, or press Reapply location once the tunnel is live."
     /// P0-3: recovery stopped because the old helper connection could not be confirmed
@@ -3702,6 +3706,11 @@ class AppState: ObservableObject, LocationTerminationHandling {
     /// Plain words for the GUI while PathChanger waits for (or is reconnecting to) the phone.
     var automaticReconnectNotice: String? {
         guard isAwaitingAutomaticReconnect else { return nil }
+        // P0-3: an explicit Reapply may restart the wait after an unconfirmed close; the
+        // old connection may still hold the location, so say so (owner, 2026-11-29).
+        if locationSessionCoordinator.previousConnectionMayHoldLocation {
+            return Self.automaticReconnectOldConnectionText
+        }
         let state = locationSessionCoordinator.state
         if case .reconnecting = state.connection { return Self.automaticReconnectingText }
         if case .applying = state.application { return Self.automaticReconnectingText }
