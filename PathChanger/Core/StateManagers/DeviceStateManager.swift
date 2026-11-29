@@ -430,9 +430,15 @@ final class DeviceStateManager: ObservableObject {
         // picks the transport. The preference itself is never rewritten here.
         let preferred = deviceManager.helperConnectTransport(for: device.id)
         let transport = Self.recoveryTransport(attempt: attempt, preferred: preferred)
+        // The helper's own open connection to this phone is a measurement too: lane 5
+        // reaches a phone at a rotating address that no usbmux or mobdev2 list shows
+        // (live 2026-11-03). It gates the attempt only; it never picks the transport.
+        let helperConnectionOpen = isTunneldRunning
+            && TunneldManager.shared.tunnelInfo.map { $0.isUsable && $0.deviceId == device.id } == true
         let seenByAnySource = usbDirectDeviceIds.contains(device.id)
             || wifiDirectDeviceIds.contains(device.id)
             || networkAdvertisedDeviceIds.contains(device.id)
+            || helperConnectionOpen
         guard seenByAnySource else {
             throw DeviceError.connectionFailed("No discovery source sees the phone")
         }

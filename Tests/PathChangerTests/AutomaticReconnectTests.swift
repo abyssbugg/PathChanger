@@ -2009,6 +2009,55 @@ final class AutomaticReconnectDeviceStateTests: XCTestCase {
         XCTAssertEqual(deviceManager.connectionMode, .usb, "recovery never rewrites the preference (§7.4)")
     }
 
+    /// The helper's own open connection to the phone is a measurement, not a guess: it
+    /// counts as a sighting (lane 5 reaches a phone at a rotating address that no usbmux
+    /// or mobdev2 list shows, live 2026-11-03). It never picks the transport and never
+    /// qualifies the alternate.
+    private func withLiveHelperConnection(for id: String, _ body: () async throws -> Void) async rethrows {
+        TunneldManager.shared.tunnelInfo = TunnelInfo(
+            rsdAddress: "", rsdPort: 0, mode: .wifi, interface: nil, processId: 4242,
+            channel: .helperUserspace, deviceId: id)
+        defer { TunneldManager.shared.tunnelInfo = nil }
+        try await body()
+    }
+
+    func testALiveHelperConnectionCountsAsASightingForThePreferredAttempt() async throws {
+        let (manager, _) = manager(mode: .usb)
+        manager.availableDevices = [phone]
+        manager.isTunneldRunning = true
+
+        try await withLiveHelperConnection(for: deviceID) {
+            let candidate = try await manager.establishRecoverySession(previous: previous, attempt: 1)
+            XCTAssertEqual(candidate.transport, .usb, "the live Wi-Fi helper connection does not pick the transport")
+        }
+    }
+
+    func testALiveHelperConnectionDoesNotQualifyTheAlternate() async {
+        let (manager, _) = manager(mode: .usb)
+        manager.availableDevices = [phone]
+        manager.isTunneldRunning = true
+
+        await withLiveHelperConnection(for: deviceID) {
+            do {
+                _ = try await manager.establishRecoverySession(previous: previous, attempt: 4)
+                XCTFail("the Wi-Fi alternate needs the usbmux Network route")
+            } catch {}
+        }
+    }
+
+    func testAHelperConnectionToAnotherPhoneIsNotASighting() async {
+        let (manager, _) = manager(mode: .wifi)
+        manager.availableDevices = [phone]
+        manager.isTunneldRunning = true
+
+        await withLiveHelperConnection(for: "00008110-0000000000000000") {
+            do {
+                _ = try await manager.establishRecoverySession(previous: previous, attempt: 1)
+                XCTFail("another phone's connection says nothing about this one")
+            } catch {}
+        }
+    }
+
     func testAPhoneNoSourceSeesIsNotAskedFor() async {
         let (manager, _) = manager(mode: .usb)
         manager.availableDevices = [phone]
