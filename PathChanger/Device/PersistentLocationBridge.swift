@@ -1971,6 +1971,11 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
         /// macOS refused every mDNS query the helper sent (Local Network privacy), so its
         /// Wi-Fi lanes could not see the phone; waiting cannot help. The helper's detail.
         case localNetworkBlocked(String)
+        /// The request named the other transport, and the helper could not confirm its
+        /// connection over the old one closed (P0-2): nothing was sent and no new
+        /// connection opened; a location held over the old one may still be on the
+        /// phone. The helper's detail.
+        case transportSwitchCloseUnconfirmed(String)
         case pythonNotFound
         /// The location helper belongs to another PathChanger that is still running (its PID).
         case helperInUseByAnotherPathChanger(Int32)
@@ -2004,6 +2009,10 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
                 return "The iPhone is not visible to this Mac right now (\(detail))"
             case .localNetworkBlocked(let detail):
                 return "macOS is blocking PathChanger from the local network (\(detail))"
+            case .transportSwitchCloseUnconfirmed(let detail):
+                return "PathChanger could not confirm that the old connection to the iPhone closed before "
+                    + "switching between USB and Wi-Fi, so it did not connect again. A location held over the "
+                    + "old connection may still be on the iPhone (\(detail))"
             case .pythonNotFound:
                 return "Python3 not found in PATH"
             case .helperInUseByAnotherPathChanger(let pid):
@@ -2051,11 +2060,23 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
     static func connectFailure(error: String?, reason: String?, code: String? = nil) -> PersistentBridgeError {
         let detail = error ?? "Device connection failed"
         if code == localNetworkBlockedCode { return .localNetworkBlocked(detail) }
+        if code == transportSwitchCloseUnconfirmedCode { return .transportSwitchCloseUnconfirmed(detail) }
         return reason == "device_not_visible" ? .deviceNotVisible(detail) : .bridgeError(detail)
     }
 
     /// The helper's `connect_device` code for a Local Network block (scripts/location_bridge.py).
     nonisolated static let localNetworkBlockedCode = "local_network_blocked"
+
+    /// The helper's code when a transport change could not confirm the old connection
+    /// closed (`connect_device`, `set_location`, `clear_location`; scripts/location_bridge.py).
+    nonisolated static let transportSwitchCloseUnconfirmedCode = "transport_switch_close_unconfirmed"
+
+    /// Maps a failed `set_location` / `clear_location` reply to the error the app acts on.
+    static func commandFailure(error: String?, code: String?) -> PersistentBridgeError {
+        let detail = error ?? "Unknown error"
+        if code == transportSwitchCloseUnconfirmedCode { return .transportSwitchCloseUnconfirmed(detail) }
+        return .bridgeError(detail)
+    }
 
     // MARK: - Properties
 
@@ -2530,7 +2551,7 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
                 category: .device,
                 repeatKey: "PersistentBridge.set_location"
             )
-            throw PersistentBridgeError.bridgeError(response.error ?? "Unknown error")
+            throw Self.commandFailure(error: response.error, code: response.code)
         }
         // The command reached the device: end the failure run under this key (shared by
         // the transport-failure line in `logCommandFailure` and the line above).
@@ -2613,7 +2634,7 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
                 LogRedaction.redactingDeviceIdentifiers(response.error ?? "Unknown error"),
                 category: .device
             )
-            throw PersistentBridgeError.bridgeError(response.error ?? "Unknown error")
+            throw Self.commandFailure(error: response.error, code: response.code)
         }
 
         let acknowledgement = try response.acknowledgement(physicalTransport: physicalTransport)

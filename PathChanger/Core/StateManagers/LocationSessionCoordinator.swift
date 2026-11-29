@@ -336,8 +336,10 @@ final class LocationSessionCoordinator: ObservableObject {
     }
     // The phone dropped out of usbmux: connection loss by definition.
     switch error as? PersistentLocationBridge.PersistentBridgeError {
-    case .deviceNotVisible?, .localNetworkBlocked?:
+    case .deviceNotVisible?, .localNetworkBlocked?, .transportSwitchCloseUnconfirmed?:
       // Not visible, or macOS blocks the helper's local network: no path to the phone.
+      // Or a transport change could not confirm the old connection closed (P0-2): no
+      // new connection opened, and the old one may still hold the last receipt.
       connectionLost(reason: errorText)
       return nil
     default:

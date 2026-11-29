@@ -3054,7 +3054,11 @@ assert not result.stderr, result.stderr
         }
         let invalidation = String(source[start..<end])
         XCTAssertTrue(invalidation.contains("try:\n            await cached[\"stack\"].aclose()"))
-        XCTAssertTrue(invalidation.contains("except Exception:\n            pass"))
+        // P0-2: a close failure is still contained (never raised), and is now recorded as
+        // an unconfirmed close the caller must report instead of reusing the connection.
+        XCTAssertTrue(invalidation.contains("except Exception:\n            confirmed = False"))
+        XCTAssertTrue(invalidation.contains("return confirmed"))
+        XCTAssertFalse(invalidation.contains("raise"))
     }
 
     func testPythonCacheInvalidationRebuildsService() throws {
@@ -3335,11 +3339,12 @@ asyncio.run(verify())
                 "request_id": "r", "session_generation": 0}) == (True, "")
 
             c = make_connection()
-            # Concurrent connect + set open exactly one tunnel (one per process),
-            # even when they carry different transport hints.
+            # Concurrent connect + set for the same transport open exactly one tunnel
+            # (one per process). A different transport is never served by the same
+            # connection (P0-2; Tests/python/test_location_bridge_transport_switch.py).
             connected, applied = await asyncio.gather(
                 bridge.process_command(c, {"cmd": "connect_device", "udid": "dev",
-                    "connection_type": "USB"}),
+                    "connection_type": "Network"}),
                 c.set_location(36.3, -86.6, "dev", rsd_address="fdc9::1",
                     rsd_port=55817, connection_type="Network"),
             )

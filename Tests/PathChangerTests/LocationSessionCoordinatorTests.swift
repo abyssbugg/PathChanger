@@ -35,6 +35,46 @@ final class LocationSessionCoordinatorTests: XCTestCase {
     }
   }
 
+  func test_reject_withTransportSwitchCloseUnconfirmed_marksConnectionFailedAndKeepsReceipt() throws {
+    // P0-2: the helper could not confirm the old connection closed when the transport
+    // changed. The old connection may still hold the location: connection loss with the
+    // last receipt kept as uncertain, never a one-off failure or a cleared location.
+    let identity = LocationSessionIdentity(
+      stableDeviceID: "device-123",
+      transport: .usb,
+      endpointClass: .direct,
+      generation: 1
+    )
+    coordinator.connectionReady(identity)
+    coordinator.select(LocationCoordinate(latitude: 36.30, longitude: -86.62), mode: .teleport)
+    let first = try coordinator.beginApplication()
+    XCTAssertNil(coordinator.accept(LocationInjectionReceipt(
+      requestID: first.id,
+      session: UUID(),
+      coordinate: LocationCoordinate(latitude: 36.30, longitude: -86.62),
+      transport: identity.transport,
+      endpointClass: identity.endpointClass,
+      sessionGeneration: identity.generation,
+      completedAt: Date(),
+      outcome: .applied
+    )))
+    coordinator.select(LocationCoordinate(latitude: 36.40, longitude: -86.70), mode: .teleport)
+    let second = try coordinator.beginApplication()
+
+    _ = coordinator.reject(
+      requestID: second.id,
+      error: PersistentLocationBridge.PersistentBridgeError.transportSwitchCloseUnconfirmed("close failed")
+    )
+
+    guard case .failed = coordinator.state.connection else {
+      return XCTFail("Expected connection .failed after an unconfirmed transport-switch close")
+    }
+    guard case .uncertain(let lastReceipt, _) = coordinator.state.application else {
+      return XCTFail("Expected application .uncertain, got \(coordinator.state.application)")
+    }
+    XCTAssertEqual(lastReceipt?.coordinate, LocationCoordinate(latitude: 36.30, longitude: -86.62))
+  }
+
   func test_reject_withDeviceNotVisible_marksConnectionFailed() throws {
     // A Move after an idle Wi-Fi drop reconnects first; the helper then reports the
     // phone as not visible. That is connection loss, never a one-off application

@@ -216,6 +216,36 @@ def _keeps_waiting(lane: str, error: BaseException, earlier=()) -> bool:
     ) or bool(_class_names(error) & _UPSTREAM_TRANSPORT_ERRORS)
 
 
+class TransportSwitchCloseUnconfirmed(RuntimeError):
+    """The request names a transport the open connection is not on, and closing that
+    connection was not confirmed. Nothing is sent over it and no new connection is
+    opened in this request: the old one may still be up (P0-2)."""
+
+    code = "transport_switch_close_unconfirmed"
+
+
+def _needs_transport_switch(cached: dict, connection_type: Optional[str]) -> bool:
+    """Whether the open connection must not serve a request pinned to
+    `connection_type`. A measured USB/Network transport is the truth; when the
+    transport could not be measured, the transport the connection was opened for
+    decides, and a connection with neither is never reused for a pinned request."""
+    if connection_type is None:
+        return False
+    measured = cached.get("physical_transport")
+    if measured in ("USB", "Network"):
+        return measured != connection_type
+    return cached.get("requested_transport") != connection_type
+
+
+def _failure_reply(error: BaseException) -> dict:
+    """A failed set/clear reply; a typed error carries its code for the app."""
+    reply = {"success": False, "error": f"{type(error).__name__}: {error}"}
+    code = getattr(error, "code", None)
+    if isinstance(code, str):
+        reply["code"] = code
+    return reply
+
+
 class DeviceLanesUnavailable(RuntimeError):
     """Every connection lane failed; carries each lane's own error, in order.
 
@@ -515,6 +545,14 @@ class DeviceConnection:
         cache_key = self._cache_key(udid, connection_type)
         async with self._open_lock(cache_key):
             cached = self._service_cache.get(cache_key)
+            if cached is not None and _needs_transport_switch(cached, connection_type):
+                # Transport change: the old connection is closed, and confirmed
+                # closed, before another one opens; it is never reused (P0-2).
+                if not await self._invalidate(cache_key, cached):
+                    raise TransportSwitchCloseUnconfirmed(
+                        f"the connection over {cached.get('physical_transport', 'unknown')} "
+                        f"did not confirm its close before switching to {connection_type}")
+                cached = None
             if cached is None:
                 failures, progress = [], {}
                 try:
@@ -539,6 +577,7 @@ class DeviceConnection:
                 cached = self._service_cache.get(cache_key)
                 if cached is None or cached is not opened:
                     raise RuntimeError("device connection closed while opening")
+                cached["requested_transport"] = connection_type
             return (
                 cached["dvt"], cached["location"],
                 cached["channel"], cached["endpoint_class"],
@@ -672,7 +711,16 @@ class DeviceConnection:
         replaced = False
         async with self._open_lock(cache_key):
             cached = self._service_cache.get(cache_key)
-            if cached is not None:
+            if cached is not None and _needs_transport_switch(cached, connection_type):
+                replaced = True
+                if not await self._invalidate(cache_key, cached):
+                    error = TransportSwitchCloseUnconfirmed(
+                        f"the connection over {cached.get('physical_transport', 'unknown')} "
+                        f"did not confirm its close before switching to {connection_type}")
+                    return {"success": False, "connected": False, "replaced": True,
+                            "code": error.code,
+                            "error": f"{type(error).__name__}: {error}"}
+            elif cached is not None:
                 try:
                     await self._prove_dvt(cache_key, cached)
                 except Exception:
@@ -709,6 +757,12 @@ class DeviceConnection:
         cached = self._service_cache.get(cache_key)
         if cached is None:
             return {"success": True, "connected": False, "reason": "not connected"}
+        if _needs_transport_switch(cached, connection_type):
+            # Open, but not over the requested transport. Never closed here: it may
+            # hold a location; the next connect or set switches it.
+            return {"success": True, "connected": False,
+                    "reason": "transport_mismatch",
+                    "physical_transport": cached.get("physical_transport", "unknown")}
         try:
             await self._prove_dvt(cache_key, cached)
         except asyncio.TimeoutError:
@@ -734,7 +788,9 @@ class DeviceConnection:
         """The service provider of the device's open connection (the RSD on RSD lanes,
         the lockdown on usbmux direct), or None. Never opens a connection."""
         cached = self._service_cache.get(self._cache_key(udid, connection_type))
-        return None if cached is None else cached.get("provider")
+        if cached is None or _needs_transport_switch(cached, connection_type):
+            return None
+        return cached.get("provider")
 
     _DDI_NOT_CONNECTED = {"success": False, "error": "not connected"}
     _DDI_UNSUPPORTED = (
@@ -1383,23 +1439,28 @@ class DeviceConnection:
             await stack.aclose()
             raise
 
-    async def _invalidate(self, cache_key: str, expected: Optional[dict] = None) -> None:
+    async def _invalidate(self, cache_key: str, expected: Optional[dict] = None) -> bool:
         """Close the device connection. With `expected`, close it only if it is still
         the connection that failed: a late failure on an old connection must never
-        close a newer one."""
+        close a newer one.
+
+        The entry is always forgotten. Returns False only when closing it failed: the
+        old connection may still be up, so the caller must not report it closed."""
         cached = self._service_cache.get(cache_key)
         if cached is None or (expected is not None and cached is not expected):
-            return
+            return True
         self._service_cache.pop(cache_key, None)
+        confirmed = True
         try:
             await cached["stack"].aclose()
         except Exception:
-            pass
+            confirmed = False
         if self.on_connection_closed is not None:
             try:
                 self.on_connection_closed(cache_key)
             except Exception:
                 pass
+        return confirmed
 
     async def set_location(
         self,
@@ -1433,7 +1494,7 @@ class DeviceConnection:
         except Exception as error:
             if used is not None:
                 await self._invalidate(cache_key, used)
-            return {"success": False, "error": f"{type(error).__name__}: {error}"}
+            return _failure_reply(error)
 
     async def clear_location(
         self,
@@ -1463,7 +1524,7 @@ class DeviceConnection:
         except Exception as error:
             if used is not None:
                 await self._invalidate(cache_key, used)
-            return {"success": False, "error": f"{type(error).__name__}: {error}"}
+            return _failure_reply(error)
 
     async def close_all(self) -> None:
         """Close all cached async connections."""

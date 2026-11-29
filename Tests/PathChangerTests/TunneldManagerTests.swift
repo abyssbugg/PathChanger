@@ -444,6 +444,36 @@ final class TunneldManagerTests: XCTestCase {
         )
     }
 
+    /// P0-2: a transport change whose old connection did not confirm its close is its
+    /// own error on connect, set and clear - never a generic bridge failure.
+    func testHelperTransportSwitchCloseUnconfirmedCodeMapsToItsOwnError() {
+        XCTAssertEqual(
+            PersistentLocationBridge.connectFailure(
+                error: "close failed", reason: nil, code: "transport_switch_close_unconfirmed"
+            ),
+            .transportSwitchCloseUnconfirmed("close failed")
+        )
+        XCTAssertEqual(
+            PersistentLocationBridge.commandFailure(error: "close failed", code: "transport_switch_close_unconfirmed"),
+            .transportSwitchCloseUnconfirmed("close failed")
+        )
+        XCTAssertEqual(
+            PersistentLocationBridge.commandFailure(error: "boom", code: nil),
+            .bridgeError("boom")
+        )
+        XCTAssertEqual(
+            PersistentLocationBridge.commandFailure(error: nil, code: "some_other_code"),
+            .bridgeError("Unknown error")
+        )
+        XCTAssertEqual(
+            PersistentLocationBridge.transportSwitchCloseUnconfirmedCode,
+            "transport_switch_close_unconfirmed"
+        )
+        let text = PersistentLocationBridge.PersistentBridgeError
+            .transportSwitchCloseUnconfirmed("close failed").localizedDescription
+        XCTAssertTrue(text.contains("may still be on the iPhone"), text)
+    }
+
     func testWiFiStartBlockedByLocalNetworkPrivacySaysSoPlainlyWithoutWaiting() async throws {
         let connector = try installFakeConnector(mode: .wifi)
         manager.deviceVisibilityWait = .init(timeout: 5, interval: 0.02)
