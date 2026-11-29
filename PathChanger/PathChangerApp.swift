@@ -39,7 +39,8 @@ struct LocationStatusPresentation: Equatable {
         state: LocationSessionState,
         deviceVisible: Bool,
         hasUnresolvedClear: Bool = false,
-        isAwaitingAutomaticReconnect: Bool = false
+        isAwaitingAutomaticReconnect: Bool = false,
+        isAutomaticReconnectExhausted: Bool = false
     ) {
 #if DEBUG
         Self.debugBuildCount += 1
@@ -144,7 +145,10 @@ struct LocationStatusPresentation: Equatable {
                 if case .idle = state.application { return state.lastAcknowledgedReceipt != nil }
                 return true
             }()
-            canClear = hasUnresolvedClear || isAwaitingAutomaticReconnect || (ready != nil && deviceMayHoldLocation)
+            // P0-4: after automatic recovery gave up, Clear is how the user ends it.
+            canClear = hasUnresolvedClear || isAwaitingAutomaticReconnect
+                || (isAutomaticReconnectExhausted && deviceMayHoldLocation)
+                || (ready != nil && deviceMayHoldLocation)
         }
         let source = ready?.stableDeviceID ?? "unknown"
         let checksum = source.utf8.reduce(UInt32(5381)) { (($0 << 5) &+ $0) &+ UInt32($1) } & 0xFFFF
@@ -469,7 +473,8 @@ class AppState: ObservableObject, LocationTerminationHandling {
             state: presentationState,
             deviceVisible: selectedDevice != nil,
             hasUnresolvedClear: unresolvedClearSession != nil,
-            isAwaitingAutomaticReconnect: isAwaitingAutomaticReconnect
+            isAwaitingAutomaticReconnect: isAwaitingAutomaticReconnect,
+            isAutomaticReconnectExhausted: automaticReconnectExhaustion != nil
         )
         // Views read this many times per render (every chip, button and the map); build
         // it once per change of what it shows (GUI lag, 2026-11-03).
@@ -478,7 +483,8 @@ class AppState: ObservableObject, LocationTerminationHandling {
             state: inputs.state,
             deviceVisible: inputs.deviceVisible,
             hasUnresolvedClear: inputs.hasUnresolvedClear,
-            isAwaitingAutomaticReconnect: inputs.isAwaitingAutomaticReconnect
+            isAwaitingAutomaticReconnect: inputs.isAwaitingAutomaticReconnect,
+            isAutomaticReconnectExhausted: inputs.isAutomaticReconnectExhausted
         )
         locationPresentationCache = (inputs, presentation)
         return presentation
@@ -490,6 +496,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
         let deviceVisible: Bool
         let hasUnresolvedClear: Bool
         let isAwaitingAutomaticReconnect: Bool
+        let isAutomaticReconnectExhausted: Bool
     }
     private var locationPresentationCache: (inputs: LocationPresentationInputs, presentation: LocationStatusPresentation)?
 
@@ -970,6 +977,11 @@ class AppState: ObservableObject, LocationTerminationHandling {
     /// True from the moment PathChanger waits for the lost phone until its held location
     /// is reapplied (or the wait is cancelled), bursts included.
     @Published private(set) var isAwaitingAutomaticReconnect = false
+    /// P0-4: automatic recovery stopped at its budget's limit; the location reads
+    /// Uncertain until an explicit Start, Reconnect tunnel, Reapply location or Move.
+    @Published private(set) var automaticReconnectExhaustion: AutoReconnectBudget.Limit?
+    /// P0-4: the bursts and time automatic recovery has used since the loss.
+    private var automaticReconnectBudget: AutoReconnectBudget?
     /// Stop Tunnel or Clear since the last explicit Start, Move, Reconnect tunnel or
     /// Reapply location: the user ended the connection or the location, so nothing
     /// reconnects behind their back.
@@ -1413,7 +1425,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
     func startSelectedTunnel() async {
         // An explicit Start lifts a Stop's hold on automatic reconnect; a wait that is
         // already running keeps waiting (the phone may come back through this Start).
-        isAutomaticReconnectLatchedByUser = false
+        liftAutomaticReconnectHoldByUser()
         await TunneldManager.shared.startTunnel(deviceId: tunnelTargetDeviceId())
     }
 
@@ -1477,7 +1489,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
                 tunnelReconnectTask = nil
                 isReconnectingTunnel = false
             }
-            isAutomaticReconnectLatchedByUser = false
+            liftAutomaticReconnectHoldByUser()
             await device.refreshDevices()
             await tunnelAutoReconnect.tunnel.reconnectTunnel(deviceId: tunnelTargetDeviceId())
         }
@@ -1523,7 +1535,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
     private func runReapplyLocation() async {
         // Reapply is explicit: it lifts a Stop's latch and replaces any automatic wait. A
         // Reapply that does not get the location back waits again (as after a burst).
-        isAutomaticReconnectLatchedByUser = false
+        liftAutomaticReconnectHoldByUser()
         await stopAutomaticReconnect(reason: "Reapply location pressed")
         defer { armAutomaticReconnectIfEligible(afterFailedBurst: true) }
         // It supersedes an in-flight automatic recovery; cancelling first keeps the two
@@ -1578,6 +1590,9 @@ class AppState: ObservableObject, LocationTerminationHandling {
         // Clear is the user's "back to real GPS": even a Clear the phone cannot confirm
         // (no connection) must not be undone by an automatic reapply later.
         isAutomaticReconnectLatchedByUser = true
+        // P0-4: Clear decides about the location now; the exhaustion words no longer apply.
+        automaticReconnectBudget = nil
+        automaticReconnectExhaustion = nil
         let sessionToClear: LocationSessionIdentity?
         if let unresolvedClearSession {
             sessionToClear = unresolvedClearSession
@@ -1936,7 +1951,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
         if activeMode != .joystick { lastJoystickHeadingDegrees = nil }
         // It also lifts Stop's or Clear's hold on automatic reconnect and replaces a wait
         // still running (its burst is awaited, so the two never drive the coordinator).
-        isAutomaticReconnectLatchedByUser = false
+        liftAutomaticReconnectHoldByUser()
         // Lifting the latch must not let a location a replaced helper held through: the
         // Move supersedes it even if it is refused below before any apply ran (review
         // 2026-11-03 reconnect-audit-fixes issue 2).
@@ -3620,6 +3635,17 @@ class AppState: ObservableObject, LocationTerminationHandling {
     /// closed before a transport change (P0-2).
     static let transportCloseUnconfirmedText =
         "PathChanger couldn't confirm the previous connection to the phone closed, so it stopped reconnecting rather than open a second one. The phone may still show the last location. Press Clear to end it, or Reapply location to try again."
+    /// P0-4: the words after automatic recovery stopped, naming the limit it hit.
+    static func automaticReconnectExhaustedText(_ limit: AutoReconnectBudget.Limit) -> String {
+        switch limit {
+        case .bursts:
+            return NSLocalizedString("autoReconnect.exhausted.bursts",
+                                     comment: "Automatic recovery stopped after its burst limit")
+        case .duration:
+            return NSLocalizedString("autoReconnect.exhausted.duration",
+                                     comment: "Automatic recovery stopped after its time limit")
+        }
+    }
     static let automaticReconnectingText =
         "Reconnecting to the phone and reapplying the location…"
 
@@ -3705,6 +3731,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
 
     /// Plain words for the GUI while PathChanger waits for (or is reconnecting to) the phone.
     var automaticReconnectNotice: String? {
+        if let limit = automaticReconnectExhaustion { return Self.automaticReconnectExhaustedText(limit) }
         guard isAwaitingAutomaticReconnect else { return nil }
         // P0-3: an explicit Reapply may restart the wait after an unconfirmed close; the
         // old connection may still hold the location, so say so (owner, 2026-11-29).
@@ -3715,6 +3742,15 @@ class AppState: ObservableObject, LocationTerminationHandling {
         if case .reconnecting = state.connection { return Self.automaticReconnectingText }
         if case .applying = state.application { return Self.automaticReconnectingText }
         return Self.automaticReconnectWaitingText
+    }
+
+    /// P0-4: the one place an explicit Start, Reconnect tunnel, Reapply location or Move
+    /// lifts a Stop's or Clear's hold on automatic reconnect; it also starts a new
+    /// automatic-recovery budget and ends an exhausted one.
+    private func liftAutomaticReconnectHoldByUser() {
+        isAutomaticReconnectLatchedByUser = false
+        automaticReconnectBudget = nil
+        automaticReconnectExhaustion = nil
     }
 
     private func automaticReconnectDecision() -> AutoReconnectPolicy.Decision {
@@ -3737,6 +3773,20 @@ class AppState: ObservableObject, LocationTerminationHandling {
         guard case .wait(let deviceID) = decision else {
             Logger.debug("[AutoReconnect] Not waiting: \(decision)", category: .session)
             return
+        }
+        // P0-4: recovery that reached its limit stays stopped until an explicit action.
+        if let limit = automaticReconnectExhaustion {
+            Logger.debug("[AutoReconnect] Not waiting: recovery stopped at its \(limit) limit", category: .session)
+            return
+        }
+        // A budget runs from the loss until the location is applied again: a newer
+        // receipt than the one the budget began with is a new episode.
+        let heldReceiptID = locationSessionCoordinator.state.lastAcknowledgedReceipt?.requestID
+        if automaticReconnectBudget?.heldReceiptID != heldReceiptID || automaticReconnectBudget == nil {
+            var budget = AutoReconnectBudget(startedAt: automaticReconnect.now(), heldReceiptID: heldReceiptID)
+            // The burst that just failed (the loss's own, or a Reapply's) counts.
+            if afterFailedBurst { budget.recordBurst() }
+            automaticReconnectBudget = budget
         }
         automaticReconnectID &+= 1
         let id = automaticReconnectID
@@ -3974,11 +4024,16 @@ class AppState: ObservableObject, LocationTerminationHandling {
         var failedBursts = initialFailures
         var lastBurstEnded = initialBurstEnd
         while !Task.isCancelled {
+            if automaticReconnectBudgetExhausted() { return }
             let wake = await automaticReconnectWaiter.wait(
-                timeout: AutoReconnectSchedule.fallbackDelay(afterFailedBursts: failedBursts),
+                timeout: cappedToAutomaticReconnectBudget(
+                    AutoReconnectSchedule.fallbackDelay(afterFailedBursts: failedBursts)
+                ),
                 sleeper: automaticReconnect.sleeper
             )
             guard wake != .cancelled, !Task.isCancelled else { return }
+            // P0-4: a wait the budget cut short ends here, before any spacing wait.
+            if automaticReconnectBudgetExhausted() { return }
             // The spacing between bursts holds unless the tunnel is live again, the
             // strongest sign the phone is back (other signals stay pending meanwhile).
             if wake != .tunnelLive, let lastBurstEnded {
@@ -3988,7 +4043,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
                 let remaining = earliest.timeIntervalSince(automaticReconnect.now())
                 if remaining > 0 {
                     let spacingEnd = await automaticReconnectWaiter.wait(
-                        timeout: remaining,
+                        timeout: cappedToAutomaticReconnectBudget(remaining),
                         sleeper: automaticReconnect.sleeper,
                         endingOn: [.tunnelLive]
                     )
@@ -3996,6 +4051,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
                 }
             }
             guard !Task.isCancelled else { return }
+            if automaticReconnectBudgetExhausted() { return }
             let decision = automaticReconnectDecision()
             guard case .wait(let current) = decision, current == deviceID else {
                 Logger.info(
@@ -4016,6 +4072,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
                 category: .session
             )
             automaticReconnectWaiter.discardPendingSignal()
+            automaticReconnectBudget?.recordBurst()
             if locationRecoveryTask == nil {
                 startLocationRecovery(strategy: automaticReconnect.burstStrategy, establishSession: establishRecoverySession)
             }
@@ -4032,11 +4089,37 @@ class AppState: ObservableObject, LocationTerminationHandling {
             if locationSessionCoordinator.state.application.isActive {
                 Logger.info("[AutoReconnect] Reconnected; the held location is applied again", category: .session)
                 statusMessage = "Reconnected — the location is applied again"
+                automaticReconnectBudget = nil
                 return
             }
             lastBurstEnded = automaticReconnect.now()
             failedBursts += 1
         }
+    }
+
+    /// P0-4: once the budget's limit is reached, automatic recovery stops and says so.
+    /// The coordinator is untouched: the last receipt is kept and the location stays
+    /// uncertain (the phone may still show it); nothing reads ended or Ready.
+    private func automaticReconnectBudgetExhausted() -> Bool {
+        guard let budget = automaticReconnectBudget,
+              let limit = budget.exhaustedLimit(now: automaticReconnect.now()) else { return false }
+        automaticReconnectBudget = nil
+        automaticReconnectExhaustion = limit
+        let text = Self.automaticReconnectExhaustedText(limit)
+        lastError = text
+        statusMessage = text
+        Logger.info(
+            "[AutoReconnect] Stopped waiting: automatic recovery reached its \(limit) limit after "
+                + "\(budget.bursts) bursts; the location stays uncertain",
+            category: .session
+        )
+        return true
+    }
+
+    /// No wait outlasts the budget: the 30 minutes end even with no wake.
+    private func cappedToAutomaticReconnectBudget(_ timeout: TimeInterval) -> TimeInterval {
+        guard let budget = automaticReconnectBudget else { return timeout }
+        return min(timeout, budget.remainingTime(now: automaticReconnect.now()))
     }
 
     private func finishAutomaticReconnect() {

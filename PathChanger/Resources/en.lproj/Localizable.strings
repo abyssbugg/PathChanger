@@ -269,3 +269,5 @@
 "tunnel.retryDisconnect.remaining" = "Retry disconnect (%1$d of %2$d remaining)";
 "clear.connectionNotLive.status" = "PathChanger could not confirm that the phone ended the spoofed location. Reconnect and press Clear again.";
 "quit.quitWithoutClearing" = "Quit Without Clearing";
+"autoReconnect.exhausted.bursts" = "PathChanger stopped trying to reconnect after 10 attempts. The phone may still show the last location. Press Reapply to try again, Clear to end it, or Start to reconnect.";
+"autoReconnect.exhausted.duration" = "PathChanger stopped trying to reconnect after 30 minutes. The phone may still show the last location. Press Reapply to try again, Clear to end it, or Start to reconnect.";

@@ -269,3 +269,5 @@
 "tunnel.retryDisconnect.remaining" = "切断を再試行（残り %1$d/%2$d）";
 "clear.connectionNotLive.status" = "PathChanger は iPhone で模擬位置情報が終了したことを確認できませんでした。再接続してから、もう一度「Clear」を押してください。";
 "quit.quitWithoutClearing" = "消去せずに終了";
+"autoReconnect.exhausted.bursts" = "PathChanger は 10 回試行した後、再接続を停止しました。iPhone には最後の位置情報が表示されたままの可能性があります。もう一度試すには「Reapply」、終了するには「Clear」、再接続するには「Start」を押してください。";
+"autoReconnect.exhausted.duration" = "PathChanger は 30 分間試行した後、再接続を停止しました。iPhone には最後の位置情報が表示されたままの可能性があります。もう一度試すには「Reapply」、終了するには「Clear」、再接続するには「Start」を押してください。";
