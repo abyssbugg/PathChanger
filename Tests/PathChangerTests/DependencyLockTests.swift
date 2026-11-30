@@ -637,7 +637,7 @@ final class LintSizeRatchetTests: XCTestCase {
     @discardableResult
     private func git(_ arguments: String...) throws -> String {
         let result = try run("/usr/bin/git", [
-            "-C", repo.path, "-c", "user.name=Ratchet Test", "-c", "user.email=ratchet@example.invalid",
+            "-C", repo.path, "-c", "user.name=Ratchet Test", "-c", "user.email=ratchet@example.com",
             "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "-c", "init.defaultBranch=main"
         ] + arguments)
         XCTAssertEqual(result.status, 0, "git \(arguments) failed: \(result.output)")

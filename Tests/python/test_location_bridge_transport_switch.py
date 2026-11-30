@@ -18,7 +18,7 @@ _spec = importlib.util.spec_from_file_location("location_bridge", ROOT / "script
 lb = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(lb)
 
-UDID = "00008110-000A1B2C3D4E5F60"
+UDID = "00008120-000A1B2C3D4E5F60"
 
 
 class Stack:

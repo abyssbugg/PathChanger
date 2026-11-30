@@ -2355,7 +2355,7 @@ final class AutomaticReconnectDeviceStateTests: XCTestCase {
         manager.availableDevices = [phone]
         manager.isTunneldRunning = true
 
-        await withLiveHelperConnection(for: "00008110-0000000000000000") {
+        await withLiveHelperConnection(for: "00008130-0000000000000000") {
             do {
                 _ = try await manager.establishRecoverySession(previous: previous, attempt: 1)
                 XCTFail("another phone's connection says nothing about this one")
