@@ -768,6 +768,98 @@ final class AppStateSimulationTests: XCTestCase {
                        "the Clear decided; the stale probe must not bring Uncertain back")
     }
 
+    // MARK: P0-5b connection truth and ambiguous records (owner, 2026-11-30)
+
+    private let notConfirmedLabel = "Not confirmed"
+
+    /// (a) The provisional session is not a probe: while the helper cannot confirm the
+    /// connection, neither the Connection label nor the chip reads Ready. Gating is
+    /// unchanged (Clear still offered, Apply and Move as without the record).
+    func testARelaunchWithAnUnconfirmedRecordDoesNotShowTheConnectionReady() async throws {
+        let (state, _, _) = try await relaunchWithUnconfirmedRecord()
+        let presentation = state.locationPresentation
+        let unflagged = referencePresentation(state.locationSessionCoordinator.state)
+
+        XCTAssertNotEqual(presentation.connectionLabel, unflagged.connectionLabel, "never Ready")
+        XCTAssertEqual(presentation.connectionLabel, notConfirmedLabel)
+        XCTAssertEqual(state.connectionChipLabel, notConfirmedLabel)
+        XCTAssertEqual(presentation.canApply, unflagged.canApply)
+        XCTAssertEqual(presentation.canMove, unflagged.canMove)
+        XCTAssertTrue(presentation.canClear)
+    }
+
+    /// (a) A probe that proves the connection shows it Ready again.
+    func testAProbeThatConfirmsTheConnectionShowsItReady() async throws {
+        let (state, source, _) = try await relaunchWithUnconfirmedRecord()
+        source.connectionStatus = .connected
+
+        let restored = await state.restoreManagedLocationSessionFromSource()
+
+        XCTAssertTrue(restored)
+        XCTAssertEqual(state.locationPresentation.connectionLabel,
+                       referencePresentation(state.locationSessionCoordinator.state).connectionLabel)
+        XCTAssertNotEqual(state.locationPresentation.connectionLabel, notConfirmedLabel)
+    }
+
+    private func ambiguousRecordSource() -> FakeManagedLocationSessionSource {
+        let sessions = [11, 12].map { generation in
+            ManagedLocationHelperSession(
+                deviceIDSHA256: ManagedLocationHelperSession.deviceIDHash(wifiPhone.id),
+                requestID: UUID().uuidString, sessionGeneration: UInt64(generation), physicalTransport: "Network",
+                actualChannel: "userspaceRSD", endpointClass: "remoteServiceDiscovery",
+                coordinate: ManagedLocationHelperCoordinate(latitude: 36.0 + Double(generation) / 100, longitude: -86.6),
+                acknowledgedAt: 1_725_000_000
+            )
+        }
+        let source = FakeManagedLocationSessionSource(helperID: UUID(), sessions: sessions)
+        source.hasRecordedHeldSessions = true
+        source.connectionStatus = .connected
+        return source
+    }
+
+    /// (b) Two recorded sessions for one phone: which one it holds is unknown, so the
+    /// location is Uncertain on every sync (never Idle, never adopted); the connection is
+    /// not what is ambiguous. Clear asks the helper and ends it; Move is not wedged.
+    func testAnAmbiguousRecordShowsTheLocationUncertainAndClearEndsIt() async throws {
+        let injector = TrackerBackedClearInjector()
+        let source = ambiguousRecordSource()
+        let state = makeTrackerBackedState(injector: injector, source: source)
+        state.selectDevice(wifiPhone)
+        _ = try await awaitReadyIdentity(in: state)
+
+        for _ in 0..<3 {
+            let restored = await state.restoreManagedLocationSessionFromSource()
+            XCTAssertFalse(restored, "an ambiguous record is never adopted")
+            XCTAssertEqual(state.locationPresentation.applicationLabel, uncertainLabel)
+        }
+        XCTAssertEqual(state.locationSessionCoordinator.state.application, .idle)
+        XCTAssertFalse(state.locationPresentation.isSpoofing)
+        XCTAssertEqual(state.locationPresentation.connectionLabel,
+                       referencePresentation(state.locationSessionCoordinator.state).connectionLabel)
+        XCTAssertTrue(state.locationPresentation.canClear)
+
+        await state.clearLocation()
+
+        XCTAssertEqual(source.clearOverConnectionCallCount, 1, "the helper is asked")
+        XCTAssertEqual(state.locationPresentation.applicationLabel, idleLabel)
+        await assertMoveIsNotBlockedAndReachesTheInjector(state, injector)
+    }
+
+    /// Owner-approved (2026-11-30): a Clear that never reached the phone leaves the
+    /// helper's record, and a later discovery sync shows the location Uncertain again:
+    /// the phone may still hold it.
+    func testAClearThatNeverReachedThePhoneLeavesTheRecordedLocationUncertain() async throws {
+        let (state, source, _) = try await relaunchWithUnconfirmedRecord()
+
+        await state.clearLocation()
+        XCTAssertEqual(source.clearOverConnectionCallCount, 0, "the Clear never reached the phone")
+        let restored = await state.restoreManagedLocationSessionFromSource()
+
+        XCTAssertFalse(restored)
+        XCTAssertEqual(state.locationPresentation.applicationLabel, uncertainLabel)
+        XCTAssertFalse(state.locationPresentation.isSpoofing)
+    }
+
     /// Holds the helper liveness probe open until the test releases it.
     @MainActor
     private final class ProbeGate {
