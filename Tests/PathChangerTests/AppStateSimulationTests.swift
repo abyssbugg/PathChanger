@@ -729,6 +729,18 @@ final class AppStateSimulationTests: XCTestCase {
         XCTAssertEqual(state.locationPresentation.applicationLabel, idleLabel)
     }
 
+    /// A helper that is gone holds no session: the location ends Uncertain.
+    func testAHelperThatIsGoneEndsUncertain() async throws {
+        let (state, source, _) = try await relaunchWithUnconfirmedRecord()
+        XCTAssertEqual(state.locationPresentation.applicationLabel, uncertainLabel)
+        source.adoptedHelperID = nil
+
+        let restored = await state.restoreManagedLocationSessionFromSource()
+
+        XCTAssertFalse(restored)
+        XCTAssertEqual(state.locationPresentation.applicationLabel, idleLabel)
+    }
+
     /// A Clear while a restore probe is out decides about the record: the probe that
     /// answers afterwards (unconfirmed) must not bring Uncertain back.
     func testAClearDuringAnUnconfirmedRestoreProbeIsNotUndoneAsUncertain() async throws {
