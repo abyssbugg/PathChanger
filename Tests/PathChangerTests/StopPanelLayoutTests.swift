@@ -672,7 +672,13 @@ final class WindowMinimumSizeTests: XCTestCase {
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-        for file in ["PathChanger/PathChangerApp.swift", "PathChanger/UI/ContentView.swift"] {
+        // Both root branches of the window group: the main content and the dependency error.
+        let roots = [
+            "PathChanger/PathChangerApp.swift",
+            "PathChanger/UI/ContentView.swift",
+            "PathChanger/UI/DependencyErrorView.swift"
+        ]
+        for file in roots {
             let source = try String(contentsOf: root.appendingPathComponent(file), encoding: .utf8)
             XCTAssertEqual(
                 source.components(separatedBy: Self.sharedFrame).count - 1, 1,

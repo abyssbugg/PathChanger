@@ -135,7 +135,7 @@ struct DependencyErrorView: View {
             .padding(32)
             .frame(maxWidth: .infinity)
         }
-        .frame(minWidth: 800, minHeight: 600)
+        .frame(minWidth: WindowLayout.minimumContentSize.width, minHeight: WindowLayout.minimumContentSize.height)
     }
 }
 
