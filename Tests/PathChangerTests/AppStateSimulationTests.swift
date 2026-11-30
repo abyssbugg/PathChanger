@@ -717,6 +717,38 @@ final class AppStateSimulationTests: XCTestCase {
         XCTAssertEqual(state.locationPresentation.applicationLabel, idleLabel)
     }
 
+    /// A record that no longer lists the phone (the helper ended it) ends Uncertain.
+    func testARecordThatNoLongerListsThePhoneEndsUncertain() async throws {
+        let (state, source, _) = try await relaunchWithUnconfirmedRecord()
+        XCTAssertEqual(state.locationPresentation.applicationLabel, uncertainLabel)
+        source.adoptedHelperSessions = []
+
+        let restored = await state.restoreManagedLocationSessionFromSource()
+
+        XCTAssertFalse(restored)
+        XCTAssertEqual(state.locationPresentation.applicationLabel, idleLabel)
+    }
+
+    /// A Clear while a restore probe is out decides about the record: the probe that
+    /// answers afterwards (unconfirmed) must not bring Uncertain back.
+    func testAClearDuringAnUnconfirmedRestoreProbeIsNotUndoneAsUncertain() async throws {
+        let (state, source, _) = try await relaunchWithUnconfirmedRecord()
+        let gate = ProbeGate()
+        source.statusGate = { await gate.hold() }
+        let restore = Task { await state.restoreManagedLocationSessionFromSource() }
+        await waitFor({ gate.entered }, "probe gate entered")
+        source.statusGate = nil
+
+        await state.clearLocation()
+        gate.release()
+        let restored = await restore.value
+
+        XCTAssertFalse(restored)
+        XCTAssertEqual(state.locationSessionCoordinator.state.application, .idle)
+        XCTAssertEqual(state.locationPresentation.applicationLabel, idleLabel,
+                       "the Clear decided; the stale probe must not bring Uncertain back")
+    }
+
     /// Holds the helper liveness probe open until the test releases it.
     @MainActor
     private final class ProbeGate {
