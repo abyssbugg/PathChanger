@@ -205,6 +205,7 @@
 "location.status.connection.ready.usb" = "Ready over USB";
 "location.status.connection.ready.wifi" = "Ready over Wi-Fi";
 "location.status.connection.ready.unknown" = "Ready · transport unknown";
+"location.status.connection.unconfirmed" = "Not confirmed";
 "location.status.connection.reconnecting" = "Reconnecting";
 "location.status.connection.failed" = "Lost";
 

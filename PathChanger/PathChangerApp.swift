@@ -40,7 +40,8 @@ struct LocationStatusPresentation: Equatable {
         deviceVisible: Bool,
         hasUnresolvedClear: Bool = false,
         isAwaitingAutomaticReconnect: Bool = false,
-        isAutomaticReconnectExhausted: Bool = false
+        isAutomaticReconnectExhausted: Bool = false,
+        connectionUnconfirmed: Bool = false
     ) {
 #if DEBUG
         Self.debugBuildCount += 1
@@ -94,7 +95,12 @@ struct LocationStatusPresentation: Equatable {
                 }
             }()
             let key = "location.status.connection.ready.\(transport)"
-            connectionLabel = Self.localizedStatus(key, comment: "Connection ready")
+            // P0-5b: a provisional session is not a probe. While the helper cannot
+            // confirm the connection it reads Not confirmed, never Ready; gating still
+            // follows `ready`.
+            connectionLabel = connectionUnconfirmed
+                ? Self.localizedStatus("location.status.connection.unconfirmed", comment: "Connection not confirmed")
+                : Self.localizedStatus(key, comment: "Connection ready")
         case .reconnecting:
             connectionLabel = Self.localizedStatus("location.status.connection.reconnecting", comment: "Connection reconnecting")
         case .failed:
@@ -469,11 +475,12 @@ class AppState: ObservableObject, LocationTerminationHandling {
             presentationState.application = .clearing
             presentationState.movement = .idle
         }
-        // P0-5: a held location the helper recorded before this launch, not adopted
-        // because the helper cannot confirm its connection, may still be on the phone:
-        // Uncertain, never Idle. Presentation only; the coordinator is untouched.
-        if presentationState.application == .idle,
-           let unadopted = unadoptedRecordedLocationDeviceID, unadopted == selectedDevice?.id {
+        // P0-5/P0-5b: a held location the helper recorded before this launch and this
+        // launch has not adopted (its connection unconfirmed, or the record ambiguous)
+        // may still be on the phone: Uncertain, never Idle. Presentation only; the
+        // coordinator is untouched.
+        let unadopted = unadoptedRecordedLocation.flatMap { $0.deviceID == selectedDevice?.id ? $0 : nil }
+        if presentationState.application == .idle, unadopted != nil {
             presentationState.application = .uncertain(lastReceipt: nil, reason: Self.unadoptedRecordedLocationReason)
         }
         let inputs = LocationPresentationInputs(
@@ -481,7 +488,8 @@ class AppState: ObservableObject, LocationTerminationHandling {
             deviceVisible: selectedDevice != nil,
             hasUnresolvedClear: unresolvedClearSession != nil,
             isAwaitingAutomaticReconnect: isAwaitingAutomaticReconnect,
-            isAutomaticReconnectExhausted: automaticReconnectExhaustion != nil
+            isAutomaticReconnectExhausted: automaticReconnectExhaustion != nil,
+            connectionUnconfirmed: unadopted?.reason == .connectionUnconfirmed
         )
         // Views read this many times per render (every chip, button and the map); build
         // it once per change of what it shows (GUI lag, 2026-11-03).
@@ -491,7 +499,8 @@ class AppState: ObservableObject, LocationTerminationHandling {
             deviceVisible: inputs.deviceVisible,
             hasUnresolvedClear: inputs.hasUnresolvedClear,
             isAwaitingAutomaticReconnect: inputs.isAwaitingAutomaticReconnect,
-            isAutomaticReconnectExhausted: inputs.isAutomaticReconnectExhausted
+            isAutomaticReconnectExhausted: inputs.isAutomaticReconnectExhausted,
+            connectionUnconfirmed: inputs.connectionUnconfirmed
         )
         locationPresentationCache = (inputs, presentation)
         return presentation
@@ -504,13 +513,21 @@ class AppState: ObservableObject, LocationTerminationHandling {
         let hasUnresolvedClear: Bool
         let isAwaitingAutomaticReconnect: Bool
         let isAutomaticReconnectExhausted: Bool
+        let connectionUnconfirmed: Bool
     }
     private var locationPresentationCache: (inputs: LocationPresentationInputs, presentation: LocationStatusPresentation)?
 
-    /// P0-5: the phone whose helper record lists a held location this launch has not
-    /// adopted (the helper could not confirm its connection). Set by the record restore,
-    /// ended by a restore that adopts it, a record with nothing for the phone, or any Clear.
-    @Published private(set) var unadoptedRecordedLocationDeviceID: String?
+    /// P0-5/P0-5b: a held location the helper's record lists for a phone that this
+    /// launch has not adopted, and why: the helper could not confirm its connection, or
+    /// the record lists more than one session for the phone (ambiguous: never adopted,
+    /// whatever the connection). Set by the record restore; ended by a restore that
+    /// adopts it, a record with nothing for the phone, no helper, or any Clear.
+    struct UnadoptedRecordedLocation: Equatable {
+        enum Reason: Equatable { case connectionUnconfirmed, ambiguous }
+        let deviceID: String
+        let reason: Reason
+    }
+    @Published private(set) var unadoptedRecordedLocation: UnadoptedRecordedLocation?
     static let unadoptedRecordedLocationReason =
         "The helper recorded a location before this launch and cannot confirm the phone still holds it"
 
@@ -1640,7 +1657,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
                 // have replaced that helper.
                 managedLocationSessionSource.discardInheritedHeldSessions()
                 // P0-5: Clear decided about the recorded location, whatever its outcome.
-                unadoptedRecordedLocationDeviceID = nil
+                unadoptedRecordedLocation = nil
                 locationClearTask = nil
             }
             let producers = [simulationTask, joystickTask, joystickStartTask, locationRecoveryTask, automaticReconnectTask, locationReapplyTask].compactMap { $0 }
@@ -2287,14 +2304,17 @@ class AppState: ObservableObject, LocationTerminationHandling {
         // adopting it showed a held location the phone no longer had.
         let clearEpoch = locationOperationGeneration
         guard let helperID = managedLocationSessionSource.adoptedHelperID else {
-            unadoptedRecordedLocationDeviceID = nil
+            unadoptedRecordedLocation = nil
             return false
         }
         let matches = managedLocationSessionSource.adoptedHelperSessions.filter {
             $0.matches(deviceID: device.id)
         }
         guard matches.count == 1, let session = matches.first else {
-            unadoptedRecordedLocationDeviceID = nil
+            // P0-5b: an ambiguous record is never adopted and always shown Uncertain.
+            unadoptedRecordedLocation = matches.count > 1
+                ? UnadoptedRecordedLocation(deviceID: device.id, reason: .ambiguous)
+                : nil
             if matches.count > 1 {
                 Logger.error(
                     "[AppState] Refusing ambiguous managed helper sessions for selected device",
@@ -2312,7 +2332,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
             // P0-5: shown Uncertain, unless this session started its own operation or a
             // Clear ran during the probe (both supersede the record).
             if !ownsLocationOperation, clearEpoch == locationOperationGeneration {
-                unadoptedRecordedLocationDeviceID = device.id
+                unadoptedRecordedLocation = UnadoptedRecordedLocation(deviceID: device.id, reason: .connectionUnconfirmed)
             }
             return false
         }
@@ -2325,7 +2345,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
             for: device,
             expectedClearEpoch: clearEpoch
         )
-        if restored { unadoptedRecordedLocationDeviceID = nil }
+        if restored { unadoptedRecordedLocation = nil }
         return restored
     }
 
