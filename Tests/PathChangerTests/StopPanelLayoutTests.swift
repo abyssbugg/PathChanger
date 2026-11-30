@@ -658,3 +658,47 @@ final class GUIArrangementSnapshotTests: XCTestCase {
         .background(Organic.bg)
     }
 }
+
+/// UI-001 / D8: the main window and its content share one minimum size, so the
+/// window can never be resized below what the panels ask for. The audit saw the
+/// panels clip when the window allowed 1100 points while the content asked for 1180.
+@MainActor
+final class WindowMinimumSizeTests: XCTestCase {
+    private static let sharedFrame =
+        ".frame(minWidth: WindowLayout.minimumContentSize.width, minHeight: WindowLayout.minimumContentSize.height)"
+
+    func testTheWindowAndTheContentDeclareTheSameMinimum() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        for file in ["PathChanger/PathChangerApp.swift", "PathChanger/UI/ContentView.swift"] {
+            let source = try String(contentsOf: root.appendingPathComponent(file), encoding: .utf8)
+            XCTAssertEqual(
+                source.components(separatedBy: Self.sharedFrame).count - 1, 1,
+                "\(file) must size its root with WindowLayout.minimumContentSize"
+            )
+            // A window-scale numeric minimum (four or more digits, like the old 1100 or
+            // 1180); small control frames such as `minWidth: 44` are not the root size.
+            XCTAssertNil(
+                source.range(of: #"\.frame\(minWidth: *[0-9]{4,}"#, options: .regularExpression),
+                "\(file) must not declare a numeric window minimum of its own"
+            )
+        }
+    }
+
+    func testTheMinimumIsAtLeastWhatThePanelsNeed() {
+        // D8: the panels need about 1150 points of width; below that they clip.
+        XCTAssertGreaterThanOrEqual(WindowLayout.minimumContentSize.width, 1150)
+        XCTAssertGreaterThanOrEqual(WindowLayout.minimumContentSize.height, 740)
+    }
+
+    func testTheContentAsksForExactlyTheSharedMinimum() {
+        let state = AppState(startBackgroundServices: false, locationInjector: FakeLocationInjector())
+        let hosting = NSHostingView(rootView: ContentView()
+            .environmentObject(state)
+            .environmentObject(TunneldManager.shared)
+            .defaultAppStorage(AppPreferences.store))
+        XCTAssertEqual(hosting.fittingSize, WindowLayout.minimumContentSize)
+    }
+}

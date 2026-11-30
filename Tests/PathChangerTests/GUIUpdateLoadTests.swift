@@ -149,7 +149,7 @@ private struct BenchHost: View {
     var body: some View {
         HStack(spacing: 0) {
             ContentView()
-                .frame(width: 1180, height: 760)
+                .frame(width: WindowLayout.minimumContentSize.width, height: WindowLayout.minimumContentSize.height)
             ZStack(alignment: .topLeading) {
                 SimulationView(
                     mode: .route,

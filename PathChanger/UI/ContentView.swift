@@ -492,7 +492,7 @@ struct ContentView: View {
                     .zIndex(30)
             }
         }
-        .frame(minWidth: 1180, minHeight: 760)
+        .frame(minWidth: WindowLayout.minimumContentSize.width, minHeight: WindowLayout.minimumContentSize.height)
         .background(Organic.bg)
         .preferredColorScheme(OrganicAppearance.persisted(appearanceRaw).colorScheme)
         .onAppear {

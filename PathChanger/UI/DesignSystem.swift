@@ -24,6 +24,14 @@ enum OrganicAppearance: String, CaseIterable, Identifiable {
     }
 }
 
+/// UI-001 / D8: the one minimum size for the main window and its content. The
+/// window (`PathChangerApp`) and `ContentView` both size themselves with it, so
+/// the window can never be resized below what the panels need. The audit saw the
+/// panels clip when the window allowed 1100 points while the content asked for 1180.
+enum WindowLayout {
+    static let minimumContentSize = CGSize(width: 1180, height: 760)
+}
+
 enum Organic {
     static let bg = Color(lightHex: 0xF5EAD8, darkHex: 0x1A1714)
     static let surface = Color(lightHex: 0xEBDDC5, darkHex: 0x241F1B)
