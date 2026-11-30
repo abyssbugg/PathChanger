@@ -133,6 +133,11 @@ jobs:
     - name: Checkout
       env:
         GITHUB_TOKEN: ${{ github.token }}
+        # P1-3: the size ratchet compares against the base and checks every commit
+        # since it, so this job fetches full history and the base commit. Passed as
+        # env (never interpolated into the script); validated as a SHA below.
+        PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        PUSH_BEFORE_SHA: ${{ github.event.before }}
       run: |
         set -euo pipefail
         git init "$GITHUB_WORKSPACE"
@@ -145,8 +150,17 @@ jobs:
         export GIT_CONFIG_COUNT=1
         export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
         export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${AUTH_HEADER}"
-        git -C "$GITHUB_WORKSPACE" fetch --no-tags --prune --depth=1 origin "$GITHUB_SHA"
+        git -C "$GITHUB_WORKSPACE" fetch --no-tags --prune origin "$GITHUB_SHA"
         git -C "$GITHUB_WORKSPACE" checkout --force FETCH_HEAD
+        BASE_SHA="${PR_BASE_SHA:-${PUSH_BEFORE_SHA:-}}"
+        if [ -z "$BASE_SHA" ] || [ "$BASE_SHA" = 0000000000000000000000000000000000000000 ]; then
+          # New branch or manual run: judge the tip commit against its parent.
+          BASE_SHA="$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD^)"
+        fi
+        [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "lint base is not a commit SHA: $BASE_SHA" >&2; exit 1; }
+        git -C "$GITHUB_WORKSPACE" cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null \
+          || git -C "$GITHUB_WORKSPACE" fetch --no-tags origin "$BASE_SHA"
+        echo "LINT_BASE_REF=$BASE_SHA" >> "$GITHUB_ENV"
         unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 AUTH_HEADER
 
     # F-22: lint failures fail CI — no || true on install or lint.
@@ -162,7 +176,10 @@ jobs:
           echo "swiftlint missing after successful install" >&2
           exit 1
         }
-        swiftlint lint --quiet
+        # P1-3: ordinary rules against .swiftlint-baseline.json, size rules against
+        # .swiftlint-size-ratchet.json; prints every ratchet increase vs the base and
+        # fails a raised limit that is not in its own commit naming the new value.
+        scripts/lint.sh --base-ref "$LINT_BASE_REF"
 
   security-scan:
     name: Security Scan
