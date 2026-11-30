@@ -3649,8 +3649,8 @@ class AppState: ObservableObject, LocationTerminationHandling {
     static let transportCloseUnconfirmedText =
         "PathChanger couldn't confirm the previous connection to the phone closed, so it stopped reconnecting rather than open a second one. The phone may still show the last location. Press Clear to end it, or Reapply location to try again."
     /// P0-4: the phone acknowledged the Clear, but the helper could not confirm it.
-    static let clearUnconfirmedText =
-        "The iPhone acknowledged the Clear, but PathChanger could not confirm it. Press Clear again to make sure."
+    static let clearUnconfirmedText = NSLocalizedString(
+        "clear.acknowledgedUnconfirmed.status", comment: "The phone acknowledged Clear but PathChanger could not confirm it")
 
     /// P0-4: the words after automatic recovery stopped, naming the limit it hit.
     static func automaticReconnectExhaustedText(_ limit: AutoReconnectBudget.Limit) -> String {
