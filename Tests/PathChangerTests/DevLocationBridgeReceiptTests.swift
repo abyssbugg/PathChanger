@@ -491,6 +491,80 @@ final class DevLocationBridgeReceiptTests: XCTestCase {
         )))
     }
 
+    func testAQueuedPointAcknowledgedButUnconfirmedIsKeptThenLost() throws {
+        let request = LocationApplicationRequest(
+            id: UUID(),
+            target: .init(stableDeviceID: "device", transport: .usb),
+            coordinate: .init(latitude: 37.33182, longitude: -122.03118),
+            mode: .joystick
+        )
+        var tracker = LocationSessionGenerationTracker()
+        let provisional = tracker.resolve(stableDeviceID: "device", transport: .usb, endpointClass: .direct)
+        let acknowledgement = try XCTUnwrap(LocationProviderAcknowledgement(
+            requestID: request.id, sessionGeneration: provisional.generation,
+            physicalTransport: .usb, channel: .nativeRSD, endpointClass: .remoteServiceDiscovery
+        ))
+        let events = LocationApplicationAcknowledgementRouter.queuedUnconfirmedEvents(
+            request: request, provisionalSession: provisional,
+            acknowledgement: acknowledgement, reason: "record refresh failed", generationTracker: &tracker
+        )
+        XCTAssertEqual(events.count, 2, "a kept point, then the loss: \(events)")
+        guard case .receipt(let receipt)? = events.first else {
+            return XCTFail("the acknowledged queued point must be reported first: \(events)")
+        }
+        XCTAssertEqual(receipt.outcome, .applied, "an acknowledged queued point is not a failure")
+        XCTAssertEqual(receipt.requestID, request.id)
+        XCTAssertEqual(receipt.sessionGeneration, provisional.generation)
+        XCTAssertEqual(receipt.endpointClass, .remoteServiceDiscovery)
+        XCTAssertEqual(events.last, .sessionLost(nil, reason: "record refresh failed"))
+        XCTAssertNoThrow(try tracker.beginClear(LocationSessionIdentity(
+            stableDeviceID: "device", transport: .usb,
+            endpointClass: .remoteServiceDiscovery, generation: provisional.generation
+        )), "the acknowledged session is adopted, not rolled back")
+    }
+
+    func testAQueuedPointWithAMismatchedAcknowledgementIsALossNotAFailure() throws {
+        let request = LocationApplicationRequest(
+            id: UUID(),
+            target: .init(stableDeviceID: "device", transport: .usb),
+            coordinate: .init(latitude: 37.33182, longitude: -122.03118),
+            mode: .joystick
+        )
+        var tracker = LocationSessionGenerationTracker()
+        let provisional = tracker.resolve(stableDeviceID: "device", transport: .usb, endpointClass: .direct)
+        let foreign = try XCTUnwrap(LocationProviderAcknowledgement(
+            requestID: UUID(), sessionGeneration: provisional.generation,
+            physicalTransport: .usb, channel: .nativeRSD, endpointClass: .remoteServiceDiscovery
+        ))
+        let events = LocationApplicationAcknowledgementRouter.queuedUnconfirmedEvents(
+            request: request, provisionalSession: provisional,
+            acknowledgement: foreign, reason: "record refresh failed", generationTracker: &tracker
+        )
+        // The provider applied something nothing confirmed: what the phone holds is
+        // unknown (uncertain), not a command that failed.
+        XCTAssertEqual(events, [.sessionLost(nil, reason: "record refresh failed")],
+                       "a mismatched acknowledgement must be a loss, never a failed receipt")
+    }
+
+    func testTheQueueReportsAPostAcknowledgementFailureThroughTheRouter() throws {
+        let path = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("PathChanger/Device/DevLocationBridge.swift").path
+        let source = try String(contentsOfFile: path, encoding: .utf8)
+        let start = try XCTUnwrap(source.range(of: "private func processQueue() async {")?.lowerBound)
+        let end = try XCTUnwrap(source.range(of: "\n    }\n", range: start..<source.endIndex)?.upperBound)
+        let body = String(source[start..<end])
+        let arm = try XCTUnwrap(body.range(
+            of: "catch PersistentLocationBridge.PersistentBridgeError.acknowledgedButUnconfirmed("
+        ), "the queue has no post-acknowledgement arm")
+        let armEnd = try XCTUnwrap(body.range(of: "} catch", range: arm.upperBound..<body.endIndex)?.lowerBound)
+        let armText = String(body[arm.lowerBound..<armEnd])
+        XCTAssertTrue(armText.contains("queuedUnconfirmedEvents("), "the queue bypasses the tested router")
+        XCTAssertTrue(armText.contains("emit(event)"), "the queue drops the router's events")
+        XCTAssertFalse(armText.contains("outcome:"), "the queue builds its own receipt")
+        XCTAssertFalse(armText.contains("rollbackApply"), "the queue rolls back an acknowledged point")
+    }
+
     func testAnUnconfirmedClearStillEndsTheSession() throws {
         var tracker = LocationSessionGenerationTracker()
         let provisional = tracker.resolve(stableDeviceID: "device", transport: .usb, endpointClass: .direct)

@@ -172,6 +172,54 @@ final class LocationSessionCoordinatorTests: XCTestCase {
     return identity
   }
 
+  /// What AppState does with each bridge event (`handleLocationBridgeEvent`).
+  private func replayBridgeEvents(_ events: [LocationBridgeEvent]) {
+    for event in events {
+      switch event {
+      case .receipt(let receipt): _ = coordinator.accept(receipt)
+      case .sessionLost(_, let reason): coordinator.connectionLost(reason: reason)
+      default: XCTFail("unexpected event \(event)")
+      }
+    }
+  }
+
+  func test_queuedPointAcknowledgedThenLost_isUncertainWithTheNewPoint() throws {
+    _ = try seedHeldReceipt(LocationCoordinate(latitude: 36.30, longitude: -86.62))
+    let second = LocationCoordinate(latitude: 36.40, longitude: -86.70)
+    coordinator.select(second, mode: .joystick)
+    let request = try coordinator.beginApplication()
+    replayBridgeEvents([
+      .receipt(LocationInjectionReceipt(
+        requestID: request.id, session: UUID(), coordinate: second, transport: .wifi,
+        endpointClass: .direct, sessionGeneration: 1, completedAt: Date(), outcome: .applied
+      )),
+      .sessionLost(nil, reason: "record refresh failed"),
+    ])
+    guard case .uncertain(let lastReceipt, _) = coordinator.state.application else {
+      return XCTFail("a kept queued point then a loss must read uncertain, got \(coordinator.state.application)")
+    }
+    XCTAssertEqual(lastReceipt?.coordinate, second, "the newest acknowledged point is what the phone may hold")
+    XCTAssertEqual(coordinator.state.lastAcknowledgedReceipt?.requestID, request.id)
+  }
+
+  func test_queuedMismatchedAcknowledgementLoss_isUncertainNeverFailedOrStuckApplying() throws {
+    let first = LocationCoordinate(latitude: 36.30, longitude: -86.62)
+    _ = try seedHeldReceipt(first)
+    coordinator.select(LocationCoordinate(latitude: 36.40, longitude: -86.70), mode: .joystick)
+    _ = try coordinator.beginApplication()
+    replayBridgeEvents([.sessionLost(nil, reason: "record refresh failed")])
+    guard case .uncertain(let lastReceipt, _) = coordinator.state.application else {
+      return XCTFail("a mismatched acknowledgement must read uncertain, got \(coordinator.state.application)")
+    }
+    XCTAssertEqual(lastReceipt?.coordinate, first, "nothing newer was confirmed")
+    // Nothing is left Applying: a new Move after the reconnect begins normally.
+    coordinator.connectionReady(LocationSessionIdentity(
+      stableDeviceID: "device-123", transport: .wifi, endpointClass: .direct, generation: 2
+    ))
+    coordinator.select(LocationCoordinate(latitude: 36.50, longitude: -86.80), mode: .joystick)
+    XCTAssertNoThrow(try coordinator.beginApplication(), "the lost queued point must not wedge Move")
+  }
+
   func test_reject_applyAcknowledgedThenRefreshThrows_keepsTheNewReceiptAndIsUncertain() throws {
     _ = try seedHeldReceipt(LocationCoordinate(latitude: 36.30, longitude: -86.62))
     let second = LocationCoordinate(latitude: 36.40, longitude: -86.70)
