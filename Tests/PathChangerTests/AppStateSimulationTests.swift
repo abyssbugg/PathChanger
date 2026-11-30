@@ -575,6 +575,148 @@ final class AppStateSimulationTests: XCTestCase {
         XCTAssertTrue(state.requiresLocationQuitDecision, "Quit still asks: the helper record lists a held session")
     }
 
+    // MARK: P0-5 relaunch with an unconfirmed helper record (owner, 2026-11-29)
+
+    /// The helper's record from the previous launch: a held location for `wifiPhone`
+    /// whose connection the helper cannot confirm.
+    private func unconfirmedRecordSource() -> FakeManagedLocationSessionSource {
+        let session = ManagedLocationHelperSession(
+            deviceIDSHA256: ManagedLocationHelperSession.deviceIDHash(wifiPhone.id),
+            requestID: UUID().uuidString, sessionGeneration: 11, physicalTransport: "Network",
+            actualChannel: "userspaceRSD", endpointClass: "remoteServiceDiscovery",
+            coordinate: ManagedLocationHelperCoordinate(latitude: 36.3, longitude: -86.6),
+            acknowledgedAt: 1_725_000_000
+        )
+        let source = FakeManagedLocationSessionSource(helperID: UUID(), sessions: [session])
+        source.hasRecordedHeldSessions = true
+        source.connectionStatus = .notConnected("no route to host")
+        return source
+    }
+
+    private func referencePresentation(_ state: LocationSessionState) -> LocationStatusPresentation {
+        LocationStatusPresentation(
+            state: state, deviceVisible: true, hasUnresolvedClear: false,
+            isAwaitingAutomaticReconnect: false, isAutomaticReconnectExhausted: false
+        )
+    }
+    private var uncertainLabel: String {
+        referencePresentation(LocationSessionState(application: .uncertain(lastReceipt: nil, reason: "reference"))).applicationLabel
+    }
+    private var idleLabel: String { referencePresentation(LocationSessionState()).applicationLabel }
+
+    /// Relaunched: selecting the phone runs the record restore, which refuses (the
+    /// helper cannot confirm its connection); the observer then publishes a provisional
+    /// Ready session.
+    private func relaunchWithUnconfirmedRecord(
+        file: StaticString = #filePath, line: UInt = #line
+    ) async throws -> (AppState, FakeManagedLocationSessionSource, TrackerBackedClearInjector) {
+        let injector = TrackerBackedClearInjector()
+        let source = unconfirmedRecordSource()
+        let state = makeTrackerBackedState(injector: injector, source: source)
+        state.selectDevice(wifiPhone)
+        _ = try await awaitReadyIdentity(in: state)
+        XCTAssertGreaterThanOrEqual(source.statusCallCount, 1, "the restore asked the helper", file: file, line: line)
+        return (state, source, injector)
+    }
+
+    /// P0-5: the phone may still hold the recorded location and nothing confirms it, so
+    /// the location is Uncertain: never Idle, never held or Ready. Presentation only: the
+    /// coordinator is untouched, Apply and Move gate exactly as before, and Clear is
+    /// offered (it asks the helper).
+    func testARelaunchWithAnUnconfirmedRecordShowsTheLocationUncertain() async throws {
+        let (state, _, _) = try await relaunchWithUnconfirmedRecord()
+        let presentation = state.locationPresentation
+        let coordinatorState = state.locationSessionCoordinator.state
+
+        XCTAssertEqual(presentation.applicationLabel, uncertainLabel)
+        XCTAssertNotEqual(presentation.applicationLabel, idleLabel)
+        XCTAssertFalse(presentation.isSpoofing, "spoofing still shows off")
+        XCTAssertNil(presentation.appliedCoordinate)
+        XCTAssertEqual(coordinatorState.application, .idle, "the coordinator is untouched")
+        XCTAssertNil(coordinatorState.lastAcknowledgedReceipt)
+        let unflagged = referencePresentation(coordinatorState)
+        XCTAssertEqual(presentation.canApply, unflagged.canApply, "Apply gates as before")
+        XCTAssertEqual(presentation.canMove, unflagged.canMove, "Move gates as before")
+        XCTAssertTrue(presentation.canClear, "Clear is offered once the connection is ready")
+        XCTAssertFalse(state.locationReapplyAvailability.isAvailable, "nothing held to reapply")
+        XCTAssertFalse(state.isAwaitingAutomaticReconnect)
+    }
+
+    /// Discovery syncs repeat the restore: each asks the helper again and changes nothing.
+    func testRepeatedDiscoverySyncsKeepTheUnconfirmedRecordUncertain() async throws {
+        let (state, source, injector) = try await relaunchWithUnconfirmedRecord()
+        let presentation = state.locationPresentation
+        let coordinatorState = state.locationSessionCoordinator.state
+        let message = state.statusMessage
+        let probes = source.statusCallCount
+
+        for _ in 0..<3 {
+            state.selectDevice(wifiPhone)
+            await drainSelectionCallbacks()
+            let restored = await state.restoreManagedLocationSessionFromSource()
+            XCTAssertFalse(restored)
+        }
+
+        XCTAssertGreaterThan(source.statusCallCount, probes, "each sync asks the helper again")
+        XCTAssertEqual(state.locationPresentation, presentation)
+        XCTAssertEqual(state.locationPresentation.applicationLabel, uncertainLabel)
+        XCTAssertEqual(state.locationSessionCoordinator.state, coordinatorState)
+        XCTAssertEqual(state.statusMessage, message)
+        XCTAssertEqual(source.clearOverConnectionCallCount, 0)
+        XCTAssertEqual(source.shutdownCallCount, 0)
+        let applies = await injector.appliedCount()
+        XCTAssertEqual(applies, 0)
+    }
+
+    /// Wedge regression: Move is never blocked by the unconfirmed record.
+    func testMoveAfterARelaunchWithAnUnconfirmedRecordIsNotWedged() async throws {
+        let (state, _, injector) = try await relaunchWithUnconfirmedRecord()
+        XCTAssertEqual(state.locationPresentation.applicationLabel, uncertainLabel)
+
+        await assertMoveIsNotBlockedAndReachesTheInjector(state, injector)
+
+        XCTAssertTrue(state.locationPresentation.isSpoofing, "the acknowledged Move is held")
+        XCTAssertNotEqual(state.locationPresentation.applicationLabel, uncertainLabel)
+    }
+
+    /// Wedge regression: Clear asks the helper once the connection is ready, and a
+    /// confirmed Clear ends Uncertain.
+    func testClearAfterARelaunchWithAnUnconfirmedRecordAsksTheHelperAndEndsUncertain() async throws {
+        let (state, source, injector) = try await relaunchWithUnconfirmedRecord()
+        source.connectionStatus = .connected
+        XCTAssertTrue(state.locationPresentation.canClear)
+
+        await state.clearLocation()
+
+        XCTAssertEqual(source.clearOverConnectionCallCount, 1, "the helper is asked")
+        XCTAssertEqual(state.statusMessage, "Location cleared")
+        XCTAssertEqual(state.locationSessionCoordinator.state.application, .idle)
+        XCTAssertEqual(state.locationPresentation.applicationLabel, idleLabel, "a confirmed Clear ends Uncertain")
+        XCTAssertFalse(state.locationPresentation.isSpoofing)
+        await assertMoveIsNotBlockedAndReachesTheInjector(state, injector)
+    }
+
+    /// A restore the helper later confirms shows the location held, and a confirmed
+    /// Clear after it ends at Idle, not Uncertain.
+    func testAConfirmedRestoreAfterAnUnconfirmedRelaunchEndsUncertain() async throws {
+        let (state, source, _) = try await relaunchWithUnconfirmedRecord()
+        XCTAssertEqual(state.locationPresentation.applicationLabel, uncertainLabel)
+        source.connectionStatus = .connected
+
+        let restored = await state.restoreManagedLocationSessionFromSource()
+
+        XCTAssertTrue(restored)
+        XCTAssertTrue(state.locationSessionCoordinator.state.application.isActive)
+        XCTAssertTrue(state.locationPresentation.isSpoofing)
+        XCTAssertNotEqual(state.locationPresentation.applicationLabel, uncertainLabel)
+
+        source.adoptedHelperSessions = []
+        await state.clearLocation()
+
+        XCTAssertEqual(state.locationSessionCoordinator.state.application, .idle)
+        XCTAssertEqual(state.locationPresentation.applicationLabel, idleLabel)
+    }
+
     /// Holds the helper liveness probe open until the test releases it.
     @MainActor
     private final class ProbeGate {

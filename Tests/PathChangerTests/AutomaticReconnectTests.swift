@@ -409,7 +409,8 @@ final class AutomaticReconnectTests: XCTestCase {
     private func makeFixture(
         managedSource: (any ManagedLocationSessionSource)? = nil,
         ddiRunner: (([String]) async throws -> String)? = nil,
-        tunnelReconnect: FakeReconnectTunnel? = nil
+        tunnelReconnect: FakeReconnectTunnel? = nil,
+        automaticReconnectEnabled: Bool = true
     ) -> Fixture {
         let injector = FakeLocationInjector()
         let deviceManager = QuietReconnectDeviceManager(startBackgroundServices: false)
@@ -427,7 +428,7 @@ final class AutomaticReconnectTests: XCTestCase {
             },
             tunnelQuitController: tunnel,
             automaticReconnect: AutomaticReconnectEnvironment(
-                isEnabled: true,
+                isEnabled: automaticReconnectEnabled,
                 sleeper: sleeper,
                 now: { clock.now },
                 burstStrategy: oneAttempt
@@ -765,6 +766,85 @@ final class AutomaticReconnectTests: XCTestCase {
         try await failOneAutomaticBurst(fixture)
         XCTAssertTrue(fixture.state.isAwaitingAutomaticReconnect)
         XCTAssertNil(fixture.state.automaticReconnectExhaustion)
+    }
+
+    // MARK: P0-5: when automatic reconnect is not active, nothing implies it is (owner, 2026-11-30)
+
+    private var uncertainApplicationLabel: String {
+        LocationStatusPresentation(
+            state: LocationSessionState(application: .uncertain(lastReceipt: nil, reason: "reference")),
+            deviceVisible: true, hasUnresolvedClear: false,
+            isAwaitingAutomaticReconnect: false, isAutomaticReconnectExhausted: false
+        ).applicationLabel
+    }
+
+    private func assertNothingSaysReconnecting(
+        _ state: AppState, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        XCTAssertFalse(state.isAwaitingAutomaticReconnect, file: file, line: line)
+        XCTAssertNil(state.automaticReconnectNotice, file: file, line: line)
+        let texts = [state.locationPresentation.connectionLabel, state.connectionChipLabel,
+                     state.statusMessage ?? "", state.lastError ?? ""]
+        for text in texts {
+            XCTAssertFalse(text.localizedCaseInsensitiveContains("reconnecting"), text, file: file, line: line)
+        }
+    }
+
+    /// Option 1: a held location, automatic reconnect off, a Reapply that fails with
+    /// "No route to host": Uncertain, no wait, and nothing reads Reconnecting.
+    func testAFailedReapplyWithAutomaticReconnectOffNeverShowsReconnecting() async throws {
+        let fixture = makeFixture(tunnelReconnect: liveTunnel(), automaticReconnectEnabled: false)
+        try seedHeldLocation(fixture)
+        XCTAssertTrue(fixture.state.locationReapplyAvailability.isAvailable)
+        let waits = await fixture.sleeper.recordedRequests().count
+
+        let reapply = Task { await fixture.state.reapplyLocation() }
+        try await waitUntil("the reapply") { await fixture.injector.pendingApplicationCount() == 1 }
+        // "No route to host" as the bridge classifies it (DevLocationBridge.classifyProviderOutput).
+        await fixture.injector.failNextApplication(with: LocationInjectionError.endpointUnreachable)
+        await reapply.value
+        await settle()
+
+        let waitsAfter = await fixture.sleeper.recordedRequests().count
+        XCTAssertEqual(waitsAfter, waits, "no automatic wait")
+        XCTAssertEqual(fixture.state.locationPresentation.applicationLabel, uncertainApplicationLabel)
+        XCTAssertFalse(fixture.state.locationPresentation.isSpoofing)
+        assertNothingSaysReconnecting(fixture.state)
+    }
+
+    /// Option 2: a relaunch with an unconfirmed record holds nothing to reapply, and a
+    /// Move that fails with "No route to host" starts no wait; nothing reads Reconnecting.
+    func testARelaunchWithAnUnconfirmedRecordNeverShowsReconnecting() async throws {
+        let source = ProbeCountingManagedSessionSource(deviceID: deviceID)
+        let fixture = makeFixture(managedSource: source, tunnelReconnect: liveTunnel())
+        fixture.state.device.selectDevice(phone)
+        try await waitUntil("the restore asked the helper") { source.probeCount >= 1 }
+        try await waitUntil("the provisional session") {
+            if case .ready = fixture.state.locationSessionCoordinator.state.connection { return true }
+            return false
+        }
+        XCTAssertEqual(fixture.state.locationPresentation.applicationLabel, uncertainApplicationLabel)
+        XCTAssertFalse(fixture.state.locationReapplyAvailability.isAvailable, "nothing held to reapply")
+
+        await fixture.state.reapplyLocation()
+        let pendingAfterReapply = await fixture.injector.pendingApplicationCount()
+        XCTAssertEqual(pendingAfterReapply, 0, "an unavailable Reapply sends nothing")
+        assertNothingSaysReconnecting(fixture.state)
+
+        let waits = await fixture.sleeper.recordedRequests().count
+        fixture.state.activeMode = .teleport
+        fixture.state.stageLocation(held, for: .teleport)
+        let move = Task { await fixture.state.startSimulation() }
+        try await waitUntil("the Move's application") { await fixture.injector.pendingApplicationCount() == 1 }
+        // "No route to host" as the bridge classifies it (DevLocationBridge.classifyProviderOutput).
+        await fixture.injector.failNextApplication(with: LocationInjectionError.endpointUnreachable)
+        await move.value
+        await settle()
+
+        let waitsAfter = await fixture.sleeper.recordedRequests().count
+        XCTAssertEqual(waitsAfter, waits, "a failed Move with nothing held starts no wait")
+        XCTAssertFalse(fixture.state.locationPresentation.isSpoofing)
+        assertNothingSaysReconnecting(fixture.state)
     }
 
     func testMoveAfterExhaustionStartsANewBudget() async throws {
