@@ -916,6 +916,57 @@ final class AppStateSimulationTests: XCTestCase {
         XCTAssertEqual(state.locationPresentation.connectionLabel, notConfirmedLabel)
     }
 
+    /// Another phone's receipt still held when this phone's session becomes ready again
+    /// was never acknowledged for this phone: a receipt is judged when it is committed.
+    func testAnotherPhonesReceiptDoesNotEndTheRecordWhenThisPhoneIsReadyAgain() async throws {
+        let (state, _, _) = try await relaunchWithUnconfirmedRecord()
+        let coordinator = state.locationSessionCoordinator
+        guard case .ready(let recordedPhone) = coordinator.state.connection else {
+            return XCTFail("the recorded phone's session is ready")
+        }
+        let otherPhone = LocationSessionIdentity(
+            stableDeviceID: "other-phone-\(UUID().uuidString)", transport: .wifi,
+            endpointClass: .unresolved, generation: 900
+        )
+        coordinator.connectionReady(otherPhone)
+        coordinator.select(second, mode: .teleport)
+        let request = try coordinator.beginApplication()
+        XCTAssertNil(coordinator.accept(LocationInjectionReceipt(
+            requestID: request.id, session: UUID(), coordinate: request.coordinate,
+            transport: .wifi, endpointClass: .remoteServiceDiscovery,
+            sessionGeneration: request.sessionGeneration ?? otherPhone.generation,
+            completedAt: Date(), outcome: .applied
+        )))
+
+        coordinator.connectionReady(recordedPhone)
+
+        XCTAssertNotNil(coordinator.state.lastAcknowledgedReceipt, "the other phone's receipt is still held")
+        XCTAssertEqual(state.unadoptedRecordedLocation?.deviceID, wifiPhone.id)
+        XCTAssertEqual(state.unadoptedRecordedLocation?.reason, .connectionUnconfirmed)
+        XCTAssertEqual(state.locationPresentation.connectionLabel, notConfirmedLabel)
+    }
+
+    /// The acknowledged Move replaces an ambiguous record too: the location is the new
+    /// point, no longer Uncertain.
+    func testAnAcknowledgedMoveForTheSamePhoneEndsAnAmbiguousRecord() async throws {
+        let injector = TrackerBackedClearInjector()
+        let state = makeTrackerBackedState(injector: injector, source: ambiguousRecordSource())
+        state.selectDevice(wifiPhone)
+        _ = try await awaitReadyIdentity(in: state)
+        _ = await state.restoreManagedLocationSessionFromSource()
+        XCTAssertEqual(state.unadoptedRecordedLocation?.reason, .ambiguous)
+        XCTAssertEqual(state.locationPresentation.applicationLabel, uncertainLabel)
+
+        state.stageLocation(second, for: .teleport)
+        await state.startSimulation()
+
+        let appliedCount = await injector.appliedCount()
+        XCTAssertEqual(appliedCount, 1)
+        XCTAssertNil(state.unadoptedRecordedLocation)
+        XCTAssertNotEqual(state.locationPresentation.applicationLabel, uncertainLabel)
+        XCTAssertEqual(state.locationPresentation.appliedCoordinate, second)
+    }
+
     /// A Move that fails, or has not been acknowledged yet, proves nothing.
     func testAFailedOrUnacknowledgedMoveKeepsTheRecordUnconfirmed() async throws {
         let (state, _, injector) = try await relaunchWithUnconfirmedRecord()
