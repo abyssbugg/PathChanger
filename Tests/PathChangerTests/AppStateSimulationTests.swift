@@ -739,9 +739,16 @@ final class AppStateSimulationTests: XCTestCase {
         await waitFor({ gate.entered }, "probe gate entered")
         source.statusGate = nil
 
+        // The Clear is confirmed over the helper's connection and the helper's record
+        // then drops the session; only the held probe still answers "not connected".
+        source.connectionStatus = .connected
         await state.clearLocation()
+        XCTAssertEqual(source.clearOverConnectionCallCount, 1)
+        source.adoptedHelperSessions = []
+        source.connectionStatus = .notConnected("no route to host")
         gate.release()
         let restored = await restore.value
+        await drainSelectionCallbacks()
 
         XCTAssertFalse(restored)
         XCTAssertEqual(state.locationSessionCoordinator.state.application, .idle)
