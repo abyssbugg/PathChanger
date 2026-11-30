@@ -469,6 +469,13 @@ class AppState: ObservableObject, LocationTerminationHandling {
             presentationState.application = .clearing
             presentationState.movement = .idle
         }
+        // P0-5: a held location the helper recorded before this launch, not adopted
+        // because the helper cannot confirm its connection, may still be on the phone:
+        // Uncertain, never Idle. Presentation only; the coordinator is untouched.
+        if presentationState.application == .idle,
+           let unadopted = unadoptedRecordedLocationDeviceID, unadopted == selectedDevice?.id {
+            presentationState.application = .uncertain(lastReceipt: nil, reason: Self.unadoptedRecordedLocationReason)
+        }
         let inputs = LocationPresentationInputs(
             state: presentationState,
             deviceVisible: selectedDevice != nil,
@@ -499,6 +506,13 @@ class AppState: ObservableObject, LocationTerminationHandling {
         let isAutomaticReconnectExhausted: Bool
     }
     private var locationPresentationCache: (inputs: LocationPresentationInputs, presentation: LocationStatusPresentation)?
+
+    /// P0-5: the phone whose helper record lists a held location this launch has not
+    /// adopted (the helper could not confirm its connection). Set by the record restore,
+    /// ended by a restore that adopts it, a record with nothing for the phone, or any Clear.
+    @Published private(set) var unadoptedRecordedLocationDeviceID: String?
+    static let unadoptedRecordedLocationReason =
+        "The helper recorded a location before this launch and cannot confirm the phone still holds it"
 
     /// The Connection chip's words. With no device selected and nothing applied it reads
     /// Unavailable, except while PathChanger waits for the lost phone: discovery has
@@ -1625,6 +1639,8 @@ class AppState: ObservableObject, LocationTerminationHandling {
                 // 2026-11-03 issue 1). Dropped at the end: this Clear's own connect may
                 // have replaced that helper.
                 managedLocationSessionSource.discardInheritedHeldSessions()
+                // P0-5: Clear decided about the recorded location, whatever its outcome.
+                unadoptedRecordedLocationDeviceID = nil
                 locationClearTask = nil
             }
             let producers = [simulationTask, joystickTask, joystickStartTask, locationRecoveryTask, automaticReconnectTask, locationReapplyTask].compactMap { $0 }
@@ -2271,12 +2287,14 @@ class AppState: ObservableObject, LocationTerminationHandling {
         // adopting it showed a held location the phone no longer had.
         let clearEpoch = locationOperationGeneration
         guard let helperID = managedLocationSessionSource.adoptedHelperID else {
+            unadoptedRecordedLocationDeviceID = nil
             return false
         }
         let matches = managedLocationSessionSource.adoptedHelperSessions.filter {
             $0.matches(deviceID: device.id)
         }
         guard matches.count == 1, let session = matches.first else {
+            unadoptedRecordedLocationDeviceID = nil
             if matches.count > 1 {
                 Logger.error(
                     "[AppState] Refusing ambiguous managed helper sessions for selected device",
@@ -2291,17 +2309,24 @@ class AppState: ObservableObject, LocationTerminationHandling {
         let status = await managedLocationSessionSource.deviceConnectionStatus(device.id, transport: transport)
         guard status == .connected else {
             Logger.info("[AppState] Not restoring a recorded location: \(status)", category: .device)
+            // P0-5: shown Uncertain, unless this session started its own operation or a
+            // Clear ran during the probe (both supersede the record).
+            if !ownsLocationOperation, clearEpoch == locationOperationGeneration {
+                unadoptedRecordedLocationDeviceID = device.id
+            }
             return false
         }
         // The probe awaited; this session may have started its own operation meanwhile,
         // or run a whole Clear (which leaves it owning nothing again).
         guard !ownsLocationOperation, clearEpoch == locationOperationGeneration else { return false }
-        return await restoreManagedHelperSession(
+        let restored = await restoreManagedHelperSession(
             session,
             helperID: helperID,
             for: device,
             expectedClearEpoch: clearEpoch
         )
+        if restored { unadoptedRecordedLocationDeviceID = nil }
+        return restored
     }
 
     /// This app session is applying, holding, clearing, moving or recovering a location
