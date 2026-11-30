@@ -526,18 +526,23 @@ class AppState: ObservableObject, LocationTerminationHandling {
         enum Reason: Equatable { case connectionUnconfirmed, ambiguous }
         let deviceID: String
         let reason: Reason
-        /// The receipt already acknowledged when the record was refused: it proves nothing new.
-        let acknowledgedRequestIDWhenRecorded: UUID?
     }
     @Published private(set) var unadoptedRecordedLocation: UnadoptedRecordedLocation?
+    /// The last acknowledged receipt the coordinator subscription has judged.
+    private var judgedAcknowledgedRequestID: UUID?
 
-    /// P0-5c: only a receipt this session's provider acknowledged for the same phone,
-    /// after the record was refused, proves the connection and replaces the recorded
-    /// location. Another phone's receipt, a failed or a pending Move change nothing.
+    /// P0-5c: only a receipt this session's provider acknowledged for the same phone
+    /// proves the connection and replaces the recorded location. A receipt is judged
+    /// once, in the state that commits it (so its ready session is the phone it was
+    /// acknowledged for); a receipt still held later, including one held before the
+    /// record was refused, proves nothing new. Another phone's receipt, a failed or a
+    /// pending Move change nothing.
     private func endUnadoptedRecordOnAcknowledgedReceipt(in newState: LocationSessionState) {
+        let receiptID = newState.lastAcknowledgedReceipt?.requestID
+        guard receiptID != judgedAcknowledgedRequestID else { return }
+        judgedAcknowledgedRequestID = receiptID
         guard let unadopted = unadoptedRecordedLocation,
               let receipt = newState.lastAcknowledgedReceipt, receipt.outcome == .applied,
-              receipt.requestID != unadopted.acknowledgedRequestIDWhenRecorded,
               case .ready(let identity) = newState.connection,
               identity.stableDeviceID == unadopted.deviceID
         else { return }
@@ -2331,10 +2336,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
         guard matches.count == 1, let session = matches.first else {
             // P0-5b: an ambiguous record is never adopted and always shown Uncertain.
             unadoptedRecordedLocation = matches.count > 1
-                ? UnadoptedRecordedLocation(
-                    deviceID: device.id, reason: .ambiguous,
-                    acknowledgedRequestIDWhenRecorded: locationSessionCoordinator.state.lastAcknowledgedReceipt?.requestID
-                )
+                ? UnadoptedRecordedLocation(deviceID: device.id, reason: .ambiguous)
                 : nil
             if matches.count > 1 {
                 Logger.error(
@@ -2353,10 +2355,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
             // P0-5: shown Uncertain, unless this session started its own operation or a
             // Clear ran during the probe (both supersede the record).
             if !ownsLocationOperation, clearEpoch == locationOperationGeneration {
-                unadoptedRecordedLocation = UnadoptedRecordedLocation(
-                    deviceID: device.id, reason: .connectionUnconfirmed,
-                    acknowledgedRequestIDWhenRecorded: locationSessionCoordinator.state.lastAcknowledgedReceipt?.requestID
-                )
+                unadoptedRecordedLocation = UnadoptedRecordedLocation(deviceID: device.id, reason: .connectionUnconfirmed)
             }
             return false
         }
