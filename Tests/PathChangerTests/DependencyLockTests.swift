@@ -482,6 +482,26 @@ final class LintSizeRatchetTests: XCTestCase {
         XCTAssertTrue(result.output.contains("INCREASE vs \(baseSHA): file_length A.swift 1300 -> 1310"), result.output)
     }
 
+    func testAMergeMayCarryAParentsValuesButNotRaiseAboveThem() throws {
+        try git("checkout", "-q", "-b", "side")
+        try writeRatchet([entry("file_length", "A.swift", nil, 1310)])
+        try commitAll("Raise A.swift file_length to 1310: side branch needs it")
+        try git("checkout", "-q", "main")
+        try write("B.swift", "func c() {\n}\n")
+        try commitAll("Add B.swift")
+        try git("merge", "-q", "--no-ff", "--no-edit", "side")
+        let carried = try check([violation("file_length", "A.swift", value: 1310)])
+        XCTAssertEqual(carried.status, 0, carried.output)
+        try git("reset", "-q", "--hard", "HEAD~1")
+        try git("merge", "-q", "--no-ff", "--no-commit", "side")
+        try writeRatchet([entry("file_length", "A.swift", nil, 1320)])
+        try git("add", "-A")
+        try git("commit", "-q", "--no-edit")
+        let raised = try check([violation("file_length", "A.swift", value: 1320)])
+        XCTAssertEqual(raised.status, 1, raised.output)
+        XCTAssertTrue(raised.output.contains("raises ratchet limits above every parent (file_length A.swift -> 1320)"), raised.output)
+    }
+
     func testLoweringALimitAlongsideCodeIsAllowed() throws {
         try write("A.swift", "func a() {\n}\n")
         try writeRatchet([entry("file_length", "A.swift", nil, 1290)])

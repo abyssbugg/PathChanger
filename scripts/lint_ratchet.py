@@ -234,9 +234,23 @@ def commit_policy(repo, base, ratchet_now):
     pending = raises(head_ratchet, ratchet_now)
     for key, previous, value in pending:
         failures.append("UNCOMMITTED raise: %s %s -> %d is not in a commit of its own" % (describe(key), "new" if previous is None else previous, value))
-    revisions = git(repo, "rev-list", "--no-merges", "--reverse", "%s..HEAD" % base).stdout.decode("utf-8").split()
+    revisions = git(repo, "rev-list", "--reverse", "%s..HEAD" % base).stdout.decode("utf-8").split()
     for revision in revisions:
         parents = git(repo, "rev-list", "--parents", "-n", "1", revision).stdout.decode("utf-8").split()[1:]
+        if len(parents) > 1:
+            # A merge may carry any parent's values, but nothing above all of them:
+            # a raise made while resolving a merge is not in a commit of its own.
+            combined = {}
+            for each in parents:
+                for key, values in (ratchet_at(repo, each, each[:12]) or {}).items():
+                    merged = combined.get(key, [])
+                    width = max(len(merged), len(values))
+                    padded = [merged[i] if i < len(merged) else -1 for i in range(width)]
+                    combined[key] = [max(padded[i], values[i]) if i < len(values) else padded[i] for i in range(width)]
+            merged_raise = raises(combined, ratchet_at(repo, revision, revision[:12]) or {})
+            if merged_raise:
+                failures.append("MERGE commit %s raises ratchet limits above every parent (%s); raise limits in a separate commit" % (revision[:12], "; ".join("%s -> %d" % (describe(key), value) for key, _, value in merged_raise)))
+            continue
         parent = parents[0] if parents else None
         if parent is None:
             changed = git(repo, "show", "--name-only", "--format=", revision).stdout.decode("utf-8").split("\n")
