@@ -103,6 +103,9 @@ final class AppStateSimulationTests: XCTestCase {
         /// The next apply waits until `releaseHeldApply`, then fails if it was cancelled
         /// (before the tracker saw it).
         func holdNextApply() { holdsNextApply = true }
+        /// The next apply fails as the bridge does when the endpoint is unreachable.
+        private var failsNextApply = false
+        func failNextApply() { failsNextApply = true }
         func isHoldingAnApply() -> Bool { heldApply != nil }
         func releaseHeldApply() {
             heldApply?.resume()
@@ -114,6 +117,10 @@ final class AppStateSimulationTests: XCTestCase {
                 holdsNextApply = false
                 await withCheckedContinuation { heldApply = $0 }
                 try Task.checkCancellation()
+            }
+            if failsNextApply {
+                failsNextApply = false
+                throw LocationInjectionError.endpointUnreachable
             }
             let session = tracker.resolve(
                 stableDeviceID: request.target.stableDeviceID,
@@ -858,6 +865,80 @@ final class AppStateSimulationTests: XCTestCase {
         XCTAssertFalse(restored)
         XCTAssertEqual(state.locationPresentation.applicationLabel, uncertainLabel)
         XCTAssertFalse(state.locationPresentation.isSpoofing)
+    }
+
+    // MARK: P0-5c: only this session's acknowledged receipt for the same phone ends the record
+
+    /// An acknowledged Move proves the connection and replaces the recorded location:
+    /// the connection reads as without the record and the location is the new point.
+    func testAnAcknowledgedMoveForTheSamePhoneEndsNotConfirmed() async throws {
+        let (state, _, injector) = try await relaunchWithUnconfirmedRecord()
+        XCTAssertEqual(state.locationPresentation.connectionLabel, notConfirmedLabel)
+
+        state.stageLocation(second, for: .teleport)
+        await state.startSimulation()
+
+        let appliedCount = await injector.appliedCount()
+        XCTAssertEqual(appliedCount, 1, "the Move reached the injector")
+        XCTAssertNotNil(state.locationSessionCoordinator.state.lastAcknowledgedReceipt)
+        XCTAssertNil(state.unadoptedRecordedLocation)
+        let presentation = state.locationPresentation
+        XCTAssertEqual(presentation.connectionLabel,
+                       referencePresentation(state.locationSessionCoordinator.state).connectionLabel)
+        XCTAssertNotEqual(presentation.connectionLabel, notConfirmedLabel)
+        XCTAssertNotEqual(state.connectionChipLabel, notConfirmedLabel)
+        XCTAssertNotEqual(presentation.applicationLabel, uncertainLabel)
+        XCTAssertEqual(presentation.appliedCoordinate, second)
+    }
+
+    /// A receipt acknowledged for another phone says nothing about this phone's record.
+    func testAnAcknowledgedReceiptForAnotherPhoneKeepsTheRecordUnconfirmed() async throws {
+        let (state, _, _) = try await relaunchWithUnconfirmedRecord()
+        let coordinator = state.locationSessionCoordinator
+        let otherPhone = LocationSessionIdentity(
+            stableDeviceID: "other-phone-\(UUID().uuidString)", transport: .wifi,
+            endpointClass: .unresolved, generation: 900
+        )
+        coordinator.connectionReady(otherPhone)
+        coordinator.select(second, mode: .teleport)
+        let request = try coordinator.beginApplication()
+        let error = coordinator.accept(LocationInjectionReceipt(
+            requestID: request.id, session: UUID(), coordinate: request.coordinate,
+            transport: .wifi, endpointClass: .remoteServiceDiscovery,
+            sessionGeneration: request.sessionGeneration ?? otherPhone.generation,
+            completedAt: Date(), outcome: .applied
+        ))
+        XCTAssertNil(error, "the other phone's receipt is acknowledged")
+        XCTAssertNotNil(coordinator.state.lastAcknowledgedReceipt)
+
+        XCTAssertEqual(state.unadoptedRecordedLocation?.deviceID, wifiPhone.id)
+        XCTAssertEqual(state.unadoptedRecordedLocation?.reason, .connectionUnconfirmed)
+        XCTAssertEqual(state.locationPresentation.connectionLabel, notConfirmedLabel)
+    }
+
+    /// A Move that fails, or has not been acknowledged yet, proves nothing.
+    func testAFailedOrUnacknowledgedMoveKeepsTheRecordUnconfirmed() async throws {
+        let (state, _, injector) = try await relaunchWithUnconfirmedRecord()
+
+        await injector.holdNextApply()
+        state.stageLocation(second, for: .teleport)
+        let move = Task { await state.startSimulation() }
+        await waitFor({ await injector.isHoldingAnApply() }, "the apply is held")
+        XCTAssertNotEqual(state.locationSessionCoordinator.state.application, .idle, "applying")
+        XCTAssertEqual(state.unadoptedRecordedLocation?.reason, .connectionUnconfirmed, "while unacknowledged")
+        XCTAssertEqual(state.locationPresentation.connectionLabel, notConfirmedLabel)
+        move.cancel()
+        await injector.releaseHeldApply()
+        await move.value
+
+        await injector.failNextApply()
+        state.stageLocation(first, for: .teleport)
+        await state.startSimulation()
+        let appliedCount = await injector.appliedCount()
+        XCTAssertEqual(appliedCount, 0, "nothing was acknowledged")
+        XCTAssertNil(state.locationSessionCoordinator.state.lastAcknowledgedReceipt)
+        XCTAssertEqual(state.unadoptedRecordedLocation?.deviceID, wifiPhone.id, "after a failure")
+        XCTAssertEqual(state.unadoptedRecordedLocation?.reason, .connectionUnconfirmed)
     }
 
     /// Holds the helper liveness probe open until the test releases it.
