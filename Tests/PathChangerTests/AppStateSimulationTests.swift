@@ -106,6 +106,10 @@ final class AppStateSimulationTests: XCTestCase {
         /// The next apply fails as the bridge does when the endpoint is unreachable.
         private var failsNextApply = false
         func failNextApply() { failsNextApply = true }
+        /// The next apply is acknowledged by the provider, but its durable confirmation
+        /// fails (P0-4 appliedButUnconfirmed), as the bridge reports it.
+        private var unconfirmsNextApply = false
+        func unconfirmNextApply() { unconfirmsNextApply = true }
         func isHoldingAnApply() -> Bool { heldApply != nil }
         func releaseHeldApply() {
             heldApply?.resume()
@@ -134,10 +138,15 @@ final class AppStateSimulationTests: XCTestCase {
                 endpointClass: .remoteServiceDiscovery
             ) else { throw LocationInjectionError.injectionFailed("bad acknowledgement") }
             appliedCoordinates.append(request.coordinate)
-            return try LocationApplicationAcknowledgementRouter.accept(
+            let receipt = try LocationApplicationAcknowledgementRouter.accept(
                 request: request, provisionalSession: session,
                 acknowledgement: acknowledgement, generationTracker: &tracker
             )
+            if unconfirmsNextApply {
+                unconfirmsNextApply = false
+                throw LocationInjectionError.appliedButUnconfirmed(receipt, "record refresh failed")
+            }
+            return receipt
         }
 
         /// A recovery attempt resolves its session in the bridge, then the helper fails
@@ -965,6 +974,38 @@ final class AppStateSimulationTests: XCTestCase {
         XCTAssertNil(state.unadoptedRecordedLocation)
         XCTAssertNotEqual(state.locationPresentation.applicationLabel, uncertainLabel)
         XCTAssertEqual(state.locationPresentation.appliedCoordinate, second)
+    }
+
+    /// Owner-approved (2026-11-30): a Move the provider acknowledged whose durable
+    /// confirmation failed ends the relaunch record (the phone was given the new point),
+    /// and is safe because nothing claims more than that: the connection is lost, never
+    /// Ready and never "Not confirmed", and the location is Uncertain at the new point.
+    func testAnAcknowledgedButUnconfirmedMoveEndsTheRecordWithoutClaimingReady() async throws {
+        let (state, _, injector) = try await relaunchWithUnconfirmedRecord()
+        XCTAssertEqual(state.locationPresentation.connectionLabel, notConfirmedLabel)
+
+        await injector.unconfirmNextApply()
+        state.stageLocation(second, for: .teleport)
+        await state.startSimulation()
+
+        let appliedCount = await injector.appliedCount()
+        XCTAssertEqual(appliedCount, 1, "the provider was given the new point")
+        XCTAssertNil(state.unadoptedRecordedLocation, "the relaunch record no longer applies")
+        if case .ready = state.locationSessionCoordinator.state.connection {
+            XCTFail("an unconfirmed Move does not leave the connection ready")
+        }
+        let presentation = state.locationPresentation
+        let readyLabel = "Ready" // every connection.ready.* label in en.lproj starts with it
+        for label in [presentation.connectionLabel, state.connectionChipLabel] {
+            XCTAssertFalse(label.hasPrefix(readyLabel), "never Ready: \(label)")
+            XCTAssertNotEqual(label, notConfirmedLabel)
+        }
+        XCTAssertEqual(presentation.applicationLabel, uncertainLabel)
+        // The new point is the one the location is uncertain about: the acknowledged
+        // receipt and the desired coordinate. It is never shown as applied (no ready session).
+        XCTAssertEqual(state.locationSessionCoordinator.state.lastAcknowledgedReceipt?.coordinate, second)
+        XCTAssertEqual(presentation.desiredCoordinate, second)
+        XCTAssertNil(presentation.appliedCoordinate)
     }
 
     /// A Move that fails, or has not been acknowledged yet, proves nothing.
