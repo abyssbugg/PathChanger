@@ -59,6 +59,13 @@ jobs:
         set -euo pipefail
         python3 scripts/validate-xcode-wrapper.py
 
+    # P1-1: every Python test (release scripts and the location helper),
+    # found by glob. Each file must pass at least one check and fail none.
+    - name: Python Tests
+      run: |
+        set -euo pipefail
+        scripts/run-python-tests.sh
+
   build:
     name: Build & Test
     runs-on: macos-14

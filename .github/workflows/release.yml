@@ -90,6 +90,31 @@ jobs:
         echo "build=$BUILD" >> "$GITHUB_OUTPUT"
         echo "Version: $VERSION, Build: $BUILD"
 
+    # P1-1: Sparkle offers an update only when its build number is greater than
+    # the installed one. Refuse a build number that is not greater than every
+    # build already published in a release appcast, before anything is signed
+    # or built. The new release is already "latest" here, so the check reads
+    # each earlier release's appcast.xml asset, not the feed URL.
+    - name: Check Build Against Published Appcasts
+      env:
+        GH_TOKEN: ${{ github.token }}
+        BUILD: ${{ steps.version.outputs.build }}
+        # The owner sets this repository variable to "true" for the first
+        # release only; the check refuses it once any appcast is published.
+        ALLOW_FIRST_RELEASE: ${{ vars.SPARKLE_ALLOW_FIRST_RELEASE }}
+      run: |
+        set -euo pipefail
+        first_release=()
+        if [ "${ALLOW_FIRST_RELEASE:-}" = "true" ]; then
+          first_release=(--allow-first-release)
+        fi
+        python3 scripts/check_sparkle_build.py \
+          --repo "$GITHUB_REPOSITORY" \
+          --current-tag "$GITHUB_REF_NAME" \
+          --build "$BUILD" \
+          --info-plist Resources/Info.plist \
+          ${first_release[@]+"${first_release[@]}"}
+
     - name: Validate Release Secrets
       env:
         MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
