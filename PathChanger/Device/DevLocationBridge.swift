@@ -675,6 +675,37 @@ extension LocationApplicationAcknowledgementRouter {
             outcome: .applied
         ), reason)
     }
+
+    /// P0-4q: the events a queued (rate-limited) point reports when the provider
+    /// acknowledged it but its durable confirmation failed.
+    static func queuedUnconfirmedEvents(
+        request: LocationApplicationRequest,
+        provisionalSession: LocationBridgeSession,
+        acknowledgement: LocationProviderAcknowledgement,
+        reason: String,
+        generationTracker: inout LocationSessionGenerationTracker,
+        completedAt: Date = Date()
+    ) -> [LocationBridgeEvent] {
+        let unconfirmed = acceptUnconfirmed(
+            request: request,
+            provisionalSession: provisionalSession,
+            acknowledgement: acknowledgement,
+            reason: reason,
+            generationTracker: &generationTracker,
+            completedAt: completedAt
+        )
+        if case .appliedButUnconfirmed(let receipt?, _) = unconfirmed {
+            return [.receipt(receipt), .sessionLost(nil, reason: reason)]
+        }
+        // An acknowledgement that does not match this point or its session: the provider
+        // applied something nothing confirmed, so what the phone holds is unknown. That
+        // is a loss (uncertain, the request no longer pending), not a failed command.
+        Logger.error(
+            "[Apply] A queued point's unconfirmed acknowledgement does not match it; reporting a loss",
+            category: .device
+        )
+        return [.sessionLost(nil, reason: reason)]
+    }
 }
 
 /// P0-4: a Clear the provider acknowledged whose durable confirmation failed.
@@ -1460,28 +1491,15 @@ actor DevLocationBridge: LocationInjecting {
                 // P0-4: a queued point the provider applied but nothing confirmed. Its
                 // receipt is device truth; the loss after it leaves the location uncertain.
                 if let context = queuedApplicationContexts.removeValue(forKey: queuedRequest.id) {
-                    let unconfirmed = LocationApplicationAcknowledgementRouter.acceptUnconfirmed(
+                    for event in LocationApplicationAcknowledgementRouter.queuedUnconfirmedEvents(
                         request: context.request,
                         provisionalSession: context.session,
                         acknowledgement: acknowledgement,
                         reason: reason,
                         generationTracker: &generationTracker
-                    )
-                    if case .appliedButUnconfirmed(let receipt?, _) = unconfirmed {
-                        emit(.receipt(receipt))
-                    } else {
-                        emit(.receipt(LocationInjectionReceipt(
-                            requestID: context.request.id,
-                            session: context.session.sessionID,
-                            coordinate: context.request.coordinate,
-                            transport: context.request.target.transport,
-                            endpointClass: context.endpointClass,
-                            sessionGeneration: context.session.generation,
-                            completedAt: Date(),
-                            outcome: .failed(code: reason)
-                        )))
+                    ) {
+                        emit(event)
                     }
-                    emit(.sessionLost(nil, reason: reason))
                 }
             } catch {
                 // A queued application request owns a pending coordinator request:
