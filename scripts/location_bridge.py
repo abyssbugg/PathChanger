@@ -35,6 +35,7 @@ Security:
 import argparse
 import asyncio
 import errno
+import fcntl
 import hashlib
 import hmac
 import ipaddress
@@ -47,7 +48,7 @@ import traceback
 import time
 import uuid
 from typing import Optional, Tuple
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, contextmanager
 
 # Every device call is bounded: a silently dropped Wi-Fi link produces no EOF, and
 # an unbounded await would park the request (and the app's request gate) forever.
@@ -1773,20 +1774,8 @@ def _write_helper_record(record_path: str, socket_path: str, auth_token: str, he
         "active_sessions": [],
         "recent_results": [],
     }
-    temporary_path = f"{record_path}.{uuid.uuid4().hex}.tmp"
-    descriptor = os.open(temporary_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as destination:
-            json.dump(record, destination, sort_keys=True)
-            destination.flush()
-            os.fsync(destination.fileno())
-        os.replace(temporary_path, record_path)
-        os.chmod(record_path, 0o600)
-    finally:
-        try:
-            os.unlink(temporary_path)
-        except FileNotFoundError:
-            pass
+    with _helper_record_lock(record_path):
+        _replace_helper_record(record_path, record)
 
 
 def _read_helper_record(record_path: str) -> dict:
@@ -1799,7 +1788,59 @@ def _read_helper_record(record_path: str) -> dict:
         return json.load(source)
 
 
+@contextmanager
+def _helper_record_lock(record_path: str):
+    """Hold the one exclusive lock that every helper.json write takes (P2-1, R-12).
+
+    Each update reads the whole record, changes one device's part and replaces
+    the file. Per-UDID command locks do not order two devices' updates, and a
+    replaced helper can still be writing while its successor publishes, so a
+    second writer could otherwise replace the record with a copy read before
+    the first writer's change. The lock is ``flock`` on ``<record>.lock``: it
+    orders threads and separate helper processes, not just coroutines. It is
+    held only for the read, the change and the atomic replace, never across a
+    device command. It is not reentrant: take it once, at the outermost writer.
+    The lock file is owner-only, never follows a symlink and is never unlinked
+    (unlinking would let two writers lock two different files).
+    """
+    descriptor = os.open(
+        f"{record_path}.lock",
+        os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC,
+        0o600,
+    )
+    try:
+        lock_stat = os.fstat(descriptor)
+        if (
+            not stat.S_ISREG(lock_stat.st_mode)
+            or lock_stat.st_uid != os.getuid()
+            or lock_stat.st_mode & 0o077
+        ):
+            raise PermissionError("Helper record lock must be an owner-only regular file")
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(descriptor, fcntl.LOCK_UN)
+    finally:
+        os.close(descriptor)
+
+
+def _update_helper_record(record_path: str, change) -> None:
+    """Read, change and atomically replace helper.json under the record lock.
+
+    ``change`` edits the record in place and returns False when nothing changed.
+    """
+    with _helper_record_lock(record_path):
+        record = _read_helper_record(record_path)
+        if change(record) is not False:
+            _replace_helper_record(record_path, record)
+
+
 def _replace_helper_record(record_path: str, record: dict) -> None:
+    """Write the record to a temporary file and rename it over helper.json.
+
+    Callers hold ``_helper_record_lock``.
+    """
     temporary_path = f"{record_path}.{uuid.uuid4().hex}.tmp"
     descriptor = os.open(temporary_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
@@ -1822,7 +1863,12 @@ def _device_id_digest(request: dict) -> str:
 
 def _record_location_result(record_path: str, request: dict, response: dict) -> None:
     """Atomically persist bounded provider results and active-session ownership."""
-    record = _read_helper_record(record_path)
+    _update_helper_record(
+        record_path, lambda record: _apply_location_result(record, request, response)
+    )
+
+
+def _apply_location_result(record: dict, request: dict, response: dict) -> None:
     device_digest = _device_id_digest(request)
     completed_at = time.time()
 
@@ -1880,20 +1926,23 @@ def _record_location_result(record_path: str, request: dict, response: dict) -> 
     ]
     recent_results.append(result)
     record["recent_results"] = recent_results[-64:]
-    _replace_helper_record(record_path, record)
 
 
 def _forget_device_sessions(record_path: str, udid: str) -> None:
     """Drop a device's held session: its connection closed, so the location ended."""
-    record = _read_helper_record(record_path)
     digest = hashlib.sha256(udid.encode()).hexdigest()
-    remaining = [
-        session for session in record.get("active_sessions", [])
-        if session.get("device_id_sha256") != digest
-    ]
-    if len(remaining) != len(record.get("active_sessions", [])):
+
+    def forget(record: dict) -> bool:
+        remaining = [
+            session for session in record.get("active_sessions", [])
+            if session.get("device_id_sha256") != digest
+        ]
+        if len(remaining) == len(record.get("active_sessions", [])):
+            return False
         record["active_sessions"] = remaining
-        _replace_helper_record(record_path, record)
+        return True
+
+    _update_helper_record(record_path, forget)
 
 
 def _record_acknowledged_application(record_path: str, request: dict, response: dict) -> None:
@@ -2155,15 +2204,21 @@ def main():
             # Unlink the record only while it still names THIS process: during a
             # colliding startup a successor helper may already have published its
             # own record, and deleting it would orphan a live helper.
+            # The check and the unlink hold the record lock, so a successor's
+            # publish cannot land between them.
             try:
-                existing_record = _read_helper_record(args.record_file)
-            except Exception:
-                existing_record = None
-            if isinstance(existing_record, dict) and existing_record.get("pid") == os.getpid():
-                try:
-                    os.unlink(args.record_file)
-                except FileNotFoundError:
-                    pass
+                with _helper_record_lock(args.record_file):
+                    try:
+                        existing_record = _read_helper_record(args.record_file)
+                    except Exception:
+                        existing_record = None
+                    if isinstance(existing_record, dict) and existing_record.get("pid") == os.getpid():
+                        try:
+                            os.unlink(args.record_file)
+                        except FileNotFoundError:
+                            pass
+            except OSError:
+                pass
         _shutdown_event = None
         _event_loop = None
         loop.close()

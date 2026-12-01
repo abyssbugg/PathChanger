@@ -1,0 +1,170 @@
+"""helper.json updates are serialized across devices, threads and processes (P2-1, R-12).
+
+Loads the real scripts/location_bridge.py and drives its real record functions.
+Run: python3 Tests/python/test_location_bridge_record_lock.py
+"""
+import fcntl
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.dont_write_bytecode = True
+_spec = importlib.util.spec_from_file_location("location_bridge", ROOT / "scripts" / "location_bridge.py")
+lb = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(lb)
+
+
+def request(udid, request_id, lat):
+    return {"cmd": "set_location", "udid": udid, "request_id": request_id,
+            "session_generation": 1, "lat": lat, "lng": 1.0, "connection_type": "USB"}
+
+
+RESPONSE = {"success": True, "actual_channel": "usbmux", "endpoint_class": "direct",
+            "physical_transport": "USB"}
+
+
+def digest(udid):
+    return lb._device_id_digest({"udid": udid})
+
+
+class RecordLockTests(unittest.TestCase):
+    def setUp(self):
+        self._directory = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self._directory.name, "helper.json")
+        lb._write_helper_record(self.path, "/tmp/sock", "token", "helper-id")
+        self._read, self._replace, self._dump = lb._read_helper_record, lb._replace_helper_record, lb.json.dump
+
+    def tearDown(self):
+        lb._read_helper_record, lb._replace_helper_record, lb.json.dump = self._read, self._replace, self._dump
+        self._directory.cleanup()
+
+    def test_two_devices_updating_at_once_keep_both_updates(self):
+        a_read, b_read = threading.Event(), threading.Event()
+        real_read, real_replace = self._read, self._replace
+
+        def read(path):
+            record = real_read(path)
+            (b_read if threading.current_thread().name == "B" else a_read).set()
+            return record
+
+        def replace(path, record):
+            if threading.current_thread().name == "A":
+                # Hold A's write window open until B has read (or 1 s passes, as
+                # it must when a lock keeps B out until A has written).
+                b_read.wait(1.0)
+            real_replace(path, record)
+
+        lb._read_helper_record, lb._replace_helper_record = read, replace
+        errors = []
+
+        def run(udid, request_id, lat):
+            try:
+                lb._record_location_result(self.path, request(udid, request_id, lat), RESPONSE)
+            except Exception as error:  # surfaced below as an assertion
+                errors.append(error)
+
+        a = threading.Thread(target=run, args=("UDID-A", "ra", 10.0), name="A")
+        a.start()
+        self.assertTrue(a_read.wait(2.0), "A never read the record")
+        b = threading.Thread(target=run, args=("UDID-B", "rb", 20.0), name="B")
+        b.start()
+        a.join(5.0)
+        b.join(5.0)
+        self.assertEqual(errors, [])
+        record = real_read(self.path)
+        sessions = {s["device_id_sha256"] for s in record["active_sessions"]}
+        results = {r["request_id"] for r in record["recent_results"]}
+        self.assertEqual(sessions, {digest("UDID-A"), digest("UDID-B")}, "an active session was lost")
+        self.assertEqual(results, {"ra", "rb"}, "a recent result was lost")
+        self.assertEqual(record["helper_id"], "helper-id")
+
+    def test_the_lock_is_a_file_lock_that_another_process_respects(self):
+        self.assertTrue(hasattr(lb, "_helper_record_lock"), "no helper record lock")
+        child = subprocess.Popen(
+            [sys.executable, "-B", "-c",
+             "import importlib.util,sys,time\n"
+             f"s=importlib.util.spec_from_file_location('lb', {str(ROOT / 'scripts' / 'location_bridge.py')!r})\n"
+             "lb=importlib.util.module_from_spec(s); s.loader.exec_module(lb)\n"
+             f"with lb._helper_record_lock({self.path!r}):\n"
+             "    print('held', flush=True); time.sleep(0.8)\n"],
+            stdout=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(child.stdout.readline().strip(), "held")
+            started = time.monotonic()
+            lb._record_location_result(self.path, request("UDID-A", "ra", 10.0), RESPONSE)
+            waited = time.monotonic() - started
+        finally:
+            child.wait(5.0)
+            child.stdout.close()
+        self.assertGreater(waited, 0.4, "the update did not wait for the other process's lock")
+        self.assertEqual(child.returncode, 0)
+
+    def test_every_writer_takes_the_lock(self):
+        self.assertTrue(hasattr(lb, "_helper_record_lock"), "no helper record lock")
+        held = []
+        real_lock = lb._helper_record_lock
+        real_replace = self._replace
+
+        def replace(path, record):
+            probe = os.open(path + ".lock", os.O_RDWR)
+            try:
+                fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                held.append(True)
+            else:
+                fcntl.flock(probe, fcntl.LOCK_UN)
+                held.append(False)
+            finally:
+                os.close(probe)
+            real_replace(path, record)
+
+        lb._replace_helper_record = replace
+        try:
+            lb._record_location_result(self.path, request("UDID-A", "ra", 10.0), RESPONSE)
+            lb._forget_device_sessions(self.path, "UDID-A")
+        finally:
+            lb._helper_record_lock = real_lock
+        self.assertEqual(held, [True, True])
+
+    def test_a_failed_write_leaves_the_previous_record_intact(self):
+        before = Path(self.path).read_bytes()
+
+        def broken_dump(obj, destination, **kwargs):
+            destination.write('{"partial')
+            raise OSError("disk full")
+
+        lb.json.dump = broken_dump
+        with self.assertRaises(OSError):
+            lb._record_location_result(self.path, request("UDID-A", "ra", 10.0), RESPONSE)
+        lb.json.dump = self._dump
+        self.assertEqual(Path(self.path).read_bytes(), before, "the record was written in place")
+        json.loads(before)
+        leftovers = [n for n in os.listdir(self._directory.name) if n.endswith(".tmp")]
+        self.assertEqual(leftovers, [])
+
+    def test_the_lock_file_is_owner_only_and_never_follows_a_symlink(self):
+        self.assertTrue(hasattr(lb, "_helper_record_lock"), "no helper record lock")
+        with lb._helper_record_lock(self.path):
+            pass
+        mode = os.stat(self.path + ".lock").st_mode & 0o777
+        self.assertEqual(mode, 0o600)
+        os.unlink(self.path + ".lock")
+        target = os.path.join(self._directory.name, "target")
+        Path(target).write_text("keep")
+        os.symlink(target, self.path + ".lock")
+        with self.assertRaises(OSError):
+            with lb._helper_record_lock(self.path):
+                pass
+        self.assertEqual(Path(target).read_text(), "keep")
+
+
+if __name__ == "__main__":
+    unittest.main()
