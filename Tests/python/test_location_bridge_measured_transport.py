@@ -123,6 +123,101 @@ class LaneCacheEntries(unittest.TestCase):
         self.assertEqual(conn._service_cache["key"]["physical_transport"], "unknown")
 
 
+class PreferredRsdTransportTruth(unittest.TestCase):
+    """R-11 / P2-2 (owner decision 2026-12-01, option 2): preferred RSD cannot
+    measure its physical transport. A Wi-Fi (Network) request may still use it,
+    which keeps the native remoted tunnel path for iOS 17.0-17.3, but the reply
+    and helper.json report the transport "unknown", never Network. A USB request
+    is refused on the lane before any tunnel opens."""
+
+    BACKENDS = (("NativeRemotedTunnel", "nativeRSD"), ("UserspaceRsdTunnel", "userspaceRSD"))
+
+    def _conn(self, backend, opened):
+        conn = connection()
+        conn._initialized = True
+
+        class Location:
+            async def set(self, lat, lng):
+                pass
+
+            async def clear(self):
+                pass
+
+        @contextlib.asynccontextmanager
+        async def location_module(_):
+            yield Location()
+        conn._location_module = location_module
+        handle_type = type(backend, (), {})
+
+        class Tunnel:
+            def __init__(self):
+                self._handle = handle_type()
+
+            async def aopen(self):
+                opened.append("aopen")
+                return object()
+
+            async def aclose(self):
+                pass
+
+        def factory(**kwargs):
+            opened.append("factory")
+            return Tunnel()
+        conn._preferred_tunnel_factory = factory
+
+        async def lane_down(*args, **kwargs):
+            raise RuntimeError("lane down")
+        conn._open_userspace_tunnel_cli_exact = lane_down
+        conn._open_usbmux_direct = lane_down
+
+        async def wifi_lanes_must_not_run(*args, **kwargs):
+            raise AssertionError("the Wi-Fi lanes ran although preferred RSD served the request")
+        conn._open_wifi_lanes = wifi_lanes_must_not_run
+        return conn
+
+    def _record(self, request, response):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "helper.json")
+            descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(descriptor, "w") as handle:
+                json.dump({}, handle)
+            lb._record_location_result(path, request, response)
+            with open(path) as handle:
+                return json.load(handle)
+
+    def test_a_wifi_request_uses_the_lane_and_every_layer_reports_unknown(self):
+        for backend, channel in self.BACKENDS:
+            with self.subTest(backend=backend):
+                opened = []
+                conn = self._conn(backend, opened)
+                reply = asyncio.run(conn.set_location(1.0, 2.0, "UDID", connection_type="Network"))
+                self.assertIs(reply["success"], True, reply)
+                self.assertIn("aopen", opened, "a Wi-Fi request was refused on preferred RSD")
+                self.assertEqual(reply["actual_channel"], channel)
+                self.assertEqual(reply["physical_transport"], "unknown")
+                cached = conn._service_cache[conn._cache_key("UDID", "Network")]
+                self.assertEqual(cached["physical_transport"], "unknown")
+                self.assertEqual(cached["requested_transport"], "Network")
+                request = {"cmd": "set_location", "udid": "UDID", "request_id": "r1",
+                           "session_generation": 3, "lat": 1.0, "lng": 2.0,
+                           "connection_type": "Network"}
+                record = self._record(request, reply)
+                session = record["active_sessions"][0]
+                self.assertEqual(session["physical_transport"], "unknown")
+                self.assertEqual(session["requested_transport"], "Network")
+                self.assertEqual(record["recent_results"][-1]["physical_transport"], "unknown")
+
+    def test_a_usb_request_is_refused_before_any_tunnel_opens(self):
+        for backend, _channel in self.BACKENDS:
+            with self.subTest(backend=backend):
+                opened = []
+                conn = self._conn(backend, opened)
+                with self.assertRaises(lb.LaneUnsupportedError):
+                    asyncio.run(conn._open_preferred_rsd("UDID", "key", "USB"))
+                self.assertEqual(opened, [], "preferred RSD opened a tunnel for a USB request")
+                self.assertNotIn("key", conn._service_cache)
+
+
 class Replies(unittest.TestCase):
     def _conn_with_entry(self, measured):
         conn = connection()

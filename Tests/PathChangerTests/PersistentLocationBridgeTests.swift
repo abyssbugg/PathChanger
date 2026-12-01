@@ -3358,7 +3358,7 @@ asyncio.run(verify())
                 assert "FutureTunnel" in result["error"]
             else:
                 assert result["actual_channel"] == expected
-                assert result["endpoint_class"] == "remoteServiceDiscovery"
+                assert result["endpoint_class"] == "remoteServiceDiscovery" and result["physical_transport"] == "unknown", result  # R-11: lane transport is never measured
             await connection.close_all()
 
         async def verify():
