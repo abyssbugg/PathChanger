@@ -94,7 +94,7 @@ class DependencyValidator: ObservableObject {
             try await PythonPathResolver.validatePymobiledevice3()
             Logger.info("✅ pymobiledevice3 validation passed", category: .device)
         } catch let error as PythonResolverError {
-            let validationError = mapPmd3Error(error)
+            let validationError = Self.mapPmd3Error(error)
             errors.append(validationError)
             Logger.error("❌ pymobiledevice3 validation failed: \(validationError.message)", category: .device)
         } catch {
@@ -112,7 +112,7 @@ class DependencyValidator: ObservableObject {
         case .pythonNotFound:
             return ValidationError(
                 type: .pythonMissing,
-                message: "Python 3 is not installed",
+                message: "Python \(PythonPathResolver.requiredPythonVersion.major).\(PythonPathResolver.requiredPythonVersion.minor) is not installed",
                 suggestion: PythonPathResolver.python313InstallInstruction
             )
         case .pythonNotExecutable(let path):
@@ -143,7 +143,7 @@ class DependencyValidator: ObservableObject {
     }
 
     /// Map PythonResolverError to ValidationError for pymobiledevice3
-    private func mapPmd3Error(_ error: PythonResolverError) -> ValidationError {
+    nonisolated static func mapPmd3Error(_ error: PythonResolverError) -> ValidationError {
         switch error {
         case .pymobiledevice3NotInstalled:
             return ValidationError(
@@ -161,7 +161,7 @@ class DependencyValidator: ObservableObject {
             return ValidationError(
                 type: .pymobiledevice3Missing,
                 message: "Cannot validate the managed location runtime",
-                suggestion: "Install Homebrew python@3.13, then rebuild the managed runtime"
+                suggestion: PythonPathResolver.python313InstallInstruction
             )
         }
     }

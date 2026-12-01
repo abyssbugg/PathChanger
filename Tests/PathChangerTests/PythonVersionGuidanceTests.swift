@@ -31,7 +31,24 @@ final class PythonVersionGuidanceTests: XCTestCase {
     }
 
     func testMissingPythonGivesTheInstruction() {
-        XCTAssertEqual(DependencyValidator.mapPythonError(.pythonNotFound).suggestion, instruction)
+        let validation = DependencyValidator.mapPythonError(.pythonNotFound)
+        XCTAssertTrue(validation.message.contains("Python 3.13"), validation.message)
+        XCTAssertEqual(validation.suggestion, instruction)
+    }
+
+    /// The runtime check reports the same Python problems; it gives the same instruction.
+    func testRuntimeCheckGivesTheInstructionForPythonProblems() {
+        for error in [PythonResolverError.pythonNotFound, .invalidPythonVersion("3.14.1")] {
+            XCTAssertEqual(DependencyValidator.mapPmd3Error(error).suggestion, instruction, "\(error)")
+        }
+    }
+
+    /// The startup dependency screen shows only ErrorItemView; it must show the instruction.
+    func testDependencyScreenShowsTheInstruction() {
+        let validation = DependencyValidator.mapPythonError(.invalidPythonVersion("3.14.1"))
+        XCTAssertEqual(ErrorItemView(error: validation).suggestionText, instruction)
+        let silent = DependencyValidator.ValidationError(type: .pythonMissing, message: "m", suggestion: "")
+        XCTAssertNil(ErrorItemView(error: silent).suggestionText)
     }
 
     func testNoPython313CandidateGivesTheInstruction() {

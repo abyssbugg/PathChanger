@@ -144,6 +144,11 @@ struct DependencyErrorView: View {
 struct ErrorItemView: View {
     let error: DependencyValidator.ValidationError
 
+    /// P1-2b: what the user should do, shown under the message.
+    var suggestionText: String? {
+        error.suggestion.isEmpty ? nil : error.suggestion
+    }
+
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: errorIcon)
@@ -159,6 +164,14 @@ struct ErrorItemView: View {
                 Text(error.message)
                     .font(.system(size: 12, weight: .regular))
                     .foregroundColor(.gray)
+
+                if let suggestionText {
+                    Text(suggestionText)
+                        .font(.system(size: 12, weight: .regular))
+                        .foregroundColor(.white.opacity(0.85))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
             }
 
             Spacer()
