@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import types
 import unittest
 from pathlib import Path
 
@@ -278,8 +279,11 @@ class SocketWindowTests(unittest.TestCase):
             bound = asyncio.Event()
 
             async def start(*args, **kwargs):
+                # Serving starts only after the lock is released and the socket
+                # that was bound under it is already in place.
+                held["serve"] = self._lock_is_held()
+                held["bound_before_serving"] = os.path.exists(self.socket_path)
                 server = await self.saved_start(*args, **kwargs)
-                held["bind"] = self._lock_is_held()
                 bound.set()
                 return server
 
@@ -294,10 +298,23 @@ class SocketWindowTests(unittest.TestCase):
             lb._shutdown_event.set()
             await asyncio.wait_for(serving, 10.0)
 
+        real_socket = lb.socket
+
+        class SpySocket(real_socket.socket):
+            def bind(spy, address):
+                held["bind"] = self._lock_is_held()
+                super().bind(address)
+
+        lb.socket = types.SimpleNamespace(socket=SpySocket, AF_UNIX=real_socket.AF_UNIX,
+                                          SOCK_STREAM=real_socket.SOCK_STREAM)
         lb._prepare_socket_path, lb._replace_helper_record = prepare, replace
-        with contextlib.redirect_stdout(io.StringIO()):
-            asyncio.run(run())
-        self.assertEqual(held, {"prepare": True, "record": True, "bind": True, "after_ready": False},
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                asyncio.run(run())
+        finally:
+            lb.socket = real_socket
+        self.assertEqual(held, {"prepare": True, "record": True, "bind": True, "serve": False,
+                                "bound_before_serving": True, "after_ready": False},
                          "the socket window ran outside the lock or the lock outlived it")
         self.assertFalse(os.path.exists(self.socket_path), "the helper left its socket behind")
         self.assertFalse(os.path.exists(self.path), "the helper left its record behind")
@@ -317,11 +334,10 @@ class SocketWindowTests(unittest.TestCase):
                 continue
             locked_blocks += 1
             for inner in ast.walk(ast.Module(body=node.body, type_ignores=[])):
-                if isinstance(inner, ast.Await):
-                    call = inner.value
-                    name = ast.unparse(call.func) if isinstance(call, ast.Call) else ast.unparse(call)
-                    if name != "asyncio.start_unix_server":
-                        problems.append(f"line {inner.lineno}: await {name}")
+                # No await at all: the event loop could otherwise run a client
+                # handler that blocks on this same lock.
+                if isinstance(inner, (ast.Await, ast.AsyncWith, ast.AsyncFor)):
+                    problems.append(f"line {inner.lineno}: {ast.unparse(inner)[:60]}")
                 if isinstance(inner, ast.Call):
                     func = inner.func
                     name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")

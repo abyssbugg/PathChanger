@@ -42,6 +42,7 @@ import ipaddress
 import json
 import os
 import signal
+import socket
 import stat
 import sys
 import traceback
@@ -2151,15 +2152,23 @@ async def _serve_unix_socket(
     # cleanup below can tell the successor's live files apart from its own.
     # The record lock covers the whole window, from clearing the socket path
     # until the socket is bound, so the app's locked cleanup never sees this
-    # helper's socket without the record that names it (P2-1c). Nothing here
-    # talks to a device; the lock is released before any client is served.
+    # helper's socket without the record that names it (P2-1c). The bind is
+    # synchronous and nothing here awaits or talks to a device: serving starts
+    # only after the lock is released, so no client handler can run (and block
+    # this event loop on the same lock) while it is held.
     record = _helper_identity_record(socket_path, auth_token, helper_id)
     with _helper_record_lock(record_path):
         _prepare_socket_path(socket_path)
         _replace_helper_record(record_path, record)
-        server = await asyncio.start_unix_server(client_connected, path=socket_path)
-        os.chmod(socket_path, 0o600)
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            listener.bind(socket_path)
+            os.chmod(socket_path, 0o600)
+        except BaseException:
+            listener.close()
+            raise
         bound_socket = os.lstat(socket_path)
+    server = await asyncio.start_unix_server(client_connected, sock=listener)
     sys.stdout.write(json.dumps({
         "ready": True, "transport": "unix_socket", "helper_id": helper_id
     }) + "\n")
