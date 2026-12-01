@@ -434,6 +434,33 @@ final class HelperRecordLockTests: XCTestCase {
         XCTAssertEqual(fileManager.removalsUnderLock["helper.json"], true, "helper.json was deleted without the record lock")
     }
 
+    func testASocketWithNoRecordIsNeverDeleted() throws {
+        let (_, paths) = try makeController()
+        // A successor that has bound but whose record this cleanup cannot see is not
+        // a dead helper's: with no record naming anyone, nothing is deleted.
+        try Data().write(to: paths.socketURL)
+
+        try ManagedLocationHelperController.removeArtifactsUnderRecordLock(
+            paths: paths, fileManager: .default
+        ) { _ in true }
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: paths.socketURL.path), "a socket with no record was deleted")
+    }
+
+    func testTheSocketIsDeletedUnderTheLockOnlyWithTheRecordThatNamesIt() throws {
+        let fileManager = LockProbingFileManager()
+        let (controller, paths) = try makeController(fileManager)
+        fileManager.lockPath = paths.recordURL.path + ".lock"
+        let stale = try writeRecord(paths, pid: try deadPID())
+        try Data().write(to: paths.socketURL)
+
+        try controller.removeStaleArtifacts(ifRecordStillNames: stale)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: paths.socketURL.path), "the dead helper's socket stayed")
+        XCTAssertEqual(fileManager.removalsUnderLock[paths.socketURL.lastPathComponent], true,
+                       "the socket was deleted without the record lock")
+    }
+
     func testASuccessorsRecordIsNeverRemoved() throws {
         let (controller, paths) = try makeController()
         let stale = try writeRecord(paths, pid: try deadPID())

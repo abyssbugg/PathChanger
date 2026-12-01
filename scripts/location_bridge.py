@@ -1759,9 +1759,9 @@ def _sha256_file(path: str) -> str:
     return digest.hexdigest()
 
 
-def _write_helper_record(record_path: str, socket_path: str, auth_token: str, helper_id: str) -> None:
-    """Atomically publish non-secret identity evidence for secure adoption."""
-    record = {
+def _helper_identity_record(socket_path: str, auth_token: str, helper_id: str) -> dict:
+    """Non-secret identity evidence for secure adoption (hashed outside any lock)."""
+    return {
         "protocol_version": 1,
         "helper_id": helper_id,
         "pid": os.getpid(),
@@ -1774,6 +1774,11 @@ def _write_helper_record(record_path: str, socket_path: str, auth_token: str, he
         "active_sessions": [],
         "recent_results": [],
     }
+
+
+def _write_helper_record(record_path: str, socket_path: str, auth_token: str, helper_id: str) -> None:
+    """Atomically publish non-secret identity evidence for secure adoption."""
+    record = _helper_identity_record(socket_path, auth_token, helper_id)
     with _helper_record_lock(record_path):
         _replace_helper_record(record_path, record)
 
@@ -2134,7 +2139,6 @@ async def _serve_unix_socket(
     connection, socket_path: str, auth_token: str, record_path: str, helper_id: str
 ) -> None:
     """Serve authenticated clients until explicit quit or a shutdown signal."""
-    _prepare_socket_path(socket_path)
     clients = set()
 
     async def client_connected(reader, writer):
@@ -2145,10 +2149,17 @@ async def _serve_unix_socket(
     # Publish this helper's identity BEFORE binding the socket: a successor that
     # starts while this one exits writes its record before it binds, so the
     # cleanup below can tell the successor's live files apart from its own.
-    _write_helper_record(record_path, socket_path, auth_token, helper_id)
-    server = await asyncio.start_unix_server(client_connected, path=socket_path)
-    os.chmod(socket_path, 0o600)
-    bound_socket = os.lstat(socket_path)
+    # The record lock covers the whole window, from clearing the socket path
+    # until the socket is bound, so the app's locked cleanup never sees this
+    # helper's socket without the record that names it (P2-1c). Nothing here
+    # talks to a device; the lock is released before any client is served.
+    record = _helper_identity_record(socket_path, auth_token, helper_id)
+    with _helper_record_lock(record_path):
+        _prepare_socket_path(socket_path)
+        _replace_helper_record(record_path, record)
+        server = await asyncio.start_unix_server(client_connected, path=socket_path)
+        os.chmod(socket_path, 0o600)
+        bound_socket = os.lstat(socket_path)
     sys.stdout.write(json.dumps({
         "ready": True, "transport": "unix_socket", "helper_id": helper_id
     }) + "\n")
@@ -2166,11 +2177,24 @@ async def _serve_unix_socket(
             if pending:
                 await asyncio.gather(*tuple(pending), return_exceptions=True)
         _remove_owned_socket(socket_path, bound_socket.st_dev, bound_socket.st_ino)
-        if _helper_record_names(record_path, helper_id):
-            try:
-                os.unlink(record_path)
-            except FileNotFoundError:
-                pass
+        _remove_record_if_names(record_path, helper_id)
+
+
+def _remove_record_if_names(record_path: str, helper_id: str) -> None:
+    """Unlink helper.json only while it still names ``helper_id``.
+
+    The check and the unlink run under the record lock: a successor publishing
+    in between would otherwise lose its record and become unreachable (P2-1c).
+    """
+    try:
+        with _helper_record_lock(record_path):
+            if _helper_record_names(record_path, helper_id):
+                try:
+                    os.unlink(record_path)
+                except FileNotFoundError:
+                    pass
+    except OSError:
+        pass
 
 
 def main():

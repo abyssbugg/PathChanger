@@ -1687,7 +1687,7 @@ final class ManagedLocationHelperController {
     /// under the record lock, so the publish cannot land between it and the delete.
     private func removeArtifacts(ifRecordStillNames stale: ManagedLocationHelperRecord) throws {
         try Self.removeArtifactsUnderRecordLock(paths: paths, fileManager: fileManager) { current in
-            current?.helperID == stale.helperID && current?.pid == stale.pid
+            current.helperID == stale.helperID && current.pid == stale.pid
         }
     }
 
@@ -1696,23 +1696,25 @@ final class ManagedLocationHelperController {
     /// helper's files since `stale` was read (review 2026-11-04 issue 5).
     func removeStaleArtifacts(ifRecordStillNames stale: ManagedLocationHelperRecord) throws {
         try Self.removeArtifactsUnderRecordLock(paths: paths, fileManager: fileManager) { current in
-            current?.helperID == stale.helperID && current?.pid == stale.pid && !Self.processIsAlive(stale.pid)
+            current.helperID == stale.helperID && current.pid == stale.pid && !Self.processIsAlive(stale.pid)
         }
     }
 
     /// The only code that deletes the helper's socket and record: under `HelperRecordLock`
-    /// it re-reads the record (nil when missing or unreadable) and deletes only while
-    /// `shouldRemove` still accepts it.
-    private nonisolated static func removeArtifactsUnderRecordLock(
+    /// it re-reads the record and deletes only while `shouldRemove` still accepts it. With
+    /// no readable record nothing is deleted: the helper holds the same lock from clearing
+    /// its socket path until its record is written, so a socket with no record is never a
+    /// helper this cleanup may judge (P2-1c).
+    nonisolated static func removeArtifactsUnderRecordLock(
         paths: ManagedLocationHelperPaths,
         fileManager: FileManager,
-        onlyIf shouldRemove: (ManagedLocationHelperRecord?) -> Bool
+        onlyIf shouldRemove: (ManagedLocationHelperRecord) -> Bool
     ) throws {
         try HelperRecordLock.withLock(recordURL: paths.recordURL) {
             let current = fileManager.fileExists(atPath: paths.recordURL.path)
                 ? try? loadRecord(paths: paths, fileManager: fileManager)
                 : nil
-            guard shouldRemove(current) else { return }
+            guard let current, shouldRemove(current) else { return }
             // Both socket locations: a helper from before the short-path move left its
             // socket beside the record, and a dead one's file must not block the next
             // launch as an "unsafe existing socket".
@@ -1729,12 +1731,12 @@ final class ManagedLocationHelperController {
         }
     }
 
-    /// Remove the artifacts of a launch that failed to come up. Only while no record
-    /// names a different process: a successor helper may have published its own
-    /// record and socket during the startup polling, and those are not ours to delete.
+    /// Remove the artifacts of a launch that failed to come up. Only while the record
+    /// still names that process: a successor helper may have published its own record
+    /// and socket during the startup polling, and those are not ours to delete.
     private func removeOwnedArtifacts(ownedBy pid: Int32) throws {
         try Self.removeArtifactsUnderRecordLock(paths: paths, fileManager: fileManager) { current in
-            current == nil || current?.pid == pid
+            current.pid == pid
         }
     }
 
