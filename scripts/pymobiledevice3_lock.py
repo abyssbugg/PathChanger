@@ -439,6 +439,29 @@ def probe_check(report_text: str, lock_text: str) -> str:
     return pinned
 
 
+PROBE_LITERAL = re.compile(
+    r'static let pymobiledevice3CapabilityProbeScript = #"""\n(.*?)\n([ \t]*)"""#', re.DOTALL
+)
+
+
+def extract_probe_script(swift_text: str) -> str:
+    """The app's capability probe, from its Swift raw multi-line literal, dedented to the
+    closing delimiter exactly as Swift does (one source for the app and the bump workflow)."""
+    match = PROBE_LITERAL.search(swift_text)
+    if not match:
+        raise CheckError("no pymobiledevice3CapabilityProbeScript probe literal in the Swift source")
+    indent = match.group(2)
+    lines = []
+    for line in match.group(1).split("\n"):
+        if line.startswith(indent):
+            lines.append(line[len(indent):])
+        elif not line.strip():
+            lines.append("")
+        else:
+            raise CheckError("probe literal line is indented less than its closing delimiter")
+    return "\n".join(lines)  # Swift drops the line break before the closing delimiter
+
+
 # --------------------------------------------------------------------- main
 
 def read_allowed(path: Optional[Path]) -> Set[str]:
@@ -468,6 +491,8 @@ def main(argv: Optional[List[str]] = None, fetch: Fetch = http_fetch, now: Optio
         p.add_argument("--emergency-approved", action="store_true")
         if name == "select":
             p.add_argument("--version")
+    p = sub.add_parser("probe-script")
+    p.add_argument("swift", type=Path)
     p = sub.add_parser("probe-check")
     p.add_argument("report", type=Path)
     p.add_argument("lock", type=Path)
@@ -493,6 +518,8 @@ def main(argv: Optional[List[str]] = None, fetch: Fetch = http_fetch, now: Optio
             print(select_version(now, fetch, args.min_age_days, args.version, args.emergency_approved))
         elif args.command == "cutoff":
             print(cutoff_timestamp(now, args.min_age_days, args.emergency_approved))
+        elif args.command == "probe-script":
+            print(extract_probe_script(args.swift.read_text(encoding="utf-8")), end="")
         else:
             print(probe_check(args.report.read_text(encoding="utf-8"), args.lock.read_text(encoding="utf-8")))
     except (CheckError, OSError) as error:

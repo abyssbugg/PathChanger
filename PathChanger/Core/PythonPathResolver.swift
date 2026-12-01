@@ -35,7 +35,7 @@ enum PythonResolverError: Error, LocalizedError {
         case .pymobiledevice3CapabilitiesMissing(let version, let missing):
             return "pymobiledevice3 \(version) is missing required capabilities: \(missing.joined(separator: ", "))"
         case .invalidPythonVersion(let version):
-            return "Python version \(version) is not supported; PathChanger's managed runtime requires Python \(PythonPathResolver.requiredPythonVersion.major).\(PythonPathResolver.requiredPythonVersion.minor)"
+            return "Python version \(version) is not supported; PathChanger's managed runtime requires Python \(PythonPathResolver.requiredPythonVersion.major).\(PythonPathResolver.requiredPythonVersion.minor). \(PythonPathResolver.python313InstallInstruction)"
         }
     }
 
@@ -77,6 +77,14 @@ enum PythonPathResolver {
     /// P1-2 (owner, 2026-11-30): the managed runtime runs Python 3.13 only; patch
     /// releases are allowed. The hashed lock is compiled for this minor version.
     static let requiredPythonVersion = (major: 3, minor: 13)
+
+    /// What to do when no Python 3.13 is available or a runtime runs another version
+    /// (P1-2b, owner 2026-12-01: say exactly what to do, never a vague failure).
+    static var python313InstallInstruction: String {
+        let version = "\(requiredPythonVersion.major).\(requiredPythonVersion.minor)"
+        return "Install Python \(version) (brew install python@\(version), or pyenv install \(version)), "
+            + "then press Install pymobiledevice3."
+    }
 
     static let requiredPymobiledevice3Capabilities: Set<String> = [
         "create_using_tcp",

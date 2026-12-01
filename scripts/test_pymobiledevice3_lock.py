@@ -310,6 +310,137 @@ def run_step(step: str, archs: str, exists: bool):
         return result.returncode
 
 
+BUMP_WORKFLOW = ROOT / ".github" / "workflows" / "pymobiledevice3-bump.yml"
+FAKE_PYTHON = """#!/bin/sh
+echo "$*" >> "$ARGS_LOG"
+case "$2" in
+  select) echo "${FAKE_VERSION:-11.63.1}" ;;
+  cutoff) echo "2026-11-24T00:00:00Z" ;;
+  check-lock) echo "11.49.1" ;;
+esac
+"""
+
+
+def run_script(script: str, env: dict, fakes: dict):
+    """Run a step script under bash -e with fake tools first on PATH; return (rc, recorded argv lines)."""
+    import os
+    import subprocess
+    import tempfile
+    with tempfile.TemporaryDirectory() as work:
+        bindir = Path(work, "bin")
+        bindir.mkdir()
+        for name, body in fakes.items():
+            Path(bindir, name).write_text(body)
+            Path(bindir, name).chmod(0o755)
+        args_log, output = Path(work, "args"), Path(work, "output")
+        args_log.write_text("")
+        full = {"PATH": f"{bindir}:/usr/bin:/bin", "HOME": work, "ARGS_LOG": str(args_log),
+                "GITHUB_OUTPUT": str(output), **env}
+        result = subprocess.run(["/bin/bash", "-e", "-o", "pipefail", "-c", script], env=full, cwd=work,
+                                capture_output=True, text=True, timeout=30, check=False)
+        recorded = args_log.read_text().splitlines()
+        written = output.read_text() if output.exists() else ""
+        return result.returncode, recorded, written
+
+
+def step_script(text: str, name: str):
+    """The `run: |` body of the named step, at any indentation."""
+    match = re.search(r"(?ms)^(\s+)- name: " + re.escape(name) + r"\n(.*?)(?=^\1- name: |\Z)", text)
+    if not match:
+        return None
+    body = re.search(r"(?m)^(\s+)run: \|\n((?:\1  .*\n|\s*\n)+)", match.group(2))
+    if not body:
+        return None
+    indent = len(body.group(1)) + 2
+    return "\n".join(line[indent:] for line in body.group(2).splitlines())
+
+
+def run_blocks(text: str):
+    return re.findall(r"(?m)^(\s+)run: \|\n((?:\1  .*\n|\s*\n)+)", text)
+
+
+def bump_checks():
+    """P1-2b: the weekly bump workflow stays off until the owner enables it, never merges,
+    keeps the 7-day rule, and allows a younger version only with the owner's approval."""
+    exists = BUMP_WORKFLOW.exists()
+    report(exists, "the bump workflow is committed")
+    text = BUMP_WORKFLOW.read_text(encoding="utf-8") if exists else ""
+    found = re.search(r"(?ms)^on:\n(.*?)^permissions:", text)
+    triggers = found.group(1) if found else ""
+    report("  schedule:\n    - cron: " in triggers and "  workflow_dispatch:\n" in triggers,
+           "bump runs weekly and on manual dispatch")
+    report(not re.search(r"(?m)^  (push|pull_request|pull_request_target|workflow_run|release):", triggers),
+           "bump has no other trigger")
+    report(text.count("runs-on:") == 1 and
+           "\n    if: vars.PYMOBILEDEVICE3_BUMP_ENABLED == 'true'\n    runs-on:" in text,
+           "the only job is gated off until the owner sets PYMOBILEDEVICE3_BUMP_ENABLED")
+    report(text.count("if:") == 1, "nothing else in the workflow carries a condition")
+    report(bool(text) and all("${{" not in body for _, body in run_blocks(text)),
+           "no expression is interpolated into a script (inputs reach scripts through env only)")
+    forbidden = [word for word in ("gh pr merge", "--auto", "auto-merge", "automerge", "merge --", "git push origin main",
+                                   "git push origin HEAD:main") if word in text]
+    report(bool(text) and not forbidden, "bump never merges or enables auto-merge", str(forbidden))
+    report("gh pr create" in text, "bump opens a pull request for review")
+    report("permissions:\n  contents: write\n  pull-requests: write\n" in text and "write-all" not in text,
+           "bump asks only for contents and pull-request write")
+    report("uv==0.13.10" in text, "bump uses the same uv as the committed lock")
+    compile_line = next((l for l in text.splitlines() if "uv pip compile" in l), "")
+    report(all(flag in compile_line for flag in ("--universal", "--generate-hashes", "--python-version 3.13",
+                                                   '--exclude-newer "$cutoff"')),
+           "bump compiles a universal hashed 3.13 lock behind the age cutoff", compile_line.strip())
+    install = next((l for l in text.splitlines() if "pip install" in l and "-r scripts/requirements-location.lock" in l), "")
+    report(all(flag in install for flag in ("--isolated", "--require-hashes", "--only-binary :all:")),
+           "bump installs the new lock hash-checked, wheels only", install.strip())
+    for needle, name in [
+        ("pymobiledevice3_lock.py check-lock scripts/requirements-location.lock --in scripts/requirements-location.in",
+         "bump checks the new lock against its input"),
+        ("pymobiledevice3_lock.py verify-pypi scripts/requirements-location.lock --platform macosx_14_0_arm64",
+         "bump verifies the new lock against PyPI"),
+        ("pymobiledevice3_lock.py probe-check", "bump runs the capability probe against the new lock"),
+        ("scripts/run-python-tests.sh", "bump runs the Python tests"),
+    ]:
+        report(needle in text, name)
+
+    select = step_script(text, "Select Version") if text else None
+    report(select is not None, "bump has a Select Version step")
+    if select is None:
+        return
+    fakes = {"python3": FAKE_PYTHON}
+    rc, calls, written = run_script(select, {"GITHUB_EVENT_NAME": "schedule"}, fakes)
+    picks = [c for c in calls if c.split()[1:2] == ["select"]]
+    report(rc == 0 and picks and "--min-age-days 7" in picks[0] and "--emergency-approved" not in " ".join(calls),
+           "a scheduled bump keeps the 7-day minimum age", f"rc={rc} {calls}")
+    report("version=11.63.1" in written, "the selected version is a step output", written)
+    rc, calls, _ = run_script(select, {"GITHUB_EVENT_NAME": "workflow_dispatch", "INPUT_VERSION": "11.63.1",
+                                       "INPUT_EMERGENCY": "yes"}, fakes)
+    report(rc == 0 and "--emergency-approved" not in " ".join(calls) and
+           any("--min-age-days 7" in c and "--version 11.63.1" in c for c in calls),
+           "only the exact word APPROVED lifts the age rule", f"rc={rc} {calls}")
+    rc, calls, _ = run_script(select, {"GITHUB_EVENT_NAME": "workflow_dispatch", "INPUT_VERSION": "11.63.1",
+                                       "INPUT_EMERGENCY": "APPROVED"}, fakes)
+    report(rc == 0 and any("--min-age-days 0 --emergency-approved --version 11.63.1" in c for c in calls),
+           "an owner-approved emergency bump selects the exact version", f"rc={rc} {calls}")
+    rc, calls, _ = run_script(select, {"GITHUB_EVENT_NAME": "workflow_dispatch", "INPUT_EMERGENCY": "APPROVED"}, fakes)
+    report(rc != 0 and not calls, "an emergency bump without an exact version is refused", f"rc={rc} {calls}")
+    rc, calls, _ = run_script(select, {"GITHUB_EVENT_NAME": "schedule", "INPUT_VERSION": "11.63.1",
+                                       "INPUT_EMERGENCY": "APPROVED"}, fakes)
+    report(rc != 0 and not calls, "an emergency bump outside a manual run is refused", f"rc={rc} {calls}")
+
+
+def probe_script_checks():
+    """P1-2b: the bump workflow runs the app's own capability probe, extracted from Swift."""
+    swift = (ROOT / "PathChanger" / "Core" / "PythonPathResolver.swift").read_text(encoding="utf-8")
+    ok, script = outcome(lock.extract_probe_script, swift)
+    report(ok and "import json" in script and "pymobiledevice3" in script and '"""#' not in script,
+           "the probe script is extracted from PythonPathResolver.swift", str(script)[:80])
+    report(ok and not script.startswith(" "), "the extracted probe is dedented like Swift does")
+    fixture = 'x\n    static let pymobiledevice3CapabilityProbeScript = #"""\n    import json\n      print(1)\n    """#\n'
+    expect_ok("a fixture probe is dedented to its closing delimiter", outcome(lock.extract_probe_script, fixture),
+              "import json\n  print(1)")
+    expect_error("a Swift file without the probe is refused", outcome(lock.extract_probe_script, "let x = 1\n"),
+                 "probe")
+
+
 def static_checks():
     scripts = ROOT / "scripts"
     lock_path, in_path = scripts / "requirements-location.lock", scripts / "requirements-location.in"
@@ -357,7 +488,7 @@ def static_checks():
 
 def main() -> int:
     for checks in (lock_checks, marker_checks, wheel_checks, pypi_checks,
-                   select_checks, probe_checks, cli_checks, static_checks):
+                   select_checks, probe_checks, cli_checks, static_checks, bump_checks, probe_script_checks):
         try:
             checks()
         except Exception as error:  # a crashed section counts as one failure

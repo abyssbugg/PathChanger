@@ -148,6 +148,7 @@
 		EEACEE348956865DC775958F /* FileDescriptorLeakTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C87292B0A4C87F93B87D5F59 /* FileDescriptorLeakTests.swift */; };
 		EF19F704CAD104A52687FF9C /* JoystickPolishTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C25BA02F773D381B189E1D1 /* JoystickPolishTests.swift */; };
 		EF6A798B6AF2AA770458B70B /* LocalizationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7624AE8FF0672AB1ABE7A7F3 /* LocalizationTests.swift */; };
+		EF86C85DEA8595A71F0F2B86 /* PythonVersionGuidanceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14D8F5C0EB21E0F2740D3472 /* PythonVersionGuidanceTests.swift */; };
 		F6D1F4AAC3B2EB7026FE2999 /* AppSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B03F2C920F3031835FB6AD0 /* AppSettings.swift */; };
 		F808E8BD8D34A96730D274C1 /* ReliabilityManagerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B51AA0210F42FDAE4C4CBEC /* ReliabilityManagerTests.swift */; };
 		F825E34599E116E4C048EF1B /* RoutePreviewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 706E59786AA5878B70A8A986 /* RoutePreviewTests.swift */; };
@@ -180,6 +181,7 @@
 		0ED2D04A4D28AEF9570F42B8 /* LocationSessionState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocationSessionState.swift; sourceTree = "<group>"; };
 		10BA144F0EFD9E5B0FF46BAC /* StopTravelCardText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StopTravelCardText.swift; sourceTree = "<group>"; };
 		10F58022AF3CC771A8D33AEB /* PersistentLocationBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PersistentLocationBridge.swift; sourceTree = "<group>"; };
+		14D8F5C0EB21E0F2740D3472 /* PythonVersionGuidanceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PythonVersionGuidanceTests.swift; sourceTree = "<group>"; };
 		1A365AADEDF563C8744C0E23 /* RemotePairingAdvertHintTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemotePairingAdvertHintTests.swift; sourceTree = "<group>"; };
 		1C32C189609146072E337C41 /* LocationConnectionArguments.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocationConnectionArguments.swift; sourceTree = "<group>"; };
 		1CF6F112EA75CACD56F3214B /* DevLocationBridgeReceiptTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DevLocationBridgeReceiptTests.swift; sourceTree = "<group>"; };
@@ -547,6 +549,7 @@
 				CBD94E214D8CBEA29F664427 /* PrivilegedTunnelCommandTests.swift */,
 				C393E96BF361BDCCBAD578B3 /* ProcessEnvironmentTests.swift */,
 				5747F7072B9EE61A792EA756 /* PythonPathResolverTests.swift */,
+				14D8F5C0EB21E0F2740D3472 /* PythonVersionGuidanceTests.swift */,
 				986F6319346E583A5E4DEC2B /* RateLimiterTests.swift */,
 				3B51AA0210F42FDAE4C4CBEC /* ReliabilityManagerTests.swift */,
 				1A365AADEDF563C8744C0E23 /* RemotePairingAdvertHintTests.swift */,
@@ -762,6 +765,7 @@
 				8B65B49EBE68A45B73C7DD6B /* PrivilegedTunnelCommandTests.swift in Sources */,
 				3261A7EA6CA0A691FB4FB1E7 /* ProcessEnvironmentTests.swift in Sources */,
 				B9696539DA6A46F883FF016F /* PythonPathResolverTests.swift in Sources */,
+				EF86C85DEA8595A71F0F2B86 /* PythonVersionGuidanceTests.swift in Sources */,
 				B1927611EF3C0A9CCF88B61D /* RateLimiterTests.swift in Sources */,
 				F808E8BD8D34A96730D274C1 /* ReliabilityManagerTests.swift in Sources */,
 				1EF3D7843749486E5438AE2F /* RemotePairingAdvertHintTests.swift in Sources */,

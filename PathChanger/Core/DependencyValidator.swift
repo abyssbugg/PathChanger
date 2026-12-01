@@ -76,7 +76,7 @@ class DependencyValidator: ObservableObject {
             try await PythonPathResolver.validateInstallation()
             Logger.info("✅ Python validation passed", category: .device)
         } catch let error as PythonResolverError {
-            let validationError = mapPythonError(error)
+            let validationError = Self.mapPythonError(error)
             errors.append(validationError)
             Logger.error("❌ Python validation failed: \(validationError.message)", category: .device)
         } catch {
@@ -107,13 +107,13 @@ class DependencyValidator: ObservableObject {
     }
 
     /// Map PythonResolverError to ValidationError for Python
-    private func mapPythonError(_ error: PythonResolverError) -> ValidationError {
+    nonisolated static func mapPythonError(_ error: PythonResolverError) -> ValidationError {
         switch error {
         case .pythonNotFound:
             return ValidationError(
                 type: .pythonMissing,
                 message: "Python 3 is not installed",
-                suggestion: "Install a managed Homebrew Python that meets PathChanger's capability floor; Apple's /usr/bin/python3 is not used"
+                suggestion: PythonPathResolver.python313InstallInstruction
             )
         case .pythonNotExecutable(let path):
             return ValidationError(
@@ -125,7 +125,7 @@ class DependencyValidator: ObservableObject {
             return ValidationError(
                 type: .pythonVersionTooOld,
                 message: "Python version \(version) is not supported; the managed runtime requires Python \(PythonPathResolver.requiredPythonVersion.major).\(PythonPathResolver.requiredPythonVersion.minor)",
-                suggestion: "Rebuild the managed runtime with Install in PathChanger (it uses Python 3.13)"
+                suggestion: PythonPathResolver.python313InstallInstruction
             )
         case .pymobiledevice3NotInstalled:
             return ValidationError(
@@ -216,11 +216,25 @@ class DependencyValidator: ObservableObject {
         }
     }
 
-    private func rebuildManagedRuntime() async throws -> String {
-        guard let bootstrapPython = PythonPathResolver.bootstrapPythonCandidates
-            .first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
-            throw Self.installerError("A pyenv-managed or Homebrew Python 3.13 is required to create the managed runtime")
+    /// The first executable bootstrap candidate (newest pyenv 3.13.x, then Homebrew
+    /// python@3.13); with none, an error that says exactly what to install.
+    nonisolated static func selectBootstrapPython(
+        _ candidates: [String],
+        isExecutable: (String) -> Bool
+    ) throws -> String {
+        guard let python = candidates.first(where: isExecutable) else {
+            throw installerError(
+                "No Python 3.13 was found (pyenv or Homebrew). \(PythonPathResolver.python313InstallInstruction)"
+            )
         }
+        return python
+    }
+
+    private func rebuildManagedRuntime() async throws -> String {
+        let bootstrapPython = try Self.selectBootstrapPython(
+            PythonPathResolver.bootstrapPythonCandidates,
+            isExecutable: { FileManager.default.isExecutableFile(atPath: $0) }
+        )
 
         return try await Self.stagedManagedRuntimeRebuild(
             managedPythonPath: PythonPathResolver.managedPythonPath,
