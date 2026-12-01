@@ -4,7 +4,7 @@ How to install and configure PathChanger.
 
 ## Overview
 
-PathChanger bootstraps and manages its own Python runtime and `pymobiledevice3` installation — you do not install Python packages yourself, and nothing is installed into Apple system Python. The managed runtime lives under `~/Library/Application Support/PathChanger/runtime/` and is built pyenv-first from the newest pyenv Python (Homebrew Python is fallback bootstrap only), with `pymobiledevice3` installed rolling-latest and gated by capability probes.
+PathChanger bootstraps and manages its own Python runtime and `pymobiledevice3` installation — you do not install Python packages yourself, and nothing is installed into Apple system Python. The managed runtime lives under `~/Library/Application Support/PathChanger/runtime/` and is built from the newest pyenv Python 3.13 (Homebrew `python@3.13` is the fallback) and installed only from the tested, hashed lock bundled with the app (exact `pymobiledevice3` pin, wheels only), then checked by capability probes. PathChanger v1 needs an Apple Silicon Mac.
 
 ## System Requirements
 
@@ -65,7 +65,8 @@ To use the Wi-Fi Preferred Connection, prepare the device once over the cable: s
 ### Managed Runtime Missing or Broken
 
 - Open the dependency check (onboarding or the dependency error view) and choose **Install in PathChanger** — the app rebuilds its own managed runtime; do not `pip install` into system Python
-- Homebrew Python may serve as fallback bootstrap only; pyenv is the authority
+- PathChanger needs Python 3.13: install it with `brew install python@3.13` or `pyenv install 3.13`, then choose **Install pymobiledevice3** again
+- If Diagnostics shows "Tested lock" as a warning, the runtime differs from the tested lock; rebuild it the same way
 
 ### Connection or Injection Fails
 

@@ -10,7 +10,7 @@ PathChanger is a macOS application that enables GPS location spoofing on trusted
 
 - **Five user modes**: Teleport, Jump (discrete hops), Two-Spot, Multi-Spot (ordered routes), and Joystick
 - **Held-session spoofing**: an applied coordinate remains active while PathChanger keeps the session open; Stop, Pause, and mode changes hold the spoof — only Clear/Reset ends it
-- **Managed runtime**: the app bootstraps and manages its own Python runtime and pymobiledevice3 installation (pyenv-first, rolling latest); users do not install dependencies into system Python
+- **Managed runtime**: the app bootstraps and manages its own Python runtime and pymobiledevice3 installation (Python 3.13, exact `pymobiledevice3` pin from a hashed lock); users do not install dependencies into system Python
 - **USB and Wi-Fi transports**: the managed helper owns the device connection; a Preferred Connection setting chooses Wi-Fi (default) or USB
 - **Future-compatible iOS support**: runtime capability probes select supported pymobiledevice3 providers without a hard-coded maximum iOS version
 

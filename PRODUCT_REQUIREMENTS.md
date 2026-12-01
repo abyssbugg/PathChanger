@@ -38,6 +38,13 @@ The implementation may reuse shared technical engines. Jump may use discrete tel
 
 The Python dependency is `pymobiledevice3`. “PyMobile3” in informal discussion means `pymobiledevice3`; source, documentation, logs, and tests should use the canonical name.
 
+### 2.4 Platform and Python runtime (owner decisions 2026-11-30)
+
+- **v1 supports Apple Silicon Macs only (D9).** Intel Macs are out of scope; the release build is verified to be arm64 only, and the location runtime lock is verified for `macosx_14_0_arm64`.
+- The managed location runtime uses Python 3.13 only (any patch release) and `pymobiledevice3` pinned exactly, installed only from the tested, hashed lock bundled with the app (`--require-hashes --only-binary :all:`).
+- Without Python 3.13, or with a runtime on another Python, the GUI says exactly what to install. A runtime that differs from the tested lock is reported in Diagnostics as a warning and never blocks location work.
+- Version bumps follow `docs/pymobiledevice3-updates.md`: at least seven days old, proposed as a pull request, merged only by the owner; emergency bumps only with explicit owner approval.
+
 ### 2.3 Location terms
 
 - **Desired location:** the coordinate the user most recently asked PathChanger to maintain.

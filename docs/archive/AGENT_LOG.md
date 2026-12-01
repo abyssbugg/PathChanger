@@ -4,6 +4,28 @@ History retired from `AGENTS.md` per its continuity rule ("retire completed entr
 
 ---
 
+## Retired 2026-12-01 (P1-2 documentation commit, `docs/pr2-p1-2-policy`)
+
+Superseded by the owner's 2026-11-30 pin decision (`AGENTS.md` decision 15). Original wording, verbatim:
+
+### Decision 15 (2026-10-23)
+
+15. **Python dependency policy (owner, 2026-10-23): rolling latest, pyenv authority.** No exact pins and no hash locks for pymobiledevice3; the managed runtime venv is built from the newest pyenv Python ≥ 3.13 (Homebrew python is fallback bootstrap only); installs are `pip install -U pymobiledevice3`; the six-capability probe is the compatibility gate; `pymobiledevice3MinimumVersion` (11.12.5) is a diagnostic floor, not a pin. Swift-side pinning (Sparkle exact) is unchanged.
+
+### Gotcha ledger — Toolchain & build
+
+- **Python policy (owner, 2026-10-23): rolling latest, pyenv authority.** The app executes only its managed venv (`~/Library/Application Support/PathChanger/runtime/location`), built from the newest pyenv Python ≥ 3.13 with `pip install -U pymobiledevice3` (**11.49.1** as of 2026-10-31; previous 11.43.1 runtime preserved at `runtime/location.rollback`). Homebrew Python is fallback bootstrap only; system Pythons are irrelevant to the app. `pymobiledevice3MinimumVersion` (11.12.5) is a diagnostic floor, not a pin (`Core/PythonPathResolver.swift`). Managed runtime is staged/probed/atomically promoted; subprocess env is a strict allowlist (`Core/ProcessEnvironment.swift`, `Core/BoundedProcessRunner.swift` — see Security boundaries).
+
+### Open items
+
+- [x] **Un-pin policy — COMMITTED (merged via `f631141` lineage).** Rolling-latest pymobiledevice3, pyenv-first bootstrap, lock files removed; managed runtime Python 3.13.14 + pymobiledevice3 11.49.1 (previous preserved at `runtime/location.rollback`). Lesson proven twice: rolling-latest CLI argv drift breaks constructed commands — command-shape smoke tests stay part of any runtime-touching change. RETIRED to `docs/archive/AGENT_LOG.md`.
+
+### Project identity — Stack row
+
+| **Stack** | Swift 5.9, SwiftUI, macOS 14+ · Python 3.9+ with `pymobiledevice3` ≥ 6.1.5 · SwiftPM (Sparkle pinned `exact: "2.8.1"`) + XcodeGen-generated Xcode wrapper · FlowDeck for all Apple tooling |
+
+---
+
 ## Retired 2026-11 (l-docs documentation reconciliation lane, `fix/l-docs`)
 
 ### Gotcha ledger — "### Packaging (currently prohibited — fail-open)" section (superseded by "### Packaging & release (post-remediation state)")
