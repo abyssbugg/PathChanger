@@ -140,6 +140,59 @@ jobs:
           -instr-profile=.build/debug/codecov/default.profdata \
           -format=lcov > coverage.lcov
 
+  # P1-4: the Xcode scheme's test action under ReleaseTesting, the configuration the
+  # local FlowDeck gate runs (SwiftPM's `swift test` above builds Debug). Owner decision
+  # 2026-12-01: xcodebuild is allowed inside GitHub workflows because FlowDeck is not
+  # available on runners; the FlowDeck-only rule still binds every local agent command.
+  # It builds the committed PathChanger.xcodeproj as-is (never regenerated here), after
+  # the wrapper parity check. Runners have no managed Python runtime, so the
+  # managed-runtime tests skip; device and privileged tests stay off. Not a device test.
+  # Non-required until its first run passes (owner release checklist).
+  scheme-gate:
+    name: Scheme Gate (ReleaseTesting)
+    runs-on: macos-14
+    timeout-minutes: 40
+    env:
+      PATHCHANGER_RUN_DEVICE_TESTS: "0"
+      PATHCHANGER_RUN_PRIVILEGED_TESTS: "0"
+      PATHCHANGER_MANAGED_RUNTIME_PRESENT: "0"
+      # xcodebuild passes only TEST_RUNNER_-prefixed variables to the test host.
+      TEST_RUNNER_PATHCHANGER_RUN_DEVICE_TESTS: "0"
+      TEST_RUNNER_PATHCHANGER_RUN_PRIVILEGED_TESTS: "0"
+      TEST_RUNNER_PATHCHANGER_MANAGED_RUNTIME_PRESENT: "0"
+
+    steps:
+    - name: Checkout
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        git init "$GITHUB_WORKSPACE"
+        git -C "$GITHUB_WORKSPACE" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+        git -C "$GITHUB_WORKSPACE" config gc.auto 0
+        git -C "$GITHUB_WORKSPACE" config advice.detachedHead false
+        git config --global --add safe.directory "$GITHUB_WORKSPACE"
+        # F-04: credentials via GIT_CONFIG_* env, never -c argv.
+        AUTH_HEADER=$(printf "x-access-token:%s" "$GITHUB_TOKEN" | base64 | tr -d '\n')
+        export GIT_CONFIG_COUNT=1
+        export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+        export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${AUTH_HEADER}"
+        git -C "$GITHUB_WORKSPACE" fetch --no-tags --prune --depth=1 origin "$GITHUB_SHA"
+        git -C "$GITHUB_WORKSPACE" checkout --force FETCH_HEAD
+        unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 AUTH_HEADER
+
+    - name: Validate Xcode Wrapper Parity
+      run: |
+        set -euo pipefail
+        python3 scripts/validate-xcode-wrapper.py
+
+    - name: Test Scheme (ReleaseTesting)
+      run: |
+        set -euo pipefail
+        xcodebuild test -project PathChanger.xcodeproj -scheme PathChanger -configuration ReleaseTesting -destination 'platform=macOS,arch=arm64' -resultBundlePath "$RUNNER_TEMP/SchemeGate.xcresult" CODE_SIGN_IDENTITY=- 2>&1 | tee "$RUNNER_TEMP/scheme-gate.log"
+        echo "Counts (managed-runtime tests are expected to be skipped here):"
+        grep -E "Executed [0-9]+ tests?" "$RUNNER_TEMP/scheme-gate.log" | tail -n 1
+
   lint:
     name: Swift Lint
     runs-on: macos-14

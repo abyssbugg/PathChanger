@@ -26,9 +26,10 @@
 All PRs trigger automated checks (`.github/workflows/ci.yml`):
 - **Config & Lockfile Validation**: release-config coherence, W1 SwiftPM/Xcode-wrapper lockfile convergence, generated-project parity — all required gates
 - **Build**: Debug + Release configurations via `swift build`
-- **Tests**: `swift test --enable-code-coverage` with `PATHCHANGER_RUN_DEVICE_TESTS=0` (device tests stay skipped)
+- **Tests**: `swift test --enable-code-coverage` with `PATHCHANGER_RUN_DEVICE_TESTS=0` (SwiftPM Debug; device tests stay skipped)
+- **Scheme Gate (ReleaseTesting)**: the Xcode scheme's test action under `ReleaseTesting` on the committed project, with device, privileged and managed-runtime tests off. What each gate proves, and what none proves: [docs/test-gates.md](docs/test-gates.md)
 - **Coverage**: `llvm-cov` export to `coverage.lcov` (fails the job on error; no external upload)
-- **Lint**: SwiftLint (`swiftlint lint --quiet`; install and lint failures fail the job)
+- **Lint**: `scripts/lint.sh` (SwiftLint against `.swiftlint-baseline.json`, size rules against `.swiftlint-size-ratchet.json`; install and lint failures fail the job)
 - **Security**: secret-pattern scan, `scripts/check-sensitive-data.py` identity gate, entitlements lint (unsandboxed contract enforced)
 
 ### Review Process
