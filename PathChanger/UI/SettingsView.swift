@@ -16,6 +16,9 @@ struct SettingsView: View {
     /// A USB/Wi-Fi switch that ends a held location, waiting for the user's answer.
     @State private var pendingConnectionChange: ConnectionChoiceChange?
 
+    static let minimumHeight: CGFloat = 360
+    static let idealHeight: CGFloat = 640
+
     var body: some View {
         Form {
             // NEW: Connection Mode Section
@@ -77,6 +80,9 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+        // UI-003: the grouped Form scrolls itself; bound the window's ideal height so the
+        // Settings window opens within the app's minimum window height instead of 1494 pt.
+        .frame(minHeight: SettingsView.minimumHeight, idealHeight: SettingsView.idealHeight, maxHeight: .infinity)
         .navigationTitle("Settings")
         .connectionChoiceConfirmation($pendingConnectionChange, deviceManager: appState.deviceManager)
     }

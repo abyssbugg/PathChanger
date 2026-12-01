@@ -83,7 +83,7 @@ struct OrganicSettingsSheet: View {
             header
             Rectangle().fill(Organic.neutral300).frame(height: 1)
             ContentHuggingLayout {
-                ScrollView {
+                PersistentScrollView {
                     VStack(alignment: .leading, spacing: 22) {
                         appearanceSection
                         connectionSection
@@ -94,7 +94,6 @@ struct OrganicSettingsSheet: View {
                     }
                     .padding(20)
                 }
-                .scrollBounceBehavior(.basedOnSize)
             }
         }
         .background(

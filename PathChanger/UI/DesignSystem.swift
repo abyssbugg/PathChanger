@@ -389,3 +389,62 @@ extension OrganicGroupHeader where Trailing == EmptyView {
         self.init(title: title) { EmptyView() }
     }
 }
+
+// MARK: - Panel scroll view with always-visible scroll bars (UI-002/UI-003)
+
+/// The scroll region of a panel that can overflow (the mode cards and the Settings panel).
+/// Owner decision 2026-12-01: these regions keep a classic, always-visible scroll bar,
+/// overriding the system "show scroll bars when scrolling" preference here only, so an
+/// overflowing panel always shows there is more. `.scrollIndicators(.visible)` alone leaves
+/// the overlay scroller auto-hiding (measured), so an anchor inside the content finds the
+/// backing `NSScrollView` and re-applies the style whenever the system preference changes.
+struct PersistentScrollView<Content: View>: View {
+    private let content: Content
+
+    init(@ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
+
+    var body: some View {
+        ScrollView {
+            content.background(PersistentScrollBarsAnchor())
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .scrollIndicators(.visible)
+    }
+}
+
+private struct PersistentScrollBarsAnchor: NSViewRepresentable {
+    func makeNSView(context: Context) -> AnchorView { AnchorView() }
+    func updateNSView(_ nsView: AnchorView, context: Context) { nsView.apply() }
+
+    final class AnchorView: NSView {
+        private var styleObserver: NSObjectProtocol?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            apply()
+            guard styleObserver == nil, window != nil else { return }
+            styleObserver = NotificationCenter.default.addObserver(
+                forName: NSScroller.preferredScrollerStyleDidChangeNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.apply() }
+            }
+        }
+
+        override func layout() {
+            super.layout()
+            apply()
+        }
+
+        func apply() {
+            guard let scroll = enclosingScrollView else { return }
+            if scroll.scrollerStyle != .legacy { scroll.scrollerStyle = .legacy }
+            if scroll.autohidesScrollers { scroll.autohidesScrollers = false }
+        }
+
+        deinit {
+            if let styleObserver { NotificationCenter.default.removeObserver(styleObserver) }
+        }
+    }
+}

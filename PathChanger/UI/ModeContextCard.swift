@@ -126,7 +126,7 @@ struct ModeContextCard: View {
             // `fixedSize` took the full content height and pushed the footer out of the
             // window; the older `maxHeight: 560` stretched short cards).
             ContentHuggingLayout {
-                ScrollView {
+                PersistentScrollView {
                     VStack(alignment: .leading, spacing: 0) {
                         // Sections in the order a run is set up: where, how to get there,
                         // how fast, what happens at each stop, then the totals.
@@ -157,7 +157,6 @@ struct ModeContextCard: View {
                         notesBlock
                     }
                 }
-                .scrollBounceBehavior(.basedOnSize)
             }
             footer
         }
