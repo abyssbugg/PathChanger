@@ -115,6 +115,7 @@
 		BD59E62F7D189DB681EBDAD1 /* LocationSessionStateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EC7C3867D380A824D359D3F /* LocationSessionStateTests.swift */; };
 		BD6DA3A60796095A04C5B670 /* LocationCoordinateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD27EDD6BC7195035F1D6694 /* LocationCoordinateTests.swift */; };
 		BE3C06A4B507D54ED7F480DE /* DeviceVersionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C5B2AC269C4FF219A045B59 /* DeviceVersionTests.swift */; };
+		BF84C1C9E6F86D2208A3940A /* HelperRecordLock.swift in Sources */ = {isa = PBXBuildFile; fileRef = E6A1E65FD880D1C12859B79C /* HelperRecordLock.swift */; };
 		BF9E5D30F9EE49409B1779E7 /* RoadRouter.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAB63544E103BADE90953D17 /* RoadRouter.swift */; };
 		C2458ABB268ACBA9DF12A2E5 /* LocationInjectorFactoryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 666AEF119F784438F16A4D1F /* LocationInjectorFactoryTests.swift */; };
 		C26444B74F29C0AF2DFDC8B7 /* DependencyValidator.swift in Sources */ = {isa = PBXBuildFile; fileRef = A220D3E5291B39F8E25F46B0 /* DependencyValidator.swift */; };
@@ -302,6 +303,7 @@
 		E450F867756041EB3D45E3A0 /* ConnectionSettingsMigration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionSettingsMigration.swift; sourceTree = "<group>"; };
 		E47F8C9F1A6BEC9472EAF086 /* LocationStatusPresentationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocationStatusPresentationTests.swift; sourceTree = "<group>"; };
 		E694EB21161F2604506242C7 /* LocationInjecting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocationInjecting.swift; sourceTree = "<group>"; };
+		E6A1E65FD880D1C12859B79C /* HelperRecordLock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HelperRecordLock.swift; sourceTree = "<group>"; };
 		E714C119DB1B67F7A0CB290D /* StateManagerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StateManagerTests.swift; sourceTree = "<group>"; };
 		E7C961C7385901C0ECAD9850 /* TunneldManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TunneldManager.swift; sourceTree = "<group>"; };
 		E82755A54AB427267400E6EA /* DeviceCacheTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceCacheTests.swift; sourceTree = "<group>"; };
@@ -443,6 +445,7 @@
 				88D78C1666D06A2CC95C2FED /* DeviceManager.swift */,
 				3E770D046E82792E2CABE4F9 /* DevicePreparationPlanner.swift */,
 				0E310520845BC420D1E96BEF /* DevLocationBridge.swift */,
+				E6A1E65FD880D1C12859B79C /* HelperRecordLock.swift */,
 				1C32C189609146072E337C41 /* LocationConnectionArguments.swift */,
 				E694EB21161F2604506242C7 /* LocationInjecting.swift */,
 				D8CD95DB6B85F3B7C7F24A37 /* LocationInjectorFactory.swift */,
@@ -817,6 +820,7 @@
 				95A32E6BDBC27112934C39DD /* ErrorDialogView.swift in Sources */,
 				B3C46B9BBEADBB58B7D7A486 /* GPXParser.swift in Sources */,
 				C8ADB7B6E7243CCEB14C26C0 /* Geo.swift in Sources */,
+				BF84C1C9E6F86D2208A3940A /* HelperRecordLock.swift in Sources */,
 				9675F86C1BE212A5041F7875 /* IOSVersionHelper.swift in Sources */,
 				708DAB80A76DA9FDDA814759 /* JoystickControlView.swift in Sources */,
 				76318C085D1BC1F8E1C2A011 /* JoystickMovement.swift in Sources */,

@@ -354,3 +354,127 @@ final class PersistentBridgeLifecycleTests: XCTestCase {
         XCTAssertTrue(source.contains("read_task.cancel()"))
     }
 }
+
+/// P2-1 follow-up: the app deletes a dead helper's helper.json only under the same
+/// helper.json.lock the helper's writers take, re-checking the record under the lock, so
+/// a successor's publish can never land between the check and the delete.
+@MainActor
+final class HelperRecordLockTests: XCTestCase {
+    private final class LockProbingFileManager: FileManager {
+        var lockPath = ""
+        private(set) var removalsUnderLock: [String: Bool] = [:]
+
+        override func removeItem(at url: URL) throws {
+            removalsUnderLock[url.lastPathComponent] = Self.lockIsHeld(lockPath)
+            try super.removeItem(at: url)
+        }
+
+        static func lockIsHeld(_ path: String) -> Bool {
+            let descriptor = open(path, O_RDWR | O_CREAT | O_NOFOLLOW, 0o600)
+            guard descriptor >= 0 else { return false }
+            defer { close(descriptor) }
+            if flock(descriptor, LOCK_EX | LOCK_NB) == 0 {
+                flock(descriptor, LOCK_UN)
+                return false
+            }
+            return errno == EWOULDBLOCK
+        }
+    }
+
+    private var root: URL!
+
+    override func setUp() async throws {
+        root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pathchanger-record-lock-\(UUID().uuidString.prefix(8))")
+    }
+
+    override func tearDown() async throws {
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    private func makeController(_ fileManager: FileManager = .default) throws
+        -> (ManagedLocationHelperController, ManagedLocationHelperPaths) {
+        let paths = ManagedLocationHelperPaths(baseDirectory: root)
+        _ = try paths.prepare()
+        let controller = ManagedLocationHelperController(
+            paths: paths, pythonPath: "/usr/bin/false", bridgePath: "/dev/null", fileManager: fileManager
+        )
+        return (controller, paths)
+    }
+
+    private func deadPID() throws -> Int32 {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+        try process.run()
+        process.waitUntilExit()
+        return process.processIdentifier
+    }
+
+    @discardableResult
+    private func writeRecord(_ paths: ManagedLocationHelperPaths, pid: Int32) throws -> ManagedLocationHelperRecord {
+        let record = ManagedLocationHelperRecord(
+            protocolVersion: 1, helperID: UUID(), pid: pid, socketPath: paths.socketURL.path,
+            pythonPath: "/usr/bin/false", pythonSHA256: "0", bridgePath: "/dev/null", bridgeSHA256: "0",
+            tokenSHA256: "0", activeSessions: []
+        )
+        try JSONEncoder().encode(record).write(to: paths.recordURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: paths.recordURL.path)
+        return record
+    }
+
+    func testRemovingADeadHelpersRecordHoldsTheRecordLock() throws {
+        let fileManager = LockProbingFileManager()
+        let (controller, paths) = try makeController(fileManager)
+        fileManager.lockPath = paths.recordURL.path + ".lock"
+        let stale = try writeRecord(paths, pid: try deadPID())
+
+        try controller.removeStaleArtifacts(ifRecordStillNames: stale)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: paths.recordURL.path), "the dead helper's record stayed")
+        XCTAssertEqual(fileManager.removalsUnderLock["helper.json"], true, "helper.json was deleted without the record lock")
+    }
+
+    func testASuccessorsRecordIsNeverRemoved() throws {
+        let (controller, paths) = try makeController()
+        let stale = try writeRecord(paths, pid: try deadPID())
+        let successor = try writeRecord(paths, pid: getpid())
+
+        try controller.removeStaleArtifacts(ifRecordStillNames: stale)
+
+        XCTAssertEqual(try controller.currentRecord(), successor, "a successor's record was removed")
+    }
+
+    func testTheRecordLockNeverFollowsASymlink() throws {
+        let (controller, paths) = try makeController()
+        let stale = try writeRecord(paths, pid: try deadPID())
+        let target = root.appendingPathComponent("lock-target")
+        try Data("keep".utf8).write(to: target)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: target.path)
+        try FileManager.default.createSymbolicLink(
+            atPath: paths.recordURL.path + ".lock", withDestinationPath: target.path
+        )
+
+        XCTAssertThrowsError(try controller.removeStaleArtifacts(ifRecordStillNames: stale))
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: paths.recordURL.path), "deleted through a symlinked lock")
+        XCTAssertEqual(try String(contentsOf: target, encoding: .utf8), "keep")
+    }
+
+    /// Every delete of the record goes through the one function that holds the lock.
+    func testTheRecordIsDeletedOnlyInsideTheLockedRemoval() throws {
+        let source = try String(
+            contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+                .deletingLastPathComponent().appendingPathComponent("PathChanger/Device/PersistentLocationBridge.swift"),
+            encoding: .utf8
+        )
+        let deletion = "removeItem(at: paths.recordURL)"
+        XCTAssertEqual(source.components(separatedBy: deletion).count - 1, 1, "helper.json is deleted in more than one place")
+        guard let deletionRange = source.range(of: deletion),
+              let functionRange = source.range(of: "func ", options: .backwards, range: source.startIndex..<deletionRange.lowerBound) else {
+            return XCTFail("no helper.json deletion found")
+        }
+        let signature = source[functionRange.lowerBound...].prefix(while: { $0 != "(" })
+        XCTAssertEqual(signature, "func removeArtifactsUnderRecordLock", "helper.json is deleted outside the locked removal")
+        XCTAssertTrue(source.contains("try HelperRecordLock.withLock(recordURL: paths.recordURL)"), "the removal does not take the record lock")
+    }
+}

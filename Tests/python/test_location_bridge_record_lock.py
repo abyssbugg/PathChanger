@@ -11,7 +11,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 import unittest
 from pathlib import Path
 
@@ -88,24 +87,48 @@ class RecordLockTests(unittest.TestCase):
 
     def test_the_lock_is_a_file_lock_that_another_process_respects(self):
         self.assertTrue(hasattr(lb, "_helper_record_lock"), "no helper record lock")
-        child = subprocess.Popen(
-            [sys.executable, "-B", "-c",
-             "import importlib.util,sys,time\n"
-             f"s=importlib.util.spec_from_file_location('lb', {str(ROOT / 'scripts' / 'location_bridge.py')!r})\n"
-             "lb=importlib.util.module_from_spec(s); s.loader.exec_module(lb)\n"
-             f"with lb._helper_record_lock({self.path!r}):\n"
-             "    print('held', flush=True); time.sleep(0.8)\n"],
-            stdout=subprocess.PIPE, text=True)
+        # The child wraps its own flock: a refused non-blocking attempt prints
+        # "blocked" before it waits. While this process holds the lock, the
+        # child's first line must be "blocked", never "done". No timing guess.
+        child_source = (
+            "import fcntl, importlib.util, sys\n"
+            f"s = importlib.util.spec_from_file_location('lb', {str(ROOT / 'scripts' / 'location_bridge.py')!r})\n"
+            "lb = importlib.util.module_from_spec(s); s.loader.exec_module(lb)\n"
+            "real = fcntl.flock\n"
+            "def flock(fd, op):\n"
+            "    if op == fcntl.LOCK_EX:\n"
+            "        try:\n"
+            "            real(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+            "            print('acquired', flush=True)\n"
+            "            return\n"
+            "        except BlockingIOError:\n"
+            "            print('blocked', flush=True)\n"
+            "    real(fd, op)\n"
+            "lb.fcntl.flock = flock\n"
+            "request = {'cmd': 'set_location', 'udid': 'UDID-B', 'request_id': 'rb', 'session_generation': 1,\n"
+            "           'lat': 20.0, 'lng': 1.0, 'connection_type': 'USB'}\n"
+            "response = {'success': True, 'actual_channel': 'usbmux', 'endpoint_class': 'direct', 'physical_transport': 'USB'}\n"
+            f"lb._record_location_result({self.path!r}, request, response)\n"
+            "print('done', flush=True)\n"
+        )
+        with lb._helper_record_lock(self.path):
+            child = subprocess.Popen([sys.executable, "-B", "-c", child_source],
+                                     stdout=subprocess.PIPE, text=True)
+            try:
+                first = child.stdout.readline().strip()
+            except BaseException:
+                child.kill()
+                raise
         try:
-            self.assertEqual(child.stdout.readline().strip(), "held")
-            started = time.monotonic()
-            lb._record_location_result(self.path, request("UDID-A", "ra", 10.0), RESPONSE)
-            waited = time.monotonic() - started
+            rest = child.stdout.read().split()
+            child.wait(30.0)
         finally:
-            child.wait(5.0)
             child.stdout.close()
-        self.assertGreater(waited, 0.4, "the update did not wait for the other process's lock")
+        self.assertEqual(first, "blocked", "the other process updated the record while this one held the lock")
+        self.assertEqual(rest, ["done"])
         self.assertEqual(child.returncode, 0)
+        record = self._read(self.path)
+        self.assertEqual([r["request_id"] for r in record["recent_results"]], ["rb"])
 
     def _lock_is_held(self):
         probe = os.open(self.path + ".lock", os.O_RDWR | os.O_CREAT, 0o600)

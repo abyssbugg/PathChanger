@@ -1085,8 +1085,8 @@ final class ManagedLocationHelperController {
             isAlive: { TunnelProcessTerminator.isAlive(pid: pid) }
         )
         Logger.info("[PersistentBridge] Earlier helper PID \(pid): \(outcome)", category: .device)
-        if !TunnelProcessTerminator.isAlive(pid: pid), recordOnDiskStillNames(adopted) {
-            try? removeStaleArtifacts()
+        if !TunnelProcessTerminator.isAlive(pid: pid) {
+            try? removeArtifacts(ifRecordStillNames: adopted)
         }
     }
 
@@ -1216,16 +1216,12 @@ final class ManagedLocationHelperController {
                         guard !processIsAlive(record.pid) else {
                             throw ControllerError.helperFromAnotherBuildStillRunning(record.pid)
                         }
-                        if recordOnDiskStillNames(record) {
-                            try removeStaleArtifacts()
-                        }
+                        try removeArtifacts(ifRecordStillNames: record)
                         replacedHelperRecordAwaitingLaunch = record
                     }
                 }
             } else {
-                if recordOnDiskStillNames(record) {
-                    try removeStaleArtifacts()
-                }
+                try removeArtifacts(ifRecordStillNames: record)
             }
         } else if fileManager.fileExists(atPath: paths.socketURL.path)
                     || fileManager.fileExists(atPath: paths.legacySocketURL.path) {
@@ -1396,7 +1392,7 @@ final class ManagedLocationHelperController {
             }.value
             let record = try loadRecord()
             guard processIsAlive(record.pid) else {
-                try removeStaleArtifacts()
+                try removeArtifacts(ifRecordStillNames: record)
                 return
             }
             if let differences = record.buildDifferences(from: expectation), !differences.isEmpty {
@@ -1462,9 +1458,7 @@ final class ManagedLocationHelperController {
             TunnelProcessTerminator.commandLine(of: pid)
         }).value else {
             if !processIsAlive(pid) {
-                if recordOnDiskStillNames(record) {
-                    try removeStaleArtifacts()
-                }
+                try removeArtifacts(ifRecordStillNames: record)
                 return false
             }
             Logger.error(
@@ -1492,9 +1486,7 @@ final class ManagedLocationHelperController {
                     + "helper; removing the stale record and socket and signalling nothing",
                 category: .device
             )
-            if recordOnDiskStillNames(record) {
-                try removeStaleArtifacts()
-            }
+            try removeArtifacts(ifRecordStillNames: record)
             return false
         }
         // Replaced only when its PathChanger is gone (an orphan, the live 2026-11-03 case).
@@ -1533,9 +1525,7 @@ final class ManagedLocationHelperController {
         guard !processIsAlive(pid) else {
             throw ControllerError.helperFromAnotherBuildStillRunning(pid)
         }
-        if recordOnDiskStillNames(record) {
-            try removeStaleArtifacts()
-        }
+        try removeArtifacts(ifRecordStillNames: record)
         return true
     }
 
@@ -1554,14 +1544,6 @@ final class ManagedLocationHelperController {
     func currentRecord() throws -> ManagedLocationHelperRecord? {
         guard fileManager.fileExists(atPath: paths.recordURL.path) else { return nil }
         return try loadRecord()
-    }
-
-    /// True only while the identity record on disk still names `stale`. The awaits
-    /// above each unlink site let a successor helper publish its own record first;
-    /// deleting the files then would orphan a live helper (F-20).
-    private func recordOnDiskStillNames(_ stale: ManagedLocationHelperRecord) -> Bool {
-        guard let current = try? currentRecord() else { return false }
-        return current.helperID == stale.helperID && current.pid == stale.pid
     }
 
     /// Held sessions listed by a helper whose recorded process is still alive.
@@ -1699,39 +1681,51 @@ final class ManagedLocationHelperController {
         Darwin.kill(pid, 0) == 0 || errno == EPERM
     }
 
-    private func removeStaleArtifacts() throws {
-        try Self.removeStaleArtifacts(paths: paths, fileManager: fileManager)
+    /// Remove the socket and record only while the record on disk still names `stale`.
+    /// The awaits above each unlink site let a successor helper publish its own record
+    /// first; deleting the files then would orphan a live helper (F-20). The check runs
+    /// under the record lock, so the publish cannot land between it and the delete.
+    private func removeArtifacts(ifRecordStillNames stale: ManagedLocationHelperRecord) throws {
+        try Self.removeArtifactsUnderRecordLock(paths: paths, fileManager: fileManager) { current in
+            current?.helperID == stale.helperID && current?.pid == stale.pid
+        }
     }
 
     /// Remove the socket and record of the dead helper `stale` names, on the main actor,
     /// and only while the record on disk still names it: a launch may have written a new
     /// helper's files since `stale` was read (review 2026-11-04 issue 5).
     func removeStaleArtifacts(ifRecordStillNames stale: ManagedLocationHelperRecord) throws {
-        guard let current = try? currentRecord(),
-              current.helperID == stale.helperID,
-              current.pid == stale.pid,
-              !processIsAlive(stale.pid) else {
-            return
+        try Self.removeArtifactsUnderRecordLock(paths: paths, fileManager: fileManager) { current in
+            current?.helperID == stale.helperID && current?.pid == stale.pid && !Self.processIsAlive(stale.pid)
         }
-        try removeStaleArtifacts()
     }
 
-    private nonisolated static func removeStaleArtifacts(
+    /// The only code that deletes the helper's socket and record: under `HelperRecordLock`
+    /// it re-reads the record (nil when missing or unreadable) and deletes only while
+    /// `shouldRemove` still accepts it.
+    private nonisolated static func removeArtifactsUnderRecordLock(
         paths: ManagedLocationHelperPaths,
-        fileManager: FileManager
+        fileManager: FileManager,
+        onlyIf shouldRemove: (ManagedLocationHelperRecord?) -> Bool
     ) throws {
-        // Both socket locations: a helper from before the short-path move left its
-        // socket beside the record, and a dead one's file must not block the next
-        // launch as an "unsafe existing socket".
-        var socketPaths = [paths.socketURL]
-        if paths.legacySocketURL != paths.socketURL {
-            socketPaths.append(paths.legacySocketURL)
-        }
-        for socketURL in socketPaths where fileManager.fileExists(atPath: socketURL.path) {
-            try fileManager.removeItem(at: socketURL)
-        }
-        if fileManager.fileExists(atPath: paths.recordURL.path) {
-            try fileManager.removeItem(at: paths.recordURL)
+        try HelperRecordLock.withLock(recordURL: paths.recordURL) {
+            let current = fileManager.fileExists(atPath: paths.recordURL.path)
+                ? try? loadRecord(paths: paths, fileManager: fileManager)
+                : nil
+            guard shouldRemove(current) else { return }
+            // Both socket locations: a helper from before the short-path move left its
+            // socket beside the record, and a dead one's file must not block the next
+            // launch as an "unsafe existing socket".
+            var socketPaths = [paths.socketURL]
+            if paths.legacySocketURL != paths.socketURL {
+                socketPaths.append(paths.legacySocketURL)
+            }
+            for socketURL in socketPaths where fileManager.fileExists(atPath: socketURL.path) {
+                try fileManager.removeItem(at: socketURL)
+            }
+            if fileManager.fileExists(atPath: paths.recordURL.path) {
+                try fileManager.removeItem(at: paths.recordURL)
+            }
         }
     }
 
@@ -1739,10 +1733,9 @@ final class ManagedLocationHelperController {
     /// names a different process: a successor helper may have published its own
     /// record and socket during the startup polling, and those are not ours to delete.
     private func removeOwnedArtifacts(ownedBy pid: Int32) throws {
-        if let current = try? currentRecord(), current.pid != pid {
-            return
+        try Self.removeArtifactsUnderRecordLock(paths: paths, fileManager: fileManager) { current in
+            current == nil || current?.pid == pid
         }
-        try removeStaleArtifacts()
     }
 
     private nonisolated static func sha256(fileAtPath path: String) throws -> String {
