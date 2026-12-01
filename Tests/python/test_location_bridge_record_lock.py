@@ -107,32 +107,50 @@ class RecordLockTests(unittest.TestCase):
         self.assertGreater(waited, 0.4, "the update did not wait for the other process's lock")
         self.assertEqual(child.returncode, 0)
 
+    def _lock_is_held(self):
+        probe = os.open(self.path + ".lock", os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        else:
+            fcntl.flock(probe, fcntl.LOCK_UN)
+            return False
+        finally:
+            os.close(probe)
+
     def test_every_writer_takes_the_lock(self):
         self.assertTrue(hasattr(lb, "_helper_record_lock"), "no helper record lock")
-        held = []
-        real_lock = lb._helper_record_lock
-        real_replace = self._replace
+        self.assertTrue(hasattr(lb, "_remove_owned_record"), "no shutdown record removal")
+        replaced, read = [], []
+        real_replace, real_read = self._replace, self._read
 
         def replace(path, record):
-            probe = os.open(path + ".lock", os.O_RDWR)
-            try:
-                fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                held.append(True)
-            else:
-                fcntl.flock(probe, fcntl.LOCK_UN)
-                held.append(False)
-            finally:
-                os.close(probe)
+            replaced.append(self._lock_is_held())
             real_replace(path, record)
 
-        lb._replace_helper_record = replace
-        try:
-            lb._record_location_result(self.path, request("UDID-A", "ra", 10.0), RESPONSE)
-            lb._forget_device_sessions(self.path, "UDID-A")
-        finally:
-            lb._helper_record_lock = real_lock
-        self.assertEqual(held, [True, True])
+        def read_record(path):
+            read.append(self._lock_is_held())
+            return real_read(path)
+
+        lb._replace_helper_record, lb._read_helper_record = replace, read_record
+        lb._write_helper_record(self.path, "/tmp/sock", "token", "helper-id")
+        lb._record_location_result(self.path, request("UDID-A", "ra", 10.0), RESPONSE)
+        lb._forget_device_sessions(self.path, "UDID-A")
+        lb._remove_owned_record(self.path)
+        # identity publish, result, forget: three replaces; result, forget, removal: three reads.
+        self.assertEqual(replaced, [True, True, True], "a record write ran without the lock")
+        self.assertEqual(read, [True, True, True], "a read-then-write ran without the lock")
+        self.assertFalse(os.path.exists(self.path), "this helper's record was not removed")
+
+    def test_shutdown_never_removes_another_helpers_record(self):
+        self.assertTrue(hasattr(lb, "_remove_owned_record"), "no shutdown record removal")
+        record = self._read(self.path)
+        record["pid"] = os.getpid() + 100000
+        with lb._helper_record_lock(self.path):
+            self._replace(self.path, record)
+        lb._remove_owned_record(self.path)
+        self.assertTrue(os.path.exists(self.path), "a successor's record was removed")
 
     def test_a_failed_write_leaves_the_previous_record_intact(self):
         before = Path(self.path).read_bytes()
@@ -159,6 +177,8 @@ class RecordLockTests(unittest.TestCase):
         os.unlink(self.path + ".lock")
         target = os.path.join(self._directory.name, "target")
         Path(target).write_text("keep")
+        # Owner-only, so only O_NOFOLLOW (not the mode check) can refuse it.
+        os.chmod(target, 0o600)
         os.symlink(target, self.path + ".lock")
         with self.assertRaises(OSError):
             with lb._helper_record_lock(self.path):

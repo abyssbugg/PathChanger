@@ -1857,6 +1857,27 @@ def _replace_helper_record(record_path: str, record: dict) -> None:
             pass
 
 
+def _remove_owned_record(record_path: str) -> None:
+    """Unlink helper.json only while it still names this process.
+
+    The check and the unlink hold the record lock, so a successor's publish
+    cannot land between them.
+    """
+    try:
+        with _helper_record_lock(record_path):
+            try:
+                existing_record = _read_helper_record(record_path)
+            except Exception:
+                existing_record = None
+            if isinstance(existing_record, dict) and existing_record.get("pid") == os.getpid():
+                try:
+                    os.unlink(record_path)
+                except FileNotFoundError:
+                    pass
+    except OSError:
+        pass
+
+
 def _device_id_digest(request: dict) -> str:
     return hashlib.sha256(request["udid"].encode()).hexdigest()
 
@@ -2204,21 +2225,7 @@ def main():
             # Unlink the record only while it still names THIS process: during a
             # colliding startup a successor helper may already have published its
             # own record, and deleting it would orphan a live helper.
-            # The check and the unlink hold the record lock, so a successor's
-            # publish cannot land between them.
-            try:
-                with _helper_record_lock(args.record_file):
-                    try:
-                        existing_record = _read_helper_record(args.record_file)
-                    except Exception:
-                        existing_record = None
-                    if isinstance(existing_record, dict) and existing_record.get("pid") == os.getpid():
-                        try:
-                            os.unlink(args.record_file)
-                        except FileNotFoundError:
-                            pass
-            except OSError:
-                pass
+            _remove_owned_record(args.record_file)
         _shutdown_event = None
         _event_loop = None
         loop.close()
