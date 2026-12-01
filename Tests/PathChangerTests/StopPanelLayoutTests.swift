@@ -835,3 +835,118 @@ final class PersistentScrollCueTests: XCTestCase {
                                  "the Settings window's ideal height \(ideal.height) must fit the minimum window height")
     }
 }
+
+// MARK: - UI-004: Saved & History lists show a persistent scroller; the card stays inside
+
+@MainActor
+final class SavedPlacesCardLayoutTests: XCTestCase {
+    /// One fixed throwaway suite (never the user's preferences, never a UUID name).
+    private static let suiteName = "PathChangerTests.SavedPlacesCardLayout"
+    private var windows: [NSWindow] = []
+
+    override func tearDown() async throws {
+        windows.forEach { $0.close() }
+        windows = []
+        UserDefaults(suiteName: Self.suiteName)?.removePersistentDomain(forName: Self.suiteName)
+        try await super.tearDown()
+    }
+
+    private func makeManager(favorites: Int = 0, places: Int = 0, recents: Int = 0) -> LocationFavoritesManager {
+        let suite = UserDefaults(suiteName: Self.suiteName)!
+        suite.removePersistentDomain(forName: Self.suiteName)
+        let manager = LocationFavoritesManager(defaults: suite)
+        manager.clearFavorites()
+        let name = "A rather long saved place name that has to truncate in the row"
+        for index in 0..<favorites {
+            manager.addFavorite(name: "\(name) \(index)", coordinate: LocationCoordinate(latitude: 10 + Double(index) * 0.01, longitude: 20))
+        }
+        for index in 0..<places {
+            manager.rememberPlace(name: "\(name) \(index)", coordinate: LocationCoordinate(latitude: -10 - Double(index) * 0.01, longitude: 30))
+        }
+        for index in 0..<recents {
+            manager.recordRecent(name: "\(name) \(index)", coordinate: LocationCoordinate(latitude: 40 + Double(index) * 0.01, longitude: 50))
+        }
+        return manager
+    }
+
+    /// Places the card the way ContentView does (leading/top placement insets in the map area).
+    private func layOut(_ manager: LocationFavoritesManager, tab: SavedTab, mapHeight: CGFloat) async -> (root: NSView, card: CGRect) {
+        var cardFrame = CGRect.zero
+        let host = ZStack(alignment: .topLeading) {
+            Color.clear
+            SavedPlacesCard(favorites: manager, tab: .constant(tab), onSelect: { _, _ in }, onClose: {})
+                .background(GeometryReader { proxy in
+                    Color.clear.preference(key: SavedCardFrameKey.self, value: proxy.frame(in: .named("savedHost")))
+                })
+                .padding(.leading, ModeContextCard.placementInsets.leading)
+                .padding(.top, ModeContextCard.placementInsets.top)
+        }
+        .coordinateSpace(name: "savedHost")
+        .onPreferenceChange(SavedCardFrameKey.self) { cardFrame = $0 }
+        let size = CGSize(width: 600, height: mapHeight)
+        let hosting = NSHostingView(rootView: host)
+        hosting.sizingOptions = []
+        let window = NSWindow(contentRect: NSRect(origin: NSPoint(x: -20_000, y: -20_000), size: size),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let container = NSView(frame: NSRect(origin: .zero, size: size))
+        hosting.frame = container.bounds
+        hosting.autoresizingMask = [.width, .height]
+        container.addSubview(hosting)
+        window.contentView = container
+        windows.append(window)
+        window.setContentSize(size)
+        for _ in 0..<8 {
+            hosting.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+            await Task.yield()
+        }
+        return (container, cardFrame)
+    }
+
+    /// The map area of the smallest window (760 pt minus the 56 pt title bar).
+    private static let minimumMapHeight = WindowLayout.minimumContentSize.height - 56
+
+    private func assertListShowsAPersistentScroller(_ manager: LocationFavoritesManager, tab: SavedTab,
+                                                    file: StaticString = #filePath, line: UInt = #line) async {
+        let layout = await layOut(manager, tab: tab, mapHeight: Self.minimumMapHeight)
+        let overflowing = overflowingScrollViews(in: layout.root)
+        XCTAssertFalse(overflowing.isEmpty, "harness: the \(tab.rawValue) list overflows", file: file, line: line)
+        for scroll in overflowing {
+            XCTAssertFalse(scroll.autohidesScrollers, "\(tab.rawValue): the overflow scroller must not auto-hide; \(describe(scroll))", file: file, line: line)
+            XCTAssertEqual(scroll.scrollerStyle, .legacy, "\(tab.rawValue): the overflow scroller must be the always-visible style; \(describe(scroll))", file: file, line: line)
+        }
+    }
+
+    func testAnOverflowingFavoritesListShowsAPersistentScroller() async {
+        await assertListShowsAPersistentScroller(makeManager(favorites: 50), tab: .favorites)
+    }
+
+    func testAnOverflowingPlacesListShowsAPersistentScroller() async {
+        await assertListShowsAPersistentScroller(makeManager(places: 50), tab: .places)
+    }
+
+    func testAnOverflowingRecentListShowsAPersistentScroller() async {
+        await assertListShowsAPersistentScroller(makeManager(recents: 14), tab: .recent)
+    }
+
+    /// Regression guard (passes on 1cd6de9 by design: UI-004 sizing was not reproduced there):
+    /// the longest list keeps the card inside the map area's bottom inset.
+    func testTheSavedCardStaysInsideTheBottomInsetWithTheLongestList() async {
+        let manager = makeManager(favorites: 50)
+        for height in [Self.minimumMapHeight, Self.minimumMapHeight - 198] {
+            let layout = await layOut(manager, tab: .favorites, mapHeight: height)
+            XCTAssertGreaterThan(layout.card.height, 0, "harness: card measured at \(height)")
+            XCTAssertLessThanOrEqual(layout.card.maxY, height - ModeContextCard.placementInsets.bottom + 0.5,
+                                     "the Saved card \(layout.card) must end inside the bottom inset of a \(height) pt map")
+        }
+    }
+}
+
+private struct SavedCardFrameKey: PreferenceKey {
+    static var defaultValue: CGRect = .zero
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
+        let next = nextValue()
+        if next != .zero { value = next }
+    }
+}

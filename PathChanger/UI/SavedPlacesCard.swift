@@ -14,7 +14,8 @@ enum SavedTab: String, CaseIterable {
 }
 
 struct SavedPlacesCard: View {
-    @ObservedObject private var favorites = LocationFavoritesManager.shared
+    /// Internal (not private) so tests can supply a throwaway manager; production uses `.shared`.
+    @ObservedObject var favorites = LocationFavoritesManager.shared
     @Binding var tab: SavedTab
     let onSelect: (LocationCoordinate, String) -> Void
     let onClose: () -> Void
@@ -81,7 +82,9 @@ struct SavedPlacesCard: View {
             .padding(.horizontal, 11)
             .padding(.bottom, 9)
 
-            ScrollView {
+            // UI-004: the list can overflow (50 favourites / places, 14 recents), so it keeps
+            // an always-visible scroll bar (owner decision 2026-12-01, see PersistentScrollView).
+            PersistentScrollView {
                 VStack(spacing: 5) {
                     if items.isEmpty {
                         Text(emptyText)
