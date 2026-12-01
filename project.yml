@@ -37,6 +37,9 @@ targets:
       # not in the bundle's resource payload (F-21).
       - path: scripts/location_bridge.py
         buildPhase: resources
+      # P1-2: the hashed lock the managed runtime installer reads.
+      - path: scripts/requirements-location.lock
+        buildPhase: resources
     dependencies:
       - package: Sparkle
         product: Sparkle

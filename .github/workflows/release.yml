@@ -197,6 +197,23 @@ jobs:
         set -euo pipefail
         swift build -c release
 
+    - name: Verify Release Architecture
+      # D9 (owner, 2026-11-30): v1 ships for Apple Silicon only. Fail before
+      # anything is signed unless the built executable is exactly arm64.
+      run: |
+        set -euo pipefail
+        EXE="$(swift build -c release --show-bin-path)/PathChanger"
+        if [ ! -f "$EXE" ]; then
+          echo "::error::Built executable not found at $EXE"
+          exit 1
+        fi
+        archs="$(lipo -archs "$EXE")"
+        if [ "$archs" != "arm64" ]; then
+          echo "::error::Release executable architectures are '$archs'; v1 ships for Apple Silicon only (arm64)"
+          exit 1
+        fi
+        echo "Release executable architecture: $archs"
+
     - name: Create Signed App Bundle
       env:
         MACOS_DEVELOPER_ID_APPLICATION: ${{ secrets.MACOS_DEVELOPER_ID_APPLICATION }}

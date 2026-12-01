@@ -9,12 +9,10 @@
 import Foundation
 
 enum ManagedLocationRuntimeContract {
-    static let minimumPythonMajor = 3
-    static let minimumPythonMinor = 13
     static let pythonSnapshotVersion = "3.13"
-    /// Floor, not a pin: the managed runtime installs rolling-latest pymobiledevice3
-    /// (`pip install -U`); this is the oldest version whose capabilities were last verified.
-    /// Owner policy 2026-10-23 — no exact pins, pyenv is the Python authority.
+    /// Diagnostic floor for an existing runtime's probe. The managed runtime itself
+    /// installs the exact pin in the bundled hashed lock (P1-2, owner 2026-11-30;
+    /// replaces the 2026-10-23 rolling-latest policy), and staging refuses anything else.
     static let pymobiledevice3MinimumVersion = "11.12.5"
 }
 
@@ -37,7 +35,7 @@ enum PythonResolverError: Error, LocalizedError {
         case .pymobiledevice3CapabilitiesMissing(let version, let missing):
             return "pymobiledevice3 \(version) is missing required capabilities: \(missing.joined(separator: ", "))"
         case .invalidPythonVersion(let version):
-            return "Python version \(version) is below PathChanger's capability floor (minimum \(ManagedLocationRuntimeContract.minimumPythonMajor).\(ManagedLocationRuntimeContract.minimumPythonMinor))"
+            return "Python version \(version) is not supported; PathChanger's managed runtime requires Python \(PythonPathResolver.requiredPythonVersion.major).\(PythonPathResolver.requiredPythonVersion.minor)"
         }
     }
 
@@ -76,11 +74,9 @@ enum PythonPathResolver {
     private static var _resolvedPath: String?
     private static let cacheLock = NSLock()
 
-    /// Minimum language/runtime floor. Newer Python releases remain eligible.
-    private static let minimumPythonVersion = (
-        major: ManagedLocationRuntimeContract.minimumPythonMajor,
-        minor: ManagedLocationRuntimeContract.minimumPythonMinor
-    )
+    /// P1-2 (owner, 2026-11-30): the managed runtime runs Python 3.13 only; patch
+    /// releases are allowed. The hashed lock is compiled for this minor version.
+    static let requiredPythonVersion = (major: 3, minor: 13)
 
     static let requiredPymobiledevice3Capabilities: Set<String> = [
         "create_using_tcp",
@@ -92,8 +88,7 @@ enum PythonPathResolver {
     ]
 
     static func isSupportedPythonVersion(major: Int, minor: Int) -> Bool {
-        major > minimumPythonVersion.major ||
-            (major == minimumPythonVersion.major && minor >= minimumPythonVersion.minor)
+        major == requiredPythonVersion.major && minor == requiredPythonVersion.minor
     }
 
     static func validatePymobiledevice3Capabilities(
@@ -161,8 +156,8 @@ enum PythonPathResolver {
     )
 
     /// Bootstrap interpreters used only to *create* the managed runtime venv.
-    /// Policy (owner, 2026-10-23): pyenv is the single Python authority — prefer the newest
-    /// pyenv-managed interpreter meeting the capability floor, then fall back to Homebrew.
+    /// Policy: pyenv first (owner, 2026-10-23) — the newest pyenv-managed Python 3.13.x,
+    /// then Homebrew python@3.13. Only 3.13 qualifies (P1-2, owner 2026-11-30).
     /// The app itself still executes only the managed runtime, never these interpreters.
     static func bootstrapPythonCandidates(pyenvRoot: String, homebrewRoots: [String]) -> [String] {
         let versionsDir = URL(fileURLWithPath: pyenvRoot).appendingPathComponent("versions")
@@ -186,7 +181,7 @@ enum PythonPathResolver {
             }
             .map(\.path) ?? []
         let homebrewCandidates = homebrewRoots.flatMap { root in
-            ["\(root)/python@3.13/bin/python3.13", "\(root)/python@3.14/bin/python3.14"]
+            ["\(root)/python@\(requiredPythonVersion.major).\(requiredPythonVersion.minor)/bin/python\(requiredPythonVersion.major).\(requiredPythonVersion.minor)"]
         }
         return pyenvCandidates + homebrewCandidates
     }
@@ -198,12 +193,16 @@ enum PythonPathResolver {
         )
     }
 
-    /// Build a rolling-latest installation command only for the final managed runtime
-    /// or a deterministic sibling staging runtime created for atomic replacement.
+    /// Build the hashed-lock installation command (P1-2) only for the final managed
+    /// runtime or a deterministic sibling staging runtime created for atomic replacement.
+    /// `--require-hashes` makes pip refuse any file whose hash is not in the lock;
+    /// `--only-binary :all:` refuses source builds; `--isolated` ignores user pip
+    /// configuration (index URLs included). `lockPath` must be absolute.
     /// `managedPythonPath` is injectable so the staged-rebuild tests can point the
     /// same policy check at a temporary runtime tree.
     static func pymobiledevice3InstallArguments(
         for pythonPath: String,
+        lockPath: String,
         managedPythonPath: String = PythonPathResolver.managedPythonPath
     ) -> [String] {
         let candidatePython = URL(fileURLWithPath: pythonPath).standardizedFileURL
@@ -214,9 +213,11 @@ enum PythonPathResolver {
             candidateRuntime.lastPathComponent.hasPrefix("location.staging-") &&
             candidatePython.lastPathComponent == "python3" &&
             candidatePython.deletingLastPathComponent().lastPathComponent == "bin"
-        guard candidatePython == managedPython || isStagingRuntime else { return [] }
+        guard candidatePython == managedPython || isStagingRuntime,
+              lockPath.hasPrefix("/") else { return [] }
         return [
-            "-m", "pip", "install", "-U", "pymobiledevice3",
+            "-m", "pip", "install", "--isolated", "--disable-pip-version-check", "--no-input",
+            "--require-hashes", "--only-binary", ":all:", "-r", lockPath
         ]
     }
 

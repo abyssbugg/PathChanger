@@ -124,8 +124,8 @@ class DependencyValidator: ObservableObject {
         case .invalidPythonVersion(let version):
             return ValidationError(
                 type: .pythonVersionTooOld,
-                message: "Python version \(version) is below the capability floor (minimum: \(ManagedLocationRuntimeContract.minimumPythonMajor).\(ManagedLocationRuntimeContract.minimumPythonMinor))",
-                suggestion: "Install a newer managed Homebrew Python runtime"
+                message: "Python version \(version) is not supported; the managed runtime requires Python \(PythonPathResolver.requiredPythonVersion.major).\(PythonPathResolver.requiredPythonVersion.minor)",
+                suggestion: "Rebuild the managed runtime with Install in PathChanger (it uses Python 3.13)"
             )
         case .pymobiledevice3NotInstalled:
             return ValidationError(
@@ -192,8 +192,9 @@ class DependencyValidator: ObservableObject {
         return pythonBroken || pmd3Issue
     }
 
-    /// Rebuild the managed runtime with the latest pymobiledevice3 (owner policy 2026-10-23:
-    /// rolling-latest, pyenv-first bootstrap, no hash lock; capability probe is the gate).
+    /// Rebuild the managed runtime from the bundled hashed lock (P1-2, owner 2026-11-30:
+    /// the tested pymobiledevice3 pin and every transitive dependency, pyenv-first
+    /// Python 3.13 bootstrap). Staging refuses any runtime that differs from the lock.
     func installLatestPymobiledevice3() async {
         validationStatus = .installing
         installProgress = "Preparing the managed location runtime…"
@@ -218,12 +219,13 @@ class DependencyValidator: ObservableObject {
     private func rebuildManagedRuntime() async throws -> String {
         guard let bootstrapPython = PythonPathResolver.bootstrapPythonCandidates
             .first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
-            throw Self.installerError("A pyenv-managed or Homebrew Python 3.13+ is required to create the managed runtime")
+            throw Self.installerError("A pyenv-managed or Homebrew Python 3.13 is required to create the managed runtime")
         }
 
         return try await Self.stagedManagedRuntimeRebuild(
             managedPythonPath: PythonPathResolver.managedPythonPath,
             bootstrapPython: bootstrapPython,
+            lockURL: ManagedRuntimeLock.bundledLockURL,
             runCommand: { executable, arguments, timeout in
                 await self.runInstallerCommand(
                     executable: executable,
@@ -252,6 +254,7 @@ class DependencyValidator: ObservableObject {
     static func stagedManagedRuntimeRebuild(
         managedPythonPath: String,
         bootstrapPython: String,
+        lockURL: URL?,
         runCommand: (String, [String], TimeInterval) async -> BoundedSeparatedProcessResult,
         progress: (String) -> Void
     ) async throws -> String {
@@ -262,6 +265,9 @@ class DependencyValidator: ObservableObject {
         let stagingRuntime = runtimeParent.appendingPathComponent("location.staging-\(UUID().uuidString)")
         let stagingPython = stagingRuntime.appendingPathComponent("bin/python3")
         let rollbackRuntime = runtimeParent.appendingPathComponent("location.rollback")
+
+        // P1-2: read and check the hashed lock before anything runs.
+        let (lock, lockURL) = try loadInstallerLock(lockURL)
 
         try fileManager.createDirectory(at: runtimeParent, withIntermediateDirectories: true)
         let installLock = runtimeParent.appendingPathComponent(".location-install.lock")
@@ -307,12 +313,13 @@ class DependencyValidator: ObservableObject {
 
         let installArguments = PythonPathResolver.pymobiledevice3InstallArguments(
             for: stagingPython.path,
+            lockPath: lockURL.path,
             managedPythonPath: managedPythonPath
         )
         guard !installArguments.isEmpty else {
             throw installerError("Refusing to install outside the managed staging runtime")
         }
-        progress("Installing the latest location dependencies…")
+        progress("Installing the tested location dependencies…")
         output += try requireInstallerSuccess(
             await runCommand(stagingPython.path, installArguments, 600),
             label: "pymobiledevice3 install"
@@ -349,6 +356,13 @@ class DependencyValidator: ObservableObject {
         } catch {
             throw installerError("Staged runtime failed the capability probe: \(error.localizedDescription)")
         }
+        progress("Checking the runtime against the tested lock…")
+        try await verifyStagedRuntimeMatchesLock(
+            lock,
+            probedVersion: report.version,
+            stagingPython: stagingPython.path,
+            runCommand: runCommand
+        )
 
         try [finalRuntime, rollbackRuntime, stagingRuntime].forEach(rejectSymbolicLink)
         if fileManager.fileExists(atPath: rollbackRuntime.path) {
@@ -417,6 +431,50 @@ class DependencyValidator: ObservableObject {
     ) async -> BoundedSeparatedProcessResult {
         await BoundedProcessRunner(timeout: timeout)
             .runSeparatingStreams(executable: executable, arguments: arguments)
+    }
+
+    /// P1-2: the bundled hashed lock, read and parsed before any installer command runs.
+    nonisolated static func loadInstallerLock(_ lockURL: URL?) throws -> (ManagedRuntimeLock, URL) {
+        guard let lockURL else {
+            throw installerError("The app bundle is missing its dependency lock (requirements-location.lock)")
+        }
+        do {
+            return (try ManagedRuntimeLock.parse(String(contentsOf: lockURL, encoding: .utf8)), lockURL)
+        } catch {
+            throw installerError("The dependency lock is unreadable or invalid: \(error)")
+        }
+    }
+
+    /// P1-2 (owner condition 1): the staged runtime must hold exactly the lock — the
+    /// pinned pymobiledevice3 and the exact name and version of every other installed
+    /// distribution — before it may replace the live runtime.
+    static func verifyStagedRuntimeMatchesLock(
+        _ lock: ManagedRuntimeLock,
+        probedVersion: String,
+        stagingPython: String,
+        runCommand: (String, [String], TimeInterval) async -> BoundedSeparatedProcessResult
+    ) async throws {
+        guard probedVersion == lock.pinnedPymobiledevice3Version else {
+            throw installerError(
+                "pymobiledevice3 \(probedVersion) was installed; the lock pins \(lock.pinnedPymobiledevice3Version)"
+            )
+        }
+        let inventoryResult = await runCommand(
+            stagingPython,
+            ["-c", ManagedRuntimeLock.installedDistributionsScript],
+            30
+        )
+        _ = try requireInstallerSuccess(inventoryResult, label: "package inventory")
+        guard let inventoryData = inventoryResult.stdout.data(using: .utf8),
+              let installed = try? JSONDecoder().decode([String: String].self, from: inventoryData) else {
+            throw installerError("The staged runtime's package inventory returned unreadable output")
+        }
+        let differences = lock.differences(installed: installed)
+        guard differences.isEmpty else {
+            throw installerError(
+                "The staged runtime differs from the tested lock: \(differences.joined(separator: "; "))"
+            )
+        }
     }
 
     nonisolated static func installerError(_ message: String) -> NSError {

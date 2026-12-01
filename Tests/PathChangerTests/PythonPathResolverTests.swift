@@ -39,34 +39,47 @@ final class PythonPathResolverTests: XCTestCase {
         XCTAssertNil(PythonPathResolver.resolvePath { _ in false })
     }
 
-    func testManagedInstallUpgradesToRollingLatestPymobiledevice3() {
-        let arguments = PythonPathResolver.pymobiledevice3InstallArguments(
-            for: managedPythonPath
+    private static let bundledLock = "/Applications/PathChanger.app/Contents/Resources/requirements-location.lock"
+
+    /// P1-2 (owner, 2026-11-30): install only the hashed lock, wheels only, isolated
+    /// from user pip configuration. (Replaces the rolling-latest `pip install -U
+    /// pymobiledevice3` check.)
+    func testManagedInstallUsesTheHashedLockWheelsOnly() {
+        XCTAssertEqual(
+            PythonPathResolver.pymobiledevice3InstallArguments(for: managedPythonPath, lockPath: Self.bundledLock),
+            [
+                "-m", "pip", "install", "--isolated", "--disable-pip-version-check", "--no-input",
+                "--require-hashes", "--only-binary", ":all:", "-r", Self.bundledLock
+            ]
         )
-        XCTAssertEqual(arguments, ["-m", "pip", "install", "-U", "pymobiledevice3"])
-        XCTAssertFalse(arguments.contains("--require-hashes"))
-        XCTAssertFalse(arguments.contains("-r"))
-        XCTAssertFalse(arguments.contains("--user"))
-        XCTAssertFalse(arguments.contains("--break-system-packages"))
+        for relative in ["requirements-location.lock", "", "./requirements-location.lock"] {
+            XCTAssertEqual(
+                PythonPathResolver.pymobiledevice3InstallArguments(for: managedPythonPath, lockPath: relative),
+                [],
+                "a non-absolute lock path '\(relative)' must be refused"
+            )
+        }
     }
 
-    func testBootstrapCandidatesPreferNewestPyenvInterpreter() throws {
-        let pyenvRoot = try Self.createTemporaryPyenvRoot(versions: ["3.12.11", "3.13.14", "3.14.1"])
+    /// P1-2: Python 3.13 only (patch updates allowed). (Replaces the test that
+    /// preferred the newest pyenv interpreter, 3.14.1.)
+    func testBootstrapCandidatesUseTheNewestPython313Only() throws {
+        let pyenvRoot = try Self.createTemporaryPyenvRoot(versions: ["3.12.11", "3.13.2", "3.13.14", "3.14.1"])
         let candidates = PythonPathResolver.bootstrapPythonCandidates(
             pyenvRoot: pyenvRoot,
             homebrewRoots: ["/opt/homebrew/opt"]
         )
-        XCTAssertEqual(candidates.first, pyenvRoot + "/versions/3.14.1/bin/python3")
-        XCTAssertTrue(candidates.contains("/opt/homebrew/opt/python@3.13/bin/python3.13"))
+        XCTAssertEqual(candidates, [
+            pyenvRoot + "/versions/3.13.14/bin/python3",
+            pyenvRoot + "/versions/3.13.2/bin/python3",
+            "/opt/homebrew/opt/python@3.13/bin/python3.13"
+        ])
 
-        let belowFloor = try Self.createTemporaryPyenvRoot(versions: ["3.12.11"])
-        let fallback = PythonPathResolver.bootstrapPythonCandidates(
-            pyenvRoot: belowFloor,
-            homebrewRoots: ["/opt/homebrew/opt"]
-        )
-        XCTAssertTrue(
-            fallback.first?.hasPrefix("/opt/homebrew/opt") == true,
-            "Below-floor pyenv versions must fall back to Homebrew"
+        let only314 = try Self.createTemporaryPyenvRoot(versions: ["3.12.11", "3.14.1"])
+        XCTAssertEqual(
+            PythonPathResolver.bootstrapPythonCandidates(pyenvRoot: only314, homebrewRoots: ["/opt/homebrew/opt"]),
+            ["/opt/homebrew/opt/python@3.13/bin/python3.13"],
+            "pyenv without a 3.13 must fall back to Homebrew python@3.13 only"
         )
     }
 
@@ -88,20 +101,26 @@ final class PythonPathResolverTests: XCTestCase {
     func testInstallPlannerRejectsExternalInterpreters() {
         XCTAssertEqual(
             PythonPathResolver.pymobiledevice3InstallArguments(
-                for: "/opt/homebrew/opt/python@3.13/bin/python3.13"
+                for: "/opt/homebrew/opt/python@3.13/bin/python3.13",
+                lockPath: Self.bundledLock
             ),
             []
         )
         XCTAssertEqual(
-            PythonPathResolver.pymobiledevice3InstallArguments(for: "/usr/bin/python3"),
+            PythonPathResolver.pymobiledevice3InstallArguments(for: "/usr/bin/python3", lockPath: Self.bundledLock),
             []
         )
     }
 
-    func testFuturePythonVersionsMeetCapabilityFloor() {
-        XCTAssertTrue(PythonPathResolver.isSupportedPythonVersion(major: 3, minor: 14))
-        XCTAssertTrue(PythonPathResolver.isSupportedPythonVersion(major: 4, minor: 0))
-        XCTAssertFalse(PythonPathResolver.isSupportedPythonVersion(major: 3, minor: 12))
+    /// P1-2: only Python 3.13 is supported. (Replaces the floor test that accepted
+    /// 3.14 and 4.0.)
+    func testOnlyPython313IsSupported() {
+        XCTAssertEqual(PythonPathResolver.requiredPythonVersion.major, 3)
+        XCTAssertEqual(PythonPathResolver.requiredPythonVersion.minor, 13)
+        XCTAssertTrue(PythonPathResolver.isSupportedPythonVersion(major: 3, minor: 13))
+        for (major, minor) in [(3, 12), (3, 14), (4, 0), (4, 13), (2, 13)] {
+            XCTAssertFalse(PythonPathResolver.isSupportedPythonVersion(major: major, minor: minor), "\(major).\(minor)")
+        }
     }
 
     func testFuturePymobiledeviceVersionIsAcceptedWhenCapabilitiesArePresent() throws {

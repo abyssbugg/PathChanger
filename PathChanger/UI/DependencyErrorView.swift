@@ -66,7 +66,7 @@ struct DependencyErrorView: View {
                             .font(.system(size: 14, weight: .semibold))
                             .foregroundColor(.white)
 
-                        Text("This rebuilds PathChanger's managed Python runtime (pyenv-first bootstrap) with the latest pymobiledevice3. Compatible runtimes are accepted by capability probe.")
+                        Text("This rebuilds PathChanger's managed Python 3.13 runtime (pyenv-first bootstrap) from the tested, hash-checked pymobiledevice3 lock shipped with the app.")
                             .font(.system(size: 13, weight: .regular))
                             .foregroundColor(.gray)
 

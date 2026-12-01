@@ -158,6 +158,16 @@ else
     echo -e "${YELLOW}⚠ scripts/location_bridge.py not found${NC}"
 fi
 
+# P1-2: the managed runtime installer reads this hashed lock; without it the
+# app refuses to build its runtime, so a missing lock fails the bundle.
+if [ -f "scripts/requirements-location.lock" ]; then
+    cp "scripts/requirements-location.lock" "$RESOURCES_DIR/requirements-location.lock"
+    echo -e "${GREEN}✓ requirements-location.lock copied${NC}"
+else
+    echo -e "${RED}✗ scripts/requirements-location.lock not found${NC}"
+    exit 1
+fi
+
 # Step 5.7: Copy Organic fonts
 echo -e "${BLUE}Step 5.7: Copying Organic fonts...${NC}"
 mkdir -p "$RESOURCES_DIR/Fonts"

@@ -10,17 +10,24 @@ final class DependencyLockTests: XCTestCase {
             .deletingLastPathComponent()
     }
 
-    func testNoPinnedRequirementArtifactsRemain() throws {
+    /// P1-2 (owner, 2026-11-30): the managed runtime is built from a committed,
+    /// hashed lock under `scripts/`. (Replaces the 2026-10-23 rolling-latest check
+    /// that asserted no lock existed.) Stray repo-root copies stay absent so there
+    /// is exactly one lock.
+    func testLocationLockIsCommittedUnderScriptsOnly() throws {
         for name in ["requirements-location.in", "requirements-location.lock"] {
-            let url = repositoryRoot.appendingPathComponent(name)
+            XCTAssertTrue(
+                FileManager.default.fileExists(atPath: repositoryRoot.appendingPathComponent("scripts/\(name)").path),
+                "scripts/\(name) must be committed"
+            )
             XCTAssertFalse(
-                FileManager.default.fileExists(atPath: url.path),
-                "\(name) must not exist: PathChanger tracks rolling-latest pymobiledevice3 (owner policy 2026-10-23), not a pinned snapshot"
+                FileManager.default.fileExists(atPath: repositoryRoot.appendingPathComponent(name).path),
+                "\(name) must live only under scripts/"
             )
         }
     }
 
-    func testManagedInstallerTracksRollingLatestPymobiledevice3() throws {
+    func testManagedInstallerUsesTheHashedLock() throws {
         let validatorSource = try String(
             contentsOf: repositoryRoot.appendingPathComponent("PathChanger/Core/DependencyValidator.swift"),
             encoding: .utf8
@@ -29,11 +36,11 @@ final class DependencyLockTests: XCTestCase {
             contentsOf: repositoryRoot.appendingPathComponent("PathChanger/Core/PythonPathResolver.swift"),
             encoding: .utf8
         )
-        XCTAssertFalse(validatorSource.contains("requirements-location.lock"), "Installer must not depend on a lock snapshot")
-        XCTAssertFalse(validatorSource.contains("--require-hashes"), "Rolling-latest installs are not hash-locked")
+        XCTAssertTrue(validatorSource.contains("lockURL: ManagedRuntimeLock.bundledLockURL"), "Installer must build from the bundled lock")
         XCTAssertTrue(validatorSource.contains("bootstrapPythonCandidates"), "Installer must use the resolver's bootstrap candidate policy")
         XCTAssertTrue(resolverSource.contains(".pyenv"), "Bootstrap candidates must prefer a pyenv-managed interpreter")
-        XCTAssertFalse(resolverSource.contains("--require-hashes"), "Install arguments must not be hash-locked")
+        XCTAssertTrue(resolverSource.contains("\"--require-hashes\""), "Install arguments must be hash-checked")
+        XCTAssertTrue(resolverSource.contains("\"--only-binary\", \":all:\""), "Install arguments must refuse source builds")
     }
 
     @MainActor
@@ -76,6 +83,7 @@ final class DependencyLockTests: XCTestCase {
         let resources = try XCTUnwrap(Bundle.main.resourceURL)
         for relativePath in [
             "location_bridge.py",
+            "requirements-location.lock",
             "en.lproj/Localizable.strings",
             "ja.lproj/Localizable.strings",
         ] {
@@ -86,6 +94,7 @@ final class DependencyLockTests: XCTestCase {
         }
         for (resource, source) in [
             ("location_bridge.py", "scripts/location_bridge.py"),
+            ("requirements-location.lock", "scripts/requirements-location.lock")
         ] {
             let bundled = resources.appendingPathComponent(resource)
             if FileManager.default.fileExists(atPath: bundled.path) {
@@ -111,7 +120,9 @@ final class DependencyLockTests: XCTestCase {
         XCTAssertFalse(source.contains("lsregister"))
     }
 
-    func testNoLockPackagingRemains() throws {
+    /// P1-2: the app bundle carries the lock the installer reads. (Replaces the
+    /// rolling-latest check that project.yml and the bundler packaged no lock.)
+    func testLocationLockIsPackaged() throws {
         let project = try String(
             contentsOf: repositoryRoot.appendingPathComponent("project.yml"),
             encoding: .utf8
@@ -120,8 +131,8 @@ final class DependencyLockTests: XCTestCase {
             contentsOf: repositoryRoot.appendingPathComponent("build-app-bundle.sh"),
             encoding: .utf8
         )
-        XCTAssertFalse(project.contains("requirements-location"), "project.yml must not package a requirements snapshot")
-        XCTAssertFalse(bundleScript.contains("requirements-location"), "Bundler must not package a requirements snapshot")
+        XCTAssertTrue(project.contains("- path: scripts/requirements-location.lock"), "project.yml must bundle the lock")
+        XCTAssertTrue(bundleScript.contains("scripts/requirements-location.lock"), "Bundler must package the lock")
         XCTAssertTrue(bundleScript.contains("location_bridge.py"), "Bundler must still package the persistent bridge script")
     }
 
@@ -221,12 +232,46 @@ final class ManagedRuntimeStagingTests: XCTestCase {
     /// Scripted installer commands. The `venv` step materializes the staging
     /// interpreter the promote step moves; `pip` and the `-c` probe are canned.
     /// `failingStep` injects a non-zero/timeout outcome at that step.
+    /// The test lock every staging rebuild reads (P1-2): pymobiledevice3 plus one
+    /// transitive dependency, both exact and hashed.
+    private static let lockedPymobiledevice3 = "12.3.4"
+    private static let testLock = """
+    pymobiledevice3==12.3.4 \\
+        --hash=sha256:\(String(repeating: "a", count: 64))
+    six==1.17.0 --hash=sha256:\(String(repeating: "b", count: 64))
+    """
+    private static let matchingInventory = ["pymobiledevice3": "12.3.4", "six": "1.17.0", "pip": "25.3"]
+
+    /// Every command the scripted runner received, in order.
+    private final class CommandLog {
+        var commands: [(executable: String, arguments: [String])] = []
+    }
+
+    private enum LockInput {
+        case text(String)
+        case none
+    }
+
+    private var lockPath: String { runtimeRoot.appendingPathComponent("test-requirements.lock").path }
+
     private func installerRunner(
-        probeVersion: String = "99.0.0",
+        probeVersion: String = ManagedRuntimeStagingTests.lockedPymobiledevice3,
         probeCapabilities: [String]? = nil,
-        failingStep: String? = nil
+        inventory: [String: String] = ManagedRuntimeStagingTests.matchingInventory,
+        failingStep: String? = nil,
+        log: CommandLog? = nil
     ) -> (String, [String], TimeInterval) async -> BoundedSeparatedProcessResult {
-        { _, arguments, _ in
+        { executable, arguments, _ in
+            log?.commands.append((executable, arguments))
+            if arguments == ["-c", ManagedRuntimeLock.installedDistributionsScript] {
+                if failingStep == "inventory" {
+                    return BoundedSeparatedProcessResult(termination: .exited(0), stdout: "not json", stderr: "")
+                }
+                let data = (try? JSONSerialization.data(withJSONObject: inventory)) ?? Data()
+                return BoundedSeparatedProcessResult(
+                    termination: .exited(0), stdout: String(bytes: data, encoding: .utf8) ?? "", stderr: "noise"
+                )
+            }
             if arguments.contains("venv") {
                 if failingStep == "venv" {
                     return BoundedSeparatedProcessResult(termination: .timedOut, stdout: "", stderr: "")
@@ -268,11 +313,18 @@ final class ManagedRuntimeStagingTests: XCTestCase {
     }
 
     private func rebuild(
+        lock: LockInput = .text(ManagedRuntimeStagingTests.testLock),
         runCommand: @escaping (String, [String], TimeInterval) async -> BoundedSeparatedProcessResult
     ) async throws -> String {
-        try await DependencyValidator.stagedManagedRuntimeRebuild(
+        var lockURL: URL?
+        if case .text(let text) = lock {
+            try Data(text.utf8).write(to: URL(fileURLWithPath: lockPath))
+            lockURL = URL(fileURLWithPath: lockPath)
+        }
+        return try await DependencyValidator.stagedManagedRuntimeRebuild(
             managedPythonPath: managedPythonPath,
             bootstrapPython: "/nonexistent/bootstrap/python3",
+            lockURL: lockURL,
             runCommand: runCommand,
             progress: { _ in }
         )
@@ -355,14 +407,95 @@ final class ManagedRuntimeStagingTests: XCTestCase {
                        "interrupted staging debris must be cleaned")
     }
 
-    /// PEP 440 pre-release versions above the floor promote cleanly — the old
-    /// `int(p)` parse crashed on `12.0rc1`.
-    func testStagingProbeAcceptsPreReleaseVersionAboveFloor() async throws {
+    /// P1-2 (owner condition 2, 2026-11-30): a PEP 440 pre-release ABOVE the lock's
+    /// pin is rejected, not promoted. (Replaces the rolling-latest test that promoted
+    /// `12.0rc1` because it sat above the floor.) The floor parse must still not
+    /// crash on the pre-release, so the rejection names the pin.
+    func testStagingProbeRejectsPreReleaseVersionAbovePin() async {
+        await assertRejected(runCommand: installerRunner(probeVersion: "12.4.0rc1"), mentioning: "12.4.0rc1")
+    }
+
+    /// Owner condition 1: exact name and version of EVERY installed package — a
+    /// transitive dependency at another version is rejected.
+    func testStagingRejectsTransitiveDependencyAtAnotherVersion() async {
+        var inventory = Self.matchingInventory
+        inventory["six"] = "1.16.0"
+        await assertRejected(runCommand: installerRunner(inventory: inventory), mentioning: "six 1.16.0")
+    }
+
+    func testStagingRejectsAPackageThatIsNotInTheLock() async {
+        var inventory = Self.matchingInventory
+        inventory["pyusb"] = "1.3.1"
+        await assertRejected(runCommand: installerRunner(inventory: inventory), mentioning: "pyusb 1.3.1")
+    }
+
+    func testStagingRejectsAMissingLockedPackage() async {
+        var inventory = Self.matchingInventory
+        inventory.removeValue(forKey: "six")
+        await assertRejected(runCommand: installerRunner(inventory: inventory), mentioning: "six is missing")
+    }
+
+    func testStagingRejectsAnUnreadableInventory() async {
+        await assertRejected(runCommand: installerRunner(failingStep: "inventory"), mentioning: "inventory")
+    }
+
+    /// pip installs only the hashed lock, wheels only, into the staging python; the
+    /// inventory check runs after the probe and before promotion.
+    func testStagingInstallsTheHashedLockWheelsOnly() async throws {
+        _ = try installLiveRuntimeMarker()
+        let log = CommandLog()
+
+        _ = try await rebuild(runCommand: installerRunner(log: log))
+
+        XCTAssertEqual(try livePythonContents(), "STAGED")
+        let pip = try XCTUnwrap(log.commands.first { $0.arguments.contains("pip") })
+        XCTAssertTrue(pip.executable.hasSuffix("/bin/python3") && pip.executable.contains("location.staging-"), pip.executable)
+        XCTAssertEqual(pip.arguments, [
+            "-m", "pip", "install", "--isolated", "--disable-pip-version-check", "--no-input",
+            "--require-hashes", "--only-binary", ":all:", "-r", lockPath
+        ])
+        XCTAssertEqual(log.commands.count, 4)
+        XCTAssertEqual(log.commands.last?.arguments, ["-c", ManagedRuntimeLock.installedDistributionsScript])
+    }
+
+    /// A missing or invalid lock is refused before any command runs.
+    func testStagingWithoutALockRunsNoCommand() async {
+        let log = CommandLog()
+        await assertRejected(lock: .none, runCommand: installerRunner(log: log), mentioning: "lock")
+        XCTAssertTrue(log.commands.isEmpty, "\(log.commands)")
+    }
+
+    func testStagingWithAnInvalidLockRunsNoCommand() async {
+        let log = CommandLog()
+        await assertRejected(
+            lock: .text("pymobiledevice3>=12.3.4"), runCommand: installerRunner(log: log), mentioning: "lock"
+        )
+        XCTAssertTrue(log.commands.isEmpty, "\(log.commands)")
+    }
+
+    /// Every rejection leaves the live runtime exactly as it was, with no rollback
+    /// and no staging debris.
+    private func assertRejected(
+        lock: LockInput = .text(ManagedRuntimeStagingTests.testLock),
+        runCommand: @escaping (String, [String], TimeInterval) async -> BoundedSeparatedProcessResult,
+        mentioning expected: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async {
         _ = try? installLiveRuntimeMarker()
-
-        _ = try await rebuild(runCommand: installerRunner(probeVersion: "12.0rc1"))
-
-        XCTAssertEqual(try? livePythonContents(), "STAGED")
+        do {
+            _ = try await rebuild(lock: lock, runCommand: runCommand)
+            XCTFail("the rebuild must be rejected", file: file, line: line)
+        } catch {
+            XCTAssertTrue(
+                error.localizedDescription.contains(expected),
+                "\(error.localizedDescription) should mention \(expected)", file: file, line: line
+            )
+        }
+        XCTAssertEqual(try? livePythonContents(), "OLD", file: file, line: line)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: rollbackRuntime.path), file: file, line: line)
+        let siblings = (try? FileManager.default.contentsOfDirectory(atPath: runtimeParent.path)) ?? []
+        XCTAssertFalse(siblings.contains { $0.hasPrefix("location.staging-") }, file: file, line: line)
     }
 
     /// A version below the diagnostic floor fails before promotion even when every

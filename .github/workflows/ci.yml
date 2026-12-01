@@ -66,6 +66,14 @@ jobs:
         set -euo pipefail
         scripts/run-python-tests.sh
 
+    # P1-2: the committed lock pins what its input pins, every entry is exact and
+    # hashed, and every hash and Apple Silicon wheel exists on PyPI (no source builds).
+    - name: Verify Location Lock Against PyPI
+      run: |
+        set -euo pipefail
+        python3 scripts/pymobiledevice3_lock.py check-lock scripts/requirements-location.lock --in scripts/requirements-location.in
+        python3 scripts/pymobiledevice3_lock.py verify-pypi scripts/requirements-location.lock --platform macosx_14_0_arm64
+
   build:
     name: Build & Test
     runs-on: macos-14
