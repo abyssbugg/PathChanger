@@ -110,4 +110,19 @@ final class ManagedRuntimeLockTests: XCTestCase {
         XCTAssertTrue(ManagedRuntimeLock.installedDistributionsScript.contains("importlib.metadata"))
         XCTAssertTrue(ManagedRuntimeLock.installedDistributionsScript.contains("json.dumps"))
     }
+
+    /// Review finding (P1-2a): the same name under the same marker twice made the
+    /// lock ambiguous — `differences` accepted either version. Python `check-lock`
+    /// already refused it; Swift now does too.
+    func testDuplicateRequirementUnderTheSameMarkerIsRejected() {
+        let hash = " --hash=sha256:" + String(repeating: "c", count: 64)
+        let lock = "pymobiledevice3==12.3.4" + hash + "\nsix==1.17.0" + hash + "\nSix==1.16.0" + hash + "\n"
+        XCTAssertThrowsError(try ManagedRuntimeLock.parse(lock)) { error in
+            XCTAssertEqual(error as? ManagedRuntimeLock.ParseError, .duplicateRequirement(line: 3, name: "six"))
+        }
+        let markers = "pymobiledevice3==12.3.4" + hash
+            + "\nsix==1.17.0 ; sys_platform == 'darwin'" + hash
+            + "\nsix==1.16.0 ; sys_platform == 'win32'" + hash + "\n"
+        XCTAssertNoThrow(try ManagedRuntimeLock.parse(markers), "different markers stay allowed")
+    }
 }

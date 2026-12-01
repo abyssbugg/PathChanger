@@ -22,6 +22,7 @@ struct ManagedRuntimeLock: Equatable {
         case notExactPin(line: Int, text: String)
         case missingHash(line: Int, name: String)
         case malformedHash(line: Int)
+        case duplicateRequirement(line: Int, name: String)
         case pymobiledevice3NotPinnedOnce
         case empty
 
@@ -30,6 +31,7 @@ struct ManagedRuntimeLock: Equatable {
             case .notExactPin(let line, let text): return "line \(line): not an exact name==version pin: \(text)"
             case .missingHash(let line, let name): return "line \(line): \(name) has no sha256 hash"
             case .malformedHash(let line): return "line \(line): malformed hash"
+            case .duplicateRequirement(let line, let name): return "line \(line): \(name) is listed twice under the same marker"
             case .pymobiledevice3NotPinnedOnce: return "the lock must pin pymobiledevice3 exactly once, unconditionally"
             case .empty: return "the lock has no requirements"
             }
@@ -93,6 +95,7 @@ struct ManagedRuntimeLock: Equatable {
             pattern: #"^([A-Za-z0-9][A-Za-z0-9._-]*)==([A-Za-z0-9.+!_-]+)\s*(;.*)?$"#
         )
         var requirements: [Requirement] = []
+        var seen = Set<String>()
         for entry in logical {
             let parts = entry.text.components(separatedBy: " --hash=")
             let head = parts[0].trimmingCharacters(in: .whitespaces)
@@ -105,6 +108,11 @@ struct ManagedRuntimeLock: Equatable {
             let name = String(head[nameRange])
             guard parts.count > 1 else { throw ParseError.missingHash(line: entry.line, name: name) }
             try requireSHA256Hashes(parts.dropFirst(), line: entry.line)
+            // Same rule as `check-lock`: one entry per (name, marker), so a version is never ambiguous.
+            let marker = Range(match.range(at: 3), in: head).map { String(head[$0]).trimmingCharacters(in: .whitespaces) } ?? ""
+            guard seen.insert(normalize(name) + "\u{0}" + marker).inserted else {
+                throw ParseError.duplicateRequirement(line: entry.line, name: normalize(name))
+            }
             requirements.append(Requirement(
                 name: normalize(name),
                 version: String(head[versionRange]),
