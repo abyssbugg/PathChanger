@@ -425,13 +425,13 @@ Ad-hoc local signing can support development launch but does not prove Team ID, 
 
 ### Prohibited packaging scripts
 
-While these scripts remain present and their fail-open/destructive behavior remains unremediated, do not execute them:
+These scripts are hardened (all three run under `set -euo pipefail`; `REQUIRE_PRODUCTION_SIGNING=1` makes the bundler's signing and verification fatal; `install.sh` builds and verifies the new bundle before it swaps, with backup and restore), but agents still do not execute them:
 
 - `build-app-bundle.sh`
 - `build.sh`
 - `install.sh`
 
-Known hazards include suppressed signing failures, non-fatal verification, false success reporting, direct `/Applications` mutation, conflicting staged-app expectations, and deletion of generated products. Treat any later removal of this prohibition as a separately verified governance change.
+Why they stay agent-prohibited: `install.sh` replaces the owner's installed `/Applications/PathChanger.app`; `build.sh` and `build-app-bundle.sh` delete and regenerate build products (`build/`, `dist/`, the app bundle) and sign; an ad-hoc bundle proves nothing about Team ID, notarization or Gatekeeper. The supported production path is `.github/workflows/release.yml` under `REQUIRE_PRODUCTION_SIGNING=1`. Treat any later removal of this prohibition as a separately verified governance change.
 
 The current **release** workflows (`release.yml`, `release-validation.yml`) still invoke the unsafe bundler; `ci.yml` was remediated on `main` (2026-10-25) and no longer does. Do not copy workflow commands into an agent workflow and do not treat a CI job as authoritative without inspecting its actual checks and known limitations.
 

@@ -128,9 +128,9 @@ jobs:
         set -euo pipefail
         swift test --enable-code-coverage
 
-    # build-app-bundle.sh is deliberately not invoked here: while it remains
-    # fail-open/destructive it is a prohibited packaging script (CLAUDE.md §10), so CI
-    # must not enforce a bundle path the project forbids.
+    # build-app-bundle.sh is deliberately not invoked here: it is fail-closed now, but it
+    # signs and builds the release bundle, which only release.yml does (production signing
+    # required); agents never run it (CLAUDE.md §10), so CI does not enforce a bundle path.
     # F-22: coverage generation failure now fails the job (the || true is gone).
     - name: Generate Coverage Report
       run: |

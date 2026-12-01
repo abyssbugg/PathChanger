@@ -76,7 +76,9 @@ def main():
                     allowlist.add(line)
     
     md_files = get_tracked_md_files()
-    
+    checked_files = 0
+    checked_links = 0
+
     for md_file in md_files:
         if not should_check_file(md_file):
             continue
@@ -89,18 +91,21 @@ def main():
             content = f.read()
         
         links = extract_links(content, md_file)
-        
+        checked_files += 1
+        checked_links += len(links)
+
         for line_num, target, full_text in links:
             if not resolve_link(md_path, target):
                 entry = f"{md_file}:{line_num} -> {target}"
                 if entry not in allowlist:
                     broken_links.append(entry)
     
-    if broken_links:
-        for link in sorted(broken_links):
-            print(link)
-        return 1
-    return 0
+    for link in sorted(broken_links):
+        print(link)
+    # One summary line on every run, so a passing run leaves positive evidence.
+    print(f"markdown links: {checked_files} files checked, {checked_links} relative links, "
+          f"{len(broken_links)} broken, {len(allowlist)} allowlisted")
+    return 1 if broken_links else 0
 
 if __name__ == "__main__":
     sys.exit(main())

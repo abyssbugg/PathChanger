@@ -181,6 +181,13 @@ CLAUDE.md: d01dce7fabd13d2620c7d97560efe90ec32e2c4c2d03dde2fe2a6928e6d067cb
 PRODUCT_REQUIREMENTS.md: 00899383b436e555d37ebc542d7f29819f83d50cc90ff44f06761e373f459bb4
 ```
 
+Re-recorded 2026-12-01 after the P4-F1b correction of `CLAUDE.md` §10 (packaging scripts are hardened; why agents still never run them; R-08):
+
+```text
+CLAUDE.md: e23c5737b3fd1c8853a8756c9d51fe3f68d20e2ce22948b5907fecb1ddd2b647
+PRODUCT_REQUIREMENTS.md: 00899383b436e555d37ebc542d7f29819f83d50cc90ff44f06761e373f459bb4
+```
+
 - [x] **Step 2: Create a global documentation worktree**
 
 Use the normalized `main` as the base:
