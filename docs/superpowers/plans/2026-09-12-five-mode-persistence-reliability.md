@@ -188,6 +188,13 @@ CLAUDE.md: e23c5737b3fd1c8853a8756c9d51fe3f68d20e2ce22948b5907fecb1ddd2b647
 PRODUCT_REQUIREMENTS.md: 00899383b436e555d37ebc542d7f29819f83d50cc90ff44f06761e373f459bb4
 ```
 
+Re-recorded 2026-12-01 after the P4-F1c correction of `CLAUDE.md` §10 (both release workflows run the fail-closed bundler; the stale "unsafe bundler" sentence is gone; R-08):
+
+```text
+CLAUDE.md: 849c72cdef3285b48df226cfde9d2c94c27effbb9a5a2ca1fb2b936bde667388
+PRODUCT_REQUIREMENTS.md: 00899383b436e555d37ebc542d7f29819f83d50cc90ff44f06761e373f459bb4
+```
+
 - [x] **Step 2: Create a global documentation worktree**
 
 Use the normalized `main` as the base:

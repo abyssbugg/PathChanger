@@ -129,8 +129,10 @@ jobs:
         swift test --enable-code-coverage
 
     # build-app-bundle.sh is deliberately not invoked here: it is fail-closed now, but it
-    # signs and builds the release bundle, which only release.yml does (production signing
-    # required); agents never run it (CLAUDE.md §10), so CI does not enforce a bundle path.
+    # builds and signs the release bundle, which only the two release workflows do, both
+    # under REQUIRE_PRODUCTION_SIGNING=1 with a Developer ID identity (release.yml publishes;
+    # release-validation.yml is the manual validation drill); agents never run it
+    # (CLAUDE.md §10), so CI does not enforce a bundle path.
     # F-22: coverage generation failure now fails the job (the || true is gone).
     - name: Generate Coverage Report
       run: |
