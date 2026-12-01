@@ -39,6 +39,7 @@
 		3E20FE9BA65A334EF17B8324 /* RouteInterpolatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94011219CD024F1686B7D39F /* RouteInterpolatorTests.swift */; };
 		3FD11ED2475492BA41285369 /* SimulationTypes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38BB7E490DFFCFE40EED55CD /* SimulationTypes.swift */; };
 		40408798BBDE315942F446E0 /* DevLocationBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E310520845BC420D1E96BEF /* DevLocationBridge.swift */; };
+		4390BFB560991288EA852E7D /* ScrollCueLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C749BBCADE879D15E8E49DA /* ScrollCueLayoutTests.swift */; };
 		446983A9E2D848B8FC244CDE /* ConnectionSettingsMigrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 03388138021801A46DC41355 /* ConnectionSettingsMigrationTests.swift */; };
 		4825F2E4696AC50F9DF1B46C /* TunnelHealthMonitorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C74C7D0AE8568059EDFE862 /* TunnelHealthMonitorTests.swift */; };
 		487FDDB005A7849E4D93CAFF /* ArgumentSanitizerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3728FC3F30EB53874CDDEBCF /* ArgumentSanitizerTests.swift */; };
@@ -255,6 +256,7 @@
 		8BFBBD50A80562870376A2E7 /* TunneldManagerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TunneldManagerTests.swift; sourceTree = "<group>"; };
 		8C11D5D9B39AA519C503106D /* Documentation.docc */ = {isa = PBXFileReference; lastKnownFileType = folder.documentationcatalog; path = Documentation.docc; sourceTree = "<group>"; };
 		8C5B2AC269C4FF219A045B59 /* DeviceVersionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceVersionTests.swift; sourceTree = "<group>"; };
+		8C749BBCADE879D15E8E49DA /* ScrollCueLayoutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScrollCueLayoutTests.swift; sourceTree = "<group>"; };
 		8E570F995785AC29A4CE6BAF /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		94011219CD024F1686B7D39F /* RouteInterpolatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RouteInterpolatorTests.swift; sourceTree = "<group>"; };
 		953D6EF30ABE7CAC43D61DE5 /* SimulationStateManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SimulationStateManager.swift; sourceTree = "<group>"; };
@@ -560,6 +562,7 @@
 				94011219CD024F1686B7D39F /* RouteInterpolatorTests.swift */,
 				08B9F8CB9F21842324AC2C40 /* RouteLibraryPersistenceTests.swift */,
 				706E59786AA5878B70A8A986 /* RoutePreviewTests.swift */,
+				8C749BBCADE879D15E8E49DA /* ScrollCueLayoutTests.swift */,
 				36CC5BD1CF57E55192F717B6 /* SimulationEngineTests.swift */,
 				E2ED4762EB57BD0AA4292A08 /* SimulationPlannerTests.swift */,
 				E714C119DB1B67F7A0CB290D /* StateManagerTests.swift */,
@@ -776,6 +779,7 @@
 				3E20FE9BA65A334EF17B8324 /* RouteInterpolatorTests.swift in Sources */,
 				CF1D1153912ABCCB529B2FEA /* RouteLibraryPersistenceTests.swift in Sources */,
 				F825E34599E116E4C048EF1B /* RoutePreviewTests.swift in Sources */,
+				4390BFB560991288EA852E7D /* ScrollCueLayoutTests.swift in Sources */,
 				7F15CA3E0E06A432171099F8 /* SimulationEngineTests.swift in Sources */,
 				648D7CA000A33E1E81BCE958 /* SimulationPlannerTests.swift in Sources */,
 				902C9F465A9AEE515A1204D3 /* StateManagerTests.swift in Sources */,
