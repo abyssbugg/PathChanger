@@ -358,7 +358,6 @@ final class LocationSessionRecoveryTests: XCTestCase {
     func testTypedLossSourcesPauseMovementAndPreserveDesiredTruth() throws {
         let events: [LocationSessionLossEvent] = [
             .bridgeTerminated(exitCode: 9),
-            .heldProcessExited,
             .tunnelHealthLost,
             .selectedDeviceLost(stableDeviceID: "device-stable"),
             .endpointReplaced,

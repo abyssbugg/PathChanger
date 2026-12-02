@@ -34,7 +34,6 @@ enum LocationSessionTransitionError: Error, Equatable {
 
 enum LocationSessionLossEvent: Equatable, Sendable {
   case bridgeTerminated(exitCode: Int32)
-  case heldProcessExited
   case tunnelHealthLost
   case tunnelStoppedByUser
   case selectedDeviceLost(stableDeviceID: String)
@@ -44,7 +43,6 @@ enum LocationSessionLossEvent: Equatable, Sendable {
   var reason: String {
     switch self {
     case .bridgeTerminated(let exitCode): return "Location bridge terminated (exit \(exitCode))"
-    case .heldProcessExited: return "Held location process exited"
     case .tunnelHealthLost: return "Tunnel health lost"
     case .tunnelStoppedByUser: return "Tunnel stopped"
     case .selectedDeviceLost: return "Selected device lost"
@@ -60,7 +58,7 @@ enum LocationSessionLossEvent: Equatable, Sendable {
     switch self {
     case .tunnelStoppedByUser, .appCancelled:
       return false
-    case .bridgeTerminated, .heldProcessExited, .tunnelHealthLost, .selectedDeviceLost, .endpointReplaced:
+    case .bridgeTerminated, .tunnelHealthLost, .selectedDeviceLost, .endpointReplaced:
       return true
     }
   }

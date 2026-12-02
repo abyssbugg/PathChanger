@@ -671,7 +671,7 @@ final class DevLocationBridgeReceiptTests: XCTestCase {
     /// tell "nothing held here" from a Clear the helper failed, and it is thrown before
     /// anything reaches the helper (no helper is running in this test host).
     func testAClearOfASessionThisMacDoesNotHoldIsTypedAndNeverReachesTheHelper() async throws {
-        let bridge = DevLocationBridge(pythonExecutablePath: "/usr/bin/false")
+        let bridge = DevLocationBridge()
         let deviceID = "00008130-0011223344556677"
         let target = LocationInjectionTarget(stableDeviceID: deviceID, transport: .usb)
         func identity(_ generation: UInt64) -> LocationSessionIdentity {

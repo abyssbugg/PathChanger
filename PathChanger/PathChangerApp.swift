@@ -1384,7 +1384,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
                 let events = await locationBridge.events()
                 for await event in events {
                     guard !Task.isCancelled else { break }
-                    await self?.handleLocationBridgeEvent(event, heldSubprocessSource: true)
+                    await self?.handleLocationBridgeEvent(event)
                 }
             }
         }
@@ -1392,7 +1392,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
             let events = await sessionCoordinator.events()
             for await event in events {
                 guard !Task.isCancelled else { break }
-                await self?.handleLocationBridgeEvent(event, heldSubprocessSource: false)
+                await self?.handleLocationBridgeEvent(event)
             }
         }
 
@@ -3498,24 +3498,17 @@ class AppState: ObservableObject, LocationTerminationHandling {
     }
 
     func submitLocationBridgeEvent(_ event: LocationBridgeEvent) {
-        handleLocationBridgeEvent(event, heldSubprocessSource: false)
+        handleLocationBridgeEvent(event)
     }
 
-    private func handleLocationBridgeEvent(
-        _ event: LocationBridgeEvent,
-        heldSubprocessSource: Bool
-    ) {
+    private func handleLocationBridgeEvent(_ event: LocationBridgeEvent) {
         switch event {
         case .sessionReady(let identity):
             locationSessionCoordinator.connectionReady(identity)
         case .sessionLost(_, let reason):
             handleLocationSessionLoss(.bridgeTerminated(exitCode: -1), reason: reason)
         case .processTerminated(let exitCode):
-            if heldSubprocessSource {
-                handleLocationSessionLoss(.heldProcessExited)
-            } else {
-                handleLocationSessionLoss(.bridgeTerminated(exitCode: exitCode))
-            }
+            handleLocationSessionLoss(.bridgeTerminated(exitCode: exitCode))
         case .receipt(let receipt):
             guard locationClearTask == nil else { return }
             let result = locationSessionCoordinator.accept(receipt)

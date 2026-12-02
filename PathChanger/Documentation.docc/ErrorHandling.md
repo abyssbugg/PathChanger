@@ -32,8 +32,6 @@ PathChanger uses a consistent, type-safe error handling approach with:
 | Error Type | Module | Purpose |
 |-----------|--------|---------|
 | ``ValidationError`` | ArgumentSanitizer | Input validation failures |
-| ``CommandValidationError`` | DevLocationBridge | Command structure validation |
-| ``SubprocessSecurityError`` | DevLocationBridge | Subprocess security violations |
 
 ### Service Errors
 
