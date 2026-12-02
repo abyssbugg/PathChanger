@@ -589,7 +589,7 @@ final class DevLocationBridgeReceiptTests: XCTestCase {
         let source = try String(contentsOfFile: path, encoding: .utf8)
         let marker = "catch PersistentLocationBridge.PersistentBridgeError.acknowledgedButUnconfirmed("
         for (signature, handler, call) in [
-            ("func apply(_ request: LocationApplicationRequest)", "acceptUnconfirmed(", "try await setLocation("),
+            ("func apply(_ request: LocationApplicationRequest)", "acceptUnconfirmed(", "try await applyViaPersistentBridge("),
             ("func clear(target: LocationInjectionTarget", "commitUnconfirmed(", "PersistentLocationBridge.shared.clearLocation("),
         ] {
             guard let start = source.range(of: signature)?.lowerBound,
@@ -662,29 +662,6 @@ final class DevLocationBridgeReceiptTests: XCTestCase {
         XCTAssertEqual(completed.requestID, queued.requestID)
         XCTAssertEqual(completed.outcome, .applied)
         XCTAssertEqual(LocationBridgeEvent.receipt(completed), .receipt(completed))
-    }
-
-    func testKeepAliveCommandReturnsAfterOwnershipIsRetained() async throws {
-        let bridge = DevLocationBridge(
-            pythonExecutablePath: "/bin/sleep",
-            keepAliveObservationWindow: 0.05
-        )
-        let device = Device(id: "test-device", displayName: "Test Device", connectionType: .usb)
-        let clock = ContinuousClock()
-        let startedAt = clock.now
-
-        let result = try await bridge.runPythonForTesting(
-            arguments: ["30"],
-            device: device,
-            keepAlive: true
-        )
-        let elapsed = startedAt.duration(to: clock.now)
-        let retained = await bridge.hasHeldSimulationProcessForTesting()
-        await bridge.stopHeldSimulation()
-
-        XCTAssertEqual(result, "")
-        XCTAssertTrue(retained)
-        XCTAssertLessThan(elapsed, .seconds(1))
     }
 
     /// Live 2026-11-02: after a loss (and after a relaunch) the app cleared a provisional

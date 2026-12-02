@@ -17,10 +17,7 @@ final class LocationInjectionIntegrationTests: XCTestCase {
         if PathChangerTestEnvironment.runsDeviceIntegrationTests {
             locationBridge = DevLocationBridge()
         } else {
-            locationBridge = DevLocationBridge(
-                pythonExecutablePath: "/usr/bin/true",
-                keepAliveObservationWindow: 0
-            )
+            locationBridge = DevLocationBridge(pythonExecutablePath: "/usr/bin/true")
         }
 
         // Create test device
@@ -41,42 +38,6 @@ final class LocationInjectionIntegrationTests: XCTestCase {
         )
         XCTAssertEqual(output, "", "Default integration tests must use an inert executable")
     }
-
-    func testDirectWiFiDoesNotRequireRemoteTunnel() async throws {
-        try PathChangerTestEnvironment.skipDeviceIntegrationTestsUnlessEnabled(
-            "Direct Wi-Fi injection invokes pymobiledevice3 against host device services."
-        )
-        let directWiFiDevice = Device(
-            id: "0000000000000000000000000000000000000027",
-            displayName: "Direct Wi-Fi iPhone",
-            connectionType: .wifi,
-            productType: "iPhone16,2",
-            productVersion: "27.0",
-            deviceName: "Direct Wi-Fi iPhone"
-        )
-
-        do {
-            try await locationBridge.setLocation(
-                LocationCoordinate(latitude: 6.4544, longitude: 3.4022),
-                for: directWiFiDevice
-            )
-        } catch let error as LocationInjectionError {
-            if case .tunneldNotRunning = error {
-                XCTFail(
-                    "A Network device discovered by usbmux must use direct --udid instead of requiring tunneld"
-                )
-            }
-            // Device-not-found / injection errors are expected for this synthetic UDID.
-        }
-    }
-
-    override func tearDown() async throws {
-        locationBridge = nil
-        testDevice = nil
-        try await super.tearDown()
-    }
-
-    // MARK: - Coordinate Validation Tests
 
     func testValidLocationCoordinates() async throws {
         /// Test that valid coordinates are accepted
@@ -245,72 +206,6 @@ final class LocationInjectionIntegrationTests: XCTestCase {
     }
 
     // MARK: - iOS 18 Detection Tests
-
-    func testLocationInjectionDoesNotHardBlockIOS18() async throws {
-        let ios18Device = Device(
-            id: "0000000000000000000000000000000000000018",
-            displayName: "Test iPhone 16",
-            connectionType: .usb,
-            productType: "iPhone17,1",
-            productVersion: "18.0",
-            deviceName: "Test iOS 18 Device"
-        )
-
-        XCTAssertTrue(ios18Device.isIOSVersionSupported)
-        XCTAssertTrue(ios18Device.needsModernIOSCaution)
-
-        let coordinate = LocationCoordinate(latitude: 35.6762, longitude: 139.6503)
-
-        do {
-            try await locationBridge.setLocation(coordinate, for: ios18Device)
-        } catch let error as LocationInjectionError {
-            if case .unsupportedIOSVersion = error {
-                XCTFail("iOS 18 must not be hard-blocked")
-            }
-        } catch {
-            // Other errors (no device) are acceptable
-        }
-    }
-
-    func testLocationInjectionSucceedsOnIOS17() async throws {
-        try PathChangerTestEnvironment.skipDeviceIntegrationTestsUnlessEnabled(
-            "Location injection invokes pymobiledevice3 against host device services."
-        )
-
-        /// Test that iOS 17 devices don't fail version validation
-        let ios17Device = Device(
-            id: "0000000000000000000000000000000000000017",
-            displayName: "Test iPhone 15",
-            connectionType: .usb,
-            productType: "iPhone15,2",
-            productVersion: "17.6",
-            deviceName: "Test iOS 17 Device"
-        )
-
-        // Verify iOS 17 is considered supported
-        XCTAssertTrue(ios17Device.isIOSVersionSupported)
-        XCTAssertEqual(ios17Device.iosMajorVersion, 17)
-
-        // Note: The actual injection will fail because device is not connected,
-        // but it should NOT fail due to version validation
-        let coordinate = LocationCoordinate(latitude: 35.6762, longitude: 139.6503)
-
-        do {
-            try await locationBridge.setLocation(coordinate, for: ios17Device)
-            // If it succeeds (unlikely without device), that's fine
-            Logger.debug("✅ Location injection succeeded on iOS 17", category: .device)
-        } catch let error as LocationInjectionError {
-            // Should NOT be unsupportedIOSVersion
-            if case .unsupportedIOSVersion = error {
-                XCTFail("iOS 17 device should not fail version validation")
-            }
-            // Other errors are expected (device not connected, etc.)
-            Logger.debug("✅ Expected error for disconnected device: \(error)", category: .device)
-        } catch {
-            // Other errors are acceptable
-            Logger.debug("✅ Other error (expected): \(error)", category: .device)
-        }
-    }
 
     func testIOS18ErrorMessageContainsGuidance() async throws {
         /// Test that iOS 18 error provides helpful recovery suggestions

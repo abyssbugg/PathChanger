@@ -10,22 +10,6 @@ import XCTest
 
 final class DevLocationBridgeSecurityTests: XCTestCase {
 
-    func testConnectionArgumentsClassifyTunnelDependency() {
-        XCTAssertFalse(DevLocationBridge.connectionRequiresTunnel([
-            "-m", "pymobiledevice3", "developer", "dvt", "simulate-location",
-            "set", "--udid", "00000000-0000000000000001",
-        ]))
-        XCTAssertTrue(DevLocationBridge.connectionRequiresTunnel([
-            "-m", "pymobiledevice3", "developer", "dvt", "simulate-location",
-            "set", "--rsd", "fd00::1", "58783",
-        ]))
-        // The daemon's --tunnel flag is gone (2026-11-06); it no longer marks a dependency.
-        XCTAssertFalse(DevLocationBridge.connectionRequiresTunnel([
-            "-m", "pymobiledevice3", "developer", "dvt", "simulate-location",
-            "set", "--tunnel", "00000000-0000000000000001",
-        ]))
-    }
-
     // MARK: - Provider Output Connection-Loss Classification (pymobiledevice3 11.4x)
 
     func testClassifyProviderOutputRecognizesModernUnreachableSignatures() {
@@ -63,17 +47,6 @@ final class DevLocationBridgeSecurityTests: XCTestCase {
             return XCTFail("Expected tunneldNotRunning for legacy ConnectionError")
         }
         XCTAssertNil(DevLocationBridge.classifyProviderOutput("location set"))
-    }
-
-    func testExplicitClearAwaitsHeldSimulationTermination() throws {
-        let sourceURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("PathChanger/Device/DevLocationBridge.swift")
-        let source = try String(contentsOf: sourceURL, encoding: .utf8)
-        XCTAssertTrue(source.contains("func stopHeldSimulation() async"))
-        XCTAssertTrue(source.contains("await stopHeldSimulation()"))
     }
 
     // MARK: - Output Size Limit Tests
@@ -462,7 +435,7 @@ final class DevLocationBridgeSecurityTests: XCTestCase {
         }
     }
 
-    func testHeldProcessQueueAndInterruptOwnershipAreBounded() throws {
+    func testQueueAndInFlightOwnershipAreBounded() throws {
         let repositoryRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -476,11 +449,6 @@ final class DevLocationBridgeSecurityTests: XCTestCase {
             encoding: .utf8
         )
 
-        XCTAssertTrue(source.contains("stableDeviceID: device?.id"))
-        XCTAssertTrue(source.contains("heldSessionDeviceID = stableDeviceID"))
-        XCTAssertTrue(source.contains("let interruptDeadline"))
-        XCTAssertTrue(source.contains("Task.isCancelled"))
-        XCTAssertTrue(source.contains("SIGKILL"))
         XCTAssertTrue(queueSource.contains("func queuedRequestIDs()"))
         XCTAssertTrue(source.contains("queuedApplicationContexts = queuedApplicationContexts.filter"))
         XCTAssertTrue(queueSource.contains("func inFlightRequestID(forDeviceID"))
@@ -488,5 +456,67 @@ final class DevLocationBridgeSecurityTests: XCTestCase {
         XCTAssertTrue(queueSource.contains("func finishInFlightRequest"))
         XCTAssertTrue(source.contains("await requestQueue.waitForInFlightRequest"))
         XCTAssertFalse(source.contains("if let queueProcessingTask {\n            await queueProcessingTask.value\n        }"))
+    }
+}
+
+/// P2-3 (audit #14, R-13): production applies a location only through an acknowledged
+/// persistent-helper request. The legacy fire-and-forget surface (AppState and
+/// SimulationStateManager `setLocation`, `LocationBridgeManager`, `injectRoute`) and the
+/// keep-alive path that counted a still-running subprocess as success are gone.
+final class LegacyInjectionSurfaceTests: XCTestCase {
+    private struct SourceLine: Equatable, CustomStringConvertible {
+        let file: String
+        let number: Int
+        let text: String
+        var description: String { "\(file):\(number): \(text)" }
+    }
+
+    /// Every non-comment line of every production Swift file.
+    private func productionLines() throws -> [SourceLine] {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let production = root.appendingPathComponent("PathChanger")
+        let files = FileManager.default.enumerator(at: production, includingPropertiesForKeys: nil)?
+            .compactMap { $0 as? URL }
+            .filter { $0.pathExtension == "swift" }
+            .sorted { $0.path < $1.path } ?? []
+        XCTAssertGreaterThan(files.count, 50, "production sources not found under \(production.path)")
+        return try files.flatMap { url -> [SourceLine] in
+            let name = String(url.path.dropFirst(root.path.count + 1))
+            return try String(contentsOf: url, encoding: .utf8)
+                .components(separatedBy: "\n").enumerated()
+                .filter { !$0.element.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
+                .map { SourceLine(file: name, number: $0.offset + 1, text: $0.element.trimmingCharacters(in: .whitespaces)) }
+        }
+    }
+
+    func testProductionHasNoLegacyFireAndForgetInjectionSurface() throws {
+        let retired = [
+            "LocationBridgeManager", "injectRoute(", "keepAlive", "setPerformanceMode",
+            "usePersistentBridge", "heldSimulationProcess", "stopHeldSimulation"
+        ]
+        let hits = try productionLines().filter { line in retired.contains { line.text.contains($0) } }
+        XCTAssertEqual(hits, [], "retired legacy injection surface is back in production")
+    }
+
+    func testOnlyTheAcknowledgedPersistentPathCallsSetLocation() throws {
+        let lines = try productionLines().filter { $0.text.range(of: #"\bsetLocation\("#, options: .regularExpression) != nil }
+        let definition = lines.filter { $0.file == "PathChanger/Device/PersistentLocationBridge.swift" && $0.text.hasPrefix("func setLocation(") }
+        let deviceCall = lines.filter { $0.file == "PathChanger/Device/DevLocationBridge.swift" && $0.text.contains("PersistentLocationBridge.shared.setLocation(") }
+        XCTAssertEqual(definition.count, 1, "the helper's acknowledged setLocation must be the only definition")
+        XCTAssertEqual(deviceCall.count, 1, "DevLocationBridge must reach the helper from exactly one place")
+        XCTAssertEqual(lines.filter { !definition.contains($0) && !deviceCall.contains($0) }, [],
+                       "a production caller or definition outside the acknowledged persistent path")
+    }
+
+    func testApplyReachesTheDeviceOnlyThroughTheAcknowledgedPersistentRequest() throws {
+        let bridge = try productionLines().filter { $0.file == "PathChanger/Device/DevLocationBridge.swift" }
+        XCTAssertEqual(bridge.filter { $0.text.contains(#"subcommand: "set""#) }, [],
+                       "a subprocess simulate-location set is a fire-and-forget application")
+        let apply = bridge.drop { !$0.text.hasPrefix("func apply(_ request: LocationApplicationRequest)") }
+            .prefix { !$0.text.hasPrefix("func clear(target:") }
+        XCTAssertFalse(apply.isEmpty, "apply(_:) not found")
+        XCTAssertTrue(apply.contains { $0.text.contains("try await applyViaPersistentBridge(") },
+                      "apply(_:) must send through the acknowledged persistent request")
     }
 }

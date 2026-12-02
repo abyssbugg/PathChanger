@@ -804,20 +804,13 @@ actor DevLocationBridge: LocationInjecting {
 
     // MARK: Configuration
     private let pythonExecutablePath: String
-    private let keepAliveObservationWindow: TimeInterval
     private var python3Path: String { pythonExecutablePath }
 
     init(
-        pythonExecutablePath: String = PythonPathResolver.path,
-        keepAliveObservationWindow: TimeInterval = 4.0
+        pythonExecutablePath: String = PythonPathResolver.path
     ) {
         self.pythonExecutablePath = pythonExecutablePath
-        self.keepAliveObservationWindow = max(0, keepAliveObservationWindow)
     }
-
-    /// Whether to use persistent bridge for high-frequency operations
-    /// This significantly reduces overhead for joystick mode
-    private var usePersistentBridge: Bool = true
 
     // MARK: Security Configuration
 
@@ -842,10 +835,6 @@ actor DevLocationBridge: LocationInjecting {
     // MARK: Statistics
     private(set) var stats = InjectionStats()
 
-    /// `developer dvt simulate-location set` must stay running or iOS snaps back.
-    private var heldSimulationProcess: Process?
-    private var heldSimulationRequiresTunnel: Bool = false
-    private var heldSessionDeviceID: String?
     private var generationTracker = LocationSessionGenerationTracker()
     private var eventContinuations: [UUID: AsyncStream<LocationBridgeEvent>.Continuation] = [:]
     private var queuedApplicationContexts: [UUID: QueuedApplicationContext] = [:]
@@ -858,78 +847,7 @@ actor DevLocationBridge: LocationInjecting {
         let session: LocationBridgeSession
     }
 
-    private func retainSimulationProcess(
-        _ process: Process,
-        requiresTunnel: Bool,
-        stableDeviceID: String?
-    ) {
-        heldSimulationProcess = process
-        heldSimulationRequiresTunnel = requiresTunnel
-        heldSessionDeviceID = stableDeviceID
-        process.terminationHandler = { [weak self] terminatedProcess in
-            Task { await self?.heldSimulationProcessTerminated(terminatedProcess) }
-        }
-    }
-
-    private func heldSimulationProcessTerminated(_ process: Process) {
-        guard heldSimulationProcess === process else { return }
-        if let heldSessionDeviceID {
-            generationTracker.markLost(stableDeviceID: heldSessionDeviceID)
-        }
-        heldSimulationProcess = nil
-        heldSimulationRequiresTunnel = false
-        heldSessionDeviceID = nil
-        emit(.processTerminated(exitCode: process.terminationStatus))
-    }
-
-    func stopHeldSimulation() async {
-        guard let process = heldSimulationProcess else {
-            heldSimulationRequiresTunnel = false
-            heldSessionDeviceID = nil
-            return
-        }
-
-        process.terminate()
-        let terminateDeadline = Date().addingTimeInterval(2.0)
-        while process.isRunning, Date() < terminateDeadline {
-            if Task.isCancelled { break }
-            try? await Task.sleep(nanoseconds: 50_000_000)
-        }
-        if process.isRunning {
-            process.interrupt()
-            let interruptDeadline = Date().addingTimeInterval(2.0)
-            while process.isRunning, Date() < interruptDeadline {
-                if Task.isCancelled { break }
-                try? await Task.sleep(nanoseconds: 50_000_000)
-            }
-        }
-        if process.isRunning {
-            Darwin.kill(process.processIdentifier, SIGKILL)
-            let killDeadline = Date().addingTimeInterval(1.0)
-            while process.isRunning, Date() < killDeadline {
-                if Task.isCancelled { break }
-                try? await Task.sleep(nanoseconds: 50_000_000)
-            }
-        }
-        guard !process.isRunning else {
-            Logger.error("Held location process did not exit after SIGKILL", category: .device)
-            return
-        }
-
-        if heldSimulationProcess === process {
-            heldSimulationProcess = nil
-            heldSimulationRequiresTunnel = false
-            heldSessionDeviceID = nil
-        }
-    }
-
     func stopTunnelDependentSimulation() async {
-        if heldSimulationRequiresTunnel {
-            if let heldSessionDeviceID {
-                generationTracker.markLost(stableDeviceID: heldSessionDeviceID)
-            }
-            await stopHeldSimulation()
-        }
         // Queued rate-limited updates (Joystick, dense routes) would reopen the
         // connection and re-apply a location the user just stopped.
         let removed = await requestQueue.removeAllRequests()
@@ -1009,18 +927,12 @@ actor DevLocationBridge: LocationInjecting {
             minimumGeneration: request.sessionGeneration
         )
         do {
-            guard let acknowledgement = try await setLocation(
-                request.coordinate,
+            let acknowledgement = try await applyViaPersistentBridge(
+                request,
                 for: device,
-                usePerformanceMode: true,
-                applicationRequest: request,
-                applicationSession: session,
-                applicationEndpointClass: connection.endpointClass
-            ) else {
-                throw LocationInjectionError.injectionFailed(
-                    "Provider completed without an acknowledgement"
-                )
-            }
+                session: session,
+                endpointClass: connection.endpointClass
+            )
             let accepted = try LocationApplicationAcknowledgementRouter.accept(
                 request: request,
                 provisionalSession: session,
@@ -1112,9 +1024,8 @@ actor DevLocationBridge: LocationInjecting {
             // tracker records nothing that matches this one: a relaunch, or a provisional
             // session discovery published after a loss (live 2026-11-02). Typed, so the app
             // asks the helper instead of storing a Clear no retry could ever get past
-            // here. A held subprocess for the device is a session this Mac does hold.
-            if let refusal = error as? LocationSessionGenerationTracker.AdoptionError,
-               heldSessionDeviceID != target.stableDeviceID {
+            // here.
+            if let refusal = error as? LocationSessionGenerationTracker.AdoptionError {
                 // Clear wins over updates still queued for the device.
                 let removedRequestIDs = await requestQueue.removeRequests(forDeviceID: target.stableDeviceID)
                 for requestID in removedRequestIDs {
@@ -1134,9 +1045,6 @@ actor DevLocationBridge: LocationInjecting {
             forDeviceID: target.stableDeviceID
         ) {
             await requestQueue.waitForInFlightRequest(inFlightRequestID)
-        }
-        if heldSessionDeviceID == target.stableDeviceID {
-            await stopHeldSimulation()
         }
 
         let device = Device(
@@ -1202,109 +1110,44 @@ actor DevLocationBridge: LocationInjecting {
         }
     }
 
-    static func connectionRequiresTunnel(_ arguments: [String]) -> Bool {
-        arguments.contains("--rsd")
-    }
+    // MARK: - Location application
 
-    // MARK: - Public API
-
-    /// Sets a simulated GPS location on the specified device.
-    ///
-    /// This method validates the coordinate, checks rate limits, and injects
-    /// the location using pymobiledevice3's DVT simulate-location command.
-    ///
-    /// - Parameters:
-    ///   - coordinate: The GPS coordinate to simulate. Must be valid per ``LocationCoordinate/validated()``.
-    ///   - device: The target iOS device. Must have Developer Mode enabled.
-    ///   - priority: Request priority for queue ordering. Defaults to `.normal`.
-    ///   - usePerformanceMode: If `true`, uses persistent bridge for lower latency.
-    ///
-    /// - Throws: ``LocationInjectionError`` if injection fails.
-    ///
-    /// - Note: Requests exceeding the rate limit are automatically queued.
-    ///
-    /// ## Example
-    ///
-    /// ```swift
-    /// // Standard injection
-    /// try await bridge.setLocation(coordinate, for: device)
-    ///
-    /// // High-priority injection (e.g., user-initiated)
-    /// try await bridge.setLocation(coordinate, for: device, priority: .high)
-    ///
-    /// // Performance mode for joystick
-    /// try await bridge.setLocation(coordinate, for: device, usePerformanceMode: true)
-    /// ```
-    func setLocation(
-        _ coordinate: LocationCoordinate,
+    /// Sends one location application to the device through the managed helper and
+    /// returns the helper's acknowledgement. This is the only way production reaches
+    /// the device (P2-3, audit #14, R-13): there is no subprocess fallback and no
+    /// "process still running" success. An over-rate request queues with its
+    /// application context and throws `.rateLimited`; its receipt follows as an event.
+    private func applyViaPersistentBridge(
+        _ request: LocationApplicationRequest,
         for device: Device,
-        priority: QueuedLocationRequest.RequestPriority = .normal,
-        usePerformanceMode: Bool = false,
-        applicationRequest: LocationApplicationRequest? = nil,
-        applicationSession: LocationBridgeSession? = nil,
-        applicationEndpointClass: LocationEndpointClass? = nil
-    ) async throws -> LocationProviderAcknowledgement? {
-        // Strict coordinate validation
-        try coordinate.validated()
-
-        // Validate device UDID
+        session: LocationBridgeSession,
+        endpointClass: LocationEndpointClass
+    ) async throws -> LocationProviderAcknowledgement {
+        try request.coordinate.validated()
         try ArgumentSanitizer.validateDeviceUDID(device.id)
 
-        // Pre-flight check: Ensure device is properly configured. The persistent path
-        // needs no CLI preflight: the helper proves DVT answers over its own connection
-        // before applying, and a `dvt ls` subprocess would build a second tunnel.
-        if !(usePersistentBridge && usePerformanceMode) {
-            try await performPreflight(for: device)
-        }
-
-        // Rate limiting with token bucket
-        let allowed = await rateLimiter.checkRequest()
-
-        if !allowed {
-            // Queue the request if rate limited - use strategy-aware enqueue
+        guard await rateLimiter.checkRequest() else {
             let queuedRequest = QueuedLocationRequest(
-                coordinate: coordinate,
+                coordinate: request.coordinate,
                 device: device,
                 timestamp: Date(),
-                priority: priority
+                priority: .normal
             )
-            let applicationContext: QueuedApplicationContext?
-            if let applicationRequest, let applicationSession, let applicationEndpointClass {
-                applicationContext = QueuedApplicationContext(
-                    request: applicationRequest,
-                    endpointClass: applicationEndpointClass,
-                    session: applicationSession
-                )
-            } else {
-                applicationContext = nil
-            }
-
-            // Use strategy-aware enqueue (latest-wins for joystick, sequential for routes)
-            let enqueueResult = await requestQueue.enqueueWithStrategy(queuedRequest)
-
-            switch enqueueResult {
+            // Strategy-aware enqueue: latest-wins for joystick, sequential for routes.
+            switch await requestQueue.enqueueWithStrategy(queuedRequest) {
             case .success:
-                if let applicationContext {
-                    queuedApplicationContexts[queuedRequest.id] = applicationContext
-                }
+                queuedApplicationContexts[queuedRequest.id] = QueuedApplicationContext(
+                    request: request,
+                    endpointClass: endpointClass,
+                    session: session
+                )
                 let retainedRequestIDs = await requestQueue.queuedRequestIDs()
                 queuedApplicationContexts = queuedApplicationContexts.filter {
                     retainedRequestIDs.contains($0.key)
                 }
-
-                // Notify user via toast (only if not in performance mode to avoid spam)
-                if !usePerformanceMode {
-                    await MainActor.run {
-                        ToastManager.shared.warning("Location update queued (rate limited)")
-                    }
-                }
-
                 startQueueProcessingIfNeeded()
-
                 throw LocationInjectionError.rateLimited
-
             case .failure(let error):
-                // Queue rejected - provide specific error message
                 switch error {
                 case .queueFull:
                     throw LocationInjectionError.injectionFailed("Update queue full. Slow down location changes.")
@@ -1317,56 +1160,14 @@ actor DevLocationBridge: LocationInjecting {
         }
 
         let startTime = Date()
-
-        // Use persistent bridge for high-frequency/performance mode
-        if usePersistentBridge && usePerformanceMode {
-            do {
-                let acknowledgement = try await setLocationViaPersistentBridge(
-                    coordinate,
-                    for: device,
-                    requestID: applicationRequest?.id ?? UUID(),
-                    sessionGeneration: applicationSession?.generation
-                )
-                let latencyMs = Date().timeIntervalSince(startTime) * 1000
-                stats.recordSuccess(latencyMs: latencyMs)
-                return acknowledgement
-            } catch {
-                if applicationRequest != nil {
-                    throw error
-                }
-                // Non-session utility callers retain the legacy fallback during migration.
-                Logger.debug("Persistent bridge failed, falling back to subprocess: \(error)", category: .device, deviceUDID: device.id, iosVersion: device.productVersion)
-            }
-        }
-
-        // Standard subprocess mode
-        let arguments = try await buildLocationArguments(
-            subcommand: "set",
-            device: device,
-            extraArgs: [
-                "--",
-                String(format: "%.6f", coordinate.latitude),
-                String(format: "%.6f", coordinate.longitude)
-            ]
+        let acknowledgement = try await setLocationViaPersistentBridge(
+            request.coordinate,
+            for: device,
+            requestID: request.id,
+            sessionGeneration: session.generation
         )
-
-        // Sanitize all arguments before execution
-        let sanitizedArgs = try ArgumentSanitizer.sanitizeSubprocessArgs(arguments)
-
-        let result = try await runPython(
-            arguments: sanitizedArgs,
-            device: device,
-            keepAlive: true,
-            heldSessionRequiresTunnel: Self.connectionRequiresTunnel(sanitizedArgs)
-        )
-
-        // Check for common errors
-        try parseResult(result)
-
-        // Record success
-        let latencyMs = Date().timeIntervalSince(startTime) * 1000
-        stats.recordSuccess(latencyMs: latencyMs)
-        return nil
+        stats.recordSuccess(latencyMs: Date().timeIntervalSince(startTime) * 1000)
+        return acknowledgement
     }
 
     /// Set location using the persistent bridge (high-performance mode)
@@ -1383,11 +1184,6 @@ actor DevLocationBridge: LocationInjecting {
             requestID: requestID,
             sessionGeneration: sessionGeneration
         )
-    }
-
-    /// Enable or disable persistent bridge mode
-    func setPerformanceMode(_ enabled: Bool) {
-        usePersistentBridge = enabled
     }
 
     // MARK: Queue Strategy & Metrics
@@ -1466,24 +1262,11 @@ actor DevLocationBridge: LocationInjecting {
                     queuedApplicationContexts.removeValue(forKey: queuedRequest.id)
                     emit(.receipt(receipt))
                 } else {
-                    // Non-session utility queue entries retain the legacy one-shot path.
-                    let arguments = try await buildLocationArguments(
-                        subcommand: "set",
-                        device: queuedRequest.device,
-                        extraArgs: [
-                            "--",
-                            String(format: "%.6f", queuedRequest.coordinate.latitude),
-                            String(format: "%.6f", queuedRequest.coordinate.longitude)
-                        ]
-                    )
-                    let sanitizedArgs = try ArgumentSanitizer.sanitizeSubprocessArgs(arguments)
-                    let result = try await runPython(
-                        arguments: sanitizedArgs,
-                        device: queuedRequest.device,
-                        keepAlive: true,
-                        heldSessionRequiresTunnel: Self.connectionRequiresTunnel(sanitizedArgs)
-                    )
-                    try parseResult(result)
+                    // Every queued entry carries its application request (P2-3): one
+                    // without it has no acknowledgement to wait for, so nothing is sent.
+                    Logger.error("[Queue] Dropped a queued location without an application request", category: .device)
+                    await requestQueue.finishInFlightRequest(queuedRequest.id)
+                    continue
                 }
 
                 stats.recordSuccess(latencyMs: 0) // Queue processing doesn't track individual latency
@@ -1564,13 +1347,6 @@ actor DevLocationBridge: LocationInjecting {
     func clearLocation(for device: Device) async throws {
         try ArgumentSanitizer.validateDeviceUDID(device.id)
 
-        // Ending the held `simulate-location set` session is the real clear.
-        let hadHeldSession = heldSimulationProcess != nil
-        await stopHeldSimulation()
-        if hadHeldSession {
-            return
-        }
-
         let arguments = try await buildLocationArguments(subcommand: "clear", device: device)
         let sanitizedArgs = try ArgumentSanitizer.sanitizeSubprocessArgs(arguments)
         let result = try await runPython(arguments: sanitizedArgs, device: device)
@@ -1598,27 +1374,6 @@ actor DevLocationBridge: LocationInjecting {
         }
         let lines = result.split(whereSeparator: \.isNewline).map(String.init)
         return lines.last(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) ?? "pymobiledevice3 failed"
-    }
-
-    // MARK: Batch Injection
-
-    /// Inject multiple coordinates in sequence (for route playback)
-    func injectRoute(
-        coordinates: [LocationCoordinate],
-        for device: Device,
-        intervalMs: Double,
-        onProgress: @escaping (Int, Int, LocationCoordinate) -> Void
-    ) async throws {
-        for (index, coordinate) in coordinates.enumerated() {
-            // Legacy fire-and-forget path: acknowledgement intentionally not consumed (receipts govern the five-mode path; PRODUCT_REQUIREMENTS.md §7).
-            let _ = try await setLocation(coordinate, for: device)
-            onProgress(index + 1, coordinates.count, coordinate)
-
-            // Wait for interval
-            if index < coordinates.count - 1 {
-                try await Task.sleep(nanoseconds: UInt64(intervalMs * 1_000_000))
-            }
-        }
     }
 
     // MARK: Health Check
@@ -1669,34 +1424,6 @@ actor DevLocationBridge: LocationInjecting {
         stats = InjectionStats()
     }
 
-    // MARK: Pre-flight Checks
-
-    /// Reachability + Developer Mode. Only a real DeveloperModeError means DM is off.
-    private func performPreflight(for device: Device) async throws {
-        // A `ConnectionType.wifi` device may be a Network transport reported directly by
-        // usbmux. That path supports DVT with `--udid` and requires no RemoteXPC tunnel.
-        // Do not hard-block it here; `buildDvtArguments` selects RSD when valid
-        // tunnel info exists and otherwise falls back to the verified direct `--udid` path.
-
-        do {
-            let testArgs = await buildDvtArguments(subcommand: "ls", device: device)
-            let result = try await runPython(arguments: testArgs, timeoutSeconds: 15.0, device: device)
-            if result.contains("DeveloperModeError") {
-                throw LocationInjectionError.developerModeRequired
-            }
-            Logger.debug(
-                "Pre-flight check passed for device \(device.id)",
-                category: .device,
-                deviceUDID: device.id,
-                iosVersion: device.productVersion
-            )
-        } catch let error as LocationInjectionError {
-            throw error
-        } catch {
-            throw LocationInjectionError.injectionFailed("Device not reachable: \(error.localizedDescription)")
-        }
-    }
-
     // MARK: Private Methods
 
     /// Classifies provider (subprocess/helper) output into a typed injection error.
@@ -1744,13 +1471,6 @@ actor DevLocationBridge: LocationInjecting {
         return nil
     }
 
-    private func parseResult(_ result: String) throws {
-        if let error = Self.classifyProviderOutput(result) {
-            stats.recordFailure()
-            throw error
-        }
-    }
-
     /// Run Python command with pymobiledevice3 with proper timeout protection
     /// - Parameters:
     ///   - arguments: Command line arguments for Python
@@ -1768,17 +1488,9 @@ actor DevLocationBridge: LocationInjecting {
         arguments: [String],
         timeoutSeconds: Double? = nil,
         device: Device? = nil,
-        keepAlive: Bool = false,
-        heldSessionRequiresTunnel: Bool = false,
         validateCommand: Bool = true
     ) async throws -> String {
         let timeout = await MainActor.run { timeoutSeconds ?? AppSettings.shared.commandTimeout }
-
-        if keepAlive {
-            heldSimulationProcess?.terminate()
-            heldSimulationProcess = nil
-            heldSimulationRequiresTunnel = false
-        }
 
         // Security: Validate command structure against allowlist (defense-in-depth).
         // The internal test seam may disable this only for a controlled local executable.
@@ -1793,87 +1505,6 @@ actor DevLocationBridge: LocationInjecting {
         // Security: Log full subprocess execution for audit trail with device context
         let fullCommand = "python3 " + arguments.joined(separator: " ")
         Logger.debug("[SECURITY] Subprocess execution: \(fullCommand)", category: .security, deviceUDID: deviceUDID, iosVersion: iosVersion, operation: "subprocess_exec")
-
-        if keepAlive {
-            // A held `simulate-location set` must outlive this call, so it cannot go
-            // through BoundedProcessRunner (which waits for exit). Its pipes need a
-            // drain once retained: nobody reads them, but the child still writes.
-            let process = Process()
-            let outputPipe = Pipe()
-            let errorPipe = Pipe()
-            var keepAliveProcessRetained = false
-
-            defer {
-                // A retained child keeps both pipes: its drain owns the read ends until
-                // EOF. Closing them under a live child delivers SIGPIPE on its next
-                // write and the held location silently ends.
-                if !keepAliveProcessRetained {
-                    try? outputPipe.fileHandleForReading.close()
-                    try? errorPipe.fileHandleForReading.close()
-                }
-                if process.isRunning && !keepAliveProcessRetained {
-                    process.terminate()
-                }
-            }
-
-            process.executableURL = URL(fileURLWithPath: python3Path)
-            process.arguments = arguments
-            process.standardOutput = outputPipe
-            process.standardError = errorPipe
-
-            // Set environment using centralized configuration
-            process.environment = ProcessEnvironment.configured()
-
-            do {
-                try process.run()
-            } catch {
-                Logger.error(
-                    "Failed to execute python: \(error.localizedDescription)",
-                    category: .device,
-                    deviceUDID: deviceUDID,
-                    iosVersion: iosVersion,
-                    operation: "subprocess_error"
-                )
-                throw LocationInjectionError.injectionFailed(
-                    "Python execution failed: \(error.localizedDescription)"
-                )
-            }
-
-            let observationWindow = min(timeout, keepAliveObservationWindow)
-            let holdDeadline = Date().addingTimeInterval(observationWindow)
-            while process.isRunning && Date() < holdDeadline {
-                try await Task.sleep(nanoseconds: 100_000_000)
-            }
-
-            if process.isRunning {
-                retainSimulationProcess(
-                    process,
-                    requiresTunnel: heldSessionRequiresTunnel,
-                    stableDeviceID: device?.id
-                )
-                keepAliveProcessRetained = true
-                // Drain both pipes to EOF (process exit) and discard: without it the
-                // child blocks on a full pipe, and a closed read end would SIGPIPE it.
-                Self.discardPipeUntilEOF(outputPipe.fileHandleForReading)
-                Self.discardPipeUntilEOF(errorPipe.fileHandleForReading)
-                return ""
-            }
-
-            let outputData = outputPipe.fileHandleForReading.readDataToEndOfFile()
-            let errorData = errorPipe.fileHandleForReading.readDataToEndOfFile()
-            // Close both read-ends: drained handles were never released, leaking 2 fds
-            // per subprocess call until the process hit EMFILE under sustained polling.
-            outputPipe.fileHandleForReading.closeFile()
-            errorPipe.fileHandleForReading.closeFile()
-            let totalSize = outputData.count + errorData.count
-            guard totalSize <= Self.maxOutputSize else {
-                throw LocationInjectionError.outputSizeExceeded
-            }
-
-            let output = String(data: outputData, encoding: .utf8) ?? ""
-            let error = String(data: errorData, encoding: .utf8) ?? ""
-            return output + error
-        }
 
         // One-shot commands go through the bounded runner: it drains stdout+stderr
         // while the process runs (the old waitUntilExit-before-drain could deadlock on
@@ -1910,36 +1541,18 @@ actor DevLocationBridge: LocationInjecting {
         }
     }
 
-    /// Keeps reading a retained held-session child's pipe until EOF so the child never
-    /// blocks on a full pipe and never sees its stdout/stderr close under it (SIGPIPE —
-    /// the held location would silently end). Content is discarded: nothing consumes
-    /// post-retention output.
-    private static func discardPipeUntilEOF(_ handle: FileHandle) {
-        DispatchQueue.global(qos: .utility).async {
-            while true {
-                guard let data = try? handle.read(upToCount: 65_536), !data.isEmpty else { break }
-            }
-            try? handle.close()
-        }
-    }
-
 #if DEBUG
     func runPythonForTesting(
         arguments: [String],
-        device: Device? = nil,
-        keepAlive: Bool = false
+        device: Device? = nil
     ) async throws -> String {
         try await runPython(
             arguments: arguments,
             device: device,
-            keepAlive: keepAlive,
             validateCommand: false
         )
     }
 
-    func hasHeldSimulationProcessForTesting() -> Bool {
-        heldSimulationProcess?.isRunning == true
-    }
 #endif
 
     // MARK: - Security Testing Support
@@ -1947,83 +1560,5 @@ actor DevLocationBridge: LocationInjecting {
     /// Returns the maximum output size limit for testing purposes
     static var maxOutputSizeLimit: Int {
         return maxOutputSize
-    }
-}
-
-// MARK: - Location Bridge Manager
-
-/// High-level manager for location injection with retry and recovery
-@MainActor
-class LocationBridgeManager: ObservableObject {
-    @Published var isInjecting: Bool = false
-    @Published var lastInjectedLocation: LocationCoordinate?
-    @Published var lastError: LocationInjectionError?
-    @Published var injectionStats: InjectionStats = InjectionStats()
-
-    private let bridge = DevLocationBridge()
-    private var retryCount: Int = 0
-    private let maxRetries: Int = 3
-
-    func setLocation(_ coordinate: LocationCoordinate, for device: Device) async {
-        isInjecting = true
-        lastError = nil
-
-        do {
-            // Legacy fire-and-forget path: acknowledgement intentionally not consumed (receipts govern the five-mode path; PRODUCT_REQUIREMENTS.md §7).
-            let _ = try await bridge.setLocation(coordinate, for: device)
-            lastInjectedLocation = coordinate
-            retryCount = 0
-            injectionStats = await bridge.getStats()
-        } catch let error as LocationInjectionError {
-            lastError = error
-
-            // Auto-retry for transient errors
-            if retryCount < maxRetries && shouldRetry(error) {
-                retryCount += 1
-                try? await Task.sleep(nanoseconds: 500_000_000) // 500ms delay
-                await setLocation(coordinate, for: device)
-                return
-            }
-        } catch {
-            lastError = .injectionFailed(error.localizedDescription)
-        }
-
-        isInjecting = false
-    }
-
-    func clearLocation(for device: Device) async {
-        isInjecting = true
-
-        do {
-            try await bridge.clearLocation(for: device)
-            lastInjectedLocation = nil
-            lastError = nil
-        } catch let error as LocationInjectionError {
-            lastError = error
-        } catch {
-            lastError = .clearFailed(error.localizedDescription)
-        }
-
-        isInjecting = false
-    }
-
-    func checkAvailability(for device: Device) async -> Bool {
-        let result = await bridge.checkAvailability(for: device)
-        switch result {
-        case .success:
-            return true
-        case .failure(let error):
-            lastError = error
-            return false
-        }
-    }
-
-    private func shouldRetry(_ error: LocationInjectionError) -> Bool {
-        switch error {
-        case .timeout, .rateLimited:
-            return true
-        default:
-            return false
-        }
     }
 }

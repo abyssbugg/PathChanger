@@ -1615,18 +1615,6 @@ class AppState: ObservableObject, LocationTerminationHandling {
 
     // MARK: Location Control
 
-    func setLocation(
-        _ coordinate: LocationCoordinate,
-        quiet: Bool = false,
-        usePerformanceMode: Bool = false
-    ) async {
-        await simulation.setLocation(
-            coordinate,
-            quiet: quiet,
-            usePerformanceMode: usePerformanceMode
-        )
-    }
-
     /// Clears the simulated location. `reconcilingConnection` runs the post-Clear helper
     /// probe (`reconcileConnectionAfterConfirmedClear`); quit skips it, because it shuts
     /// the probed connection down right after the Clear (review 2026-11-01).
@@ -2523,7 +2511,6 @@ class AppState: ObservableObject, LocationTerminationHandling {
     func prepareForQuitWithoutLocation() async -> LocationQuitPreparationResult {
         await stopAutomaticReconnectForQuit()
         await stopSimulation()
-        await locationBridge.stopHeldSimulation()
         do {
             try await managedLocationSessionSource.shutdownHelper()
         } catch {

@@ -645,16 +645,6 @@ final class LegacyLocationSemanticsPresentationTests: XCTestCase {
         XCTAssertFalse(action.contains("stageLocation"))
     }
 
-    func testQuietBackpressureStatusIsGuarded() throws {
-        let source = try sourceFile("PathChanger/Core/StateManagers/SimulationStateManager.swift")
-        let start = try XCTUnwrap(source.range(of: "if case .rateLimited = error"))
-        let suffix = source[start.lowerBound...]
-        let end = try XCTUnwrap(suffix.range(of: "errorHandler.handle(error"))
-        let rateLimitedBlock = String(suffix[..<end.lowerBound])
-
-        XCTAssertTrue(rateLimitedBlock.contains("if !quiet {\n                    onStatusMessage?(\"Location update rejected by adapter backpressure\")"))
-    }
-
     func testLiveStatusMetricsExposeLocalizedLabelsAndValues() throws {
         let source = try sourceFile("PathChanger/UI/ContentView.swift")
         let metrics = ["connection", "application", "movement", "coordinate"]

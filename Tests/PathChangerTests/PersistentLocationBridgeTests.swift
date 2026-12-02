@@ -2937,48 +2937,6 @@ final class PersistentLocationBridgeEdgeCaseTests: XCTestCase {
 
 // MARK: - Performance Mode Integration Tests
 
-final class PerformanceModeTests: XCTestCase {
-
-    /// F-18: was `XCTAssertTrue(true)` — now asserts the flag `setPerformanceMode`
-    /// actually toggles (same Mirror seam TunneldManagerTests uses for healthMonitor).
-    func testPerformanceModePropertyExists() async {
-        let bridge = DevLocationBridge(pythonExecutablePath: "/usr/bin/true")
-        func persistentBridgeEnabled() -> Bool? {
-            Mirror(reflecting: bridge).children
-                .first { $0.label == "usePersistentBridge" }?.value as? Bool
-        }
-
-        await bridge.setPerformanceMode(false)
-        XCTAssertEqual(persistentBridgeEnabled(), false)
-        await bridge.setPerformanceMode(true)
-        XCTAssertEqual(persistentBridgeEnabled(), true)
-    }
-
-    /// F-18: was an unawaited Task (leaked, and it exec'd the real managed runtime)
-    /// plus `XCTAssertTrue(true)`. Now awaited against inert python stubs.
-    /// `usePerformanceMode` routes through the persistent bridge first; under the test
-    /// host that launch is refused, the call falls back to the subprocess path, and the
-    /// inert stub's empty output parses as success — a deterministic nil acknowledgement.
-    /// Asserting that outcome proves the parameter is accepted and dispatch completes.
-    func testSetLocationAcceptsPerformanceMode() async {
-        let bridge = DevLocationBridge(pythonExecutablePath: "/usr/bin/false")
-        let coordinate = LocationCoordinate(latitude: 37.785834, longitude: -122.406417)
-        let device = Device(id: "00008130-0011223344556677", displayName: "Test iPhone", connectionType: .usb)
-
-        do {
-            let acknowledgement = try await bridge.setLocation(
-                coordinate, for: device, priority: .normal, usePerformanceMode: true
-            )
-            XCTAssertNil(
-                acknowledgement,
-                "the subprocess fallback returns no acknowledgement; a non-nil value means the persistent path ran"
-            )
-        } catch {
-            XCTFail("setLocation threw against inert stubs: \(error)")
-        }
-    }
-}
-
 // MARK: - Python Bridge Script Tests
 
 final class LocationBridgeScriptTests: XCTestCase {
