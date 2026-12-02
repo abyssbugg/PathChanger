@@ -63,51 +63,15 @@
     },
     {
       "rule": "cyclomatic_complexity",
-      "file": "PathChanger/Core/StateManagers/SimulationStateManager.swift",
-      "symbol": "func setLocation(",
-      "max": 12
-    },
-    {
-      "rule": "cyclomatic_complexity",
       "file": "PathChanger/Device/DevLocationBridge.swift",
       "symbol": "func clear(target: LocationInjectionTarget, session: LocationSessionIdentity?) async throws {",
-      "max": 15
-    },
-    {
-      "rule": "cyclomatic_complexity",
-      "file": "PathChanger/Device/DevLocationBridge.swift",
-      "symbol": "func setLocation(",
-      "max": 13
-    },
-    {
-      "rule": "cyclomatic_complexity",
-      "file": "PathChanger/Device/DevLocationBridge.swift",
-      "symbol": "func stopHeldSimulation() async {",
-      "max": 11
-    },
-    {
-      "rule": "cyclomatic_complexity",
-      "file": "PathChanger/Device/DevLocationBridge.swift",
-      "symbol": "private func runPython(",
-      "max": 15
-    },
-    {
-      "rule": "cyclomatic_complexity",
-      "file": "PathChanger/Device/DevLocationBridge.swift",
-      "symbol": "private static func validateFlag(_ flag: String, arguments: [String], at index: Int) throws {",
-      "max": 12
+      "max": 14
     },
     {
       "rule": "file_length",
       "file": "PathChanger/Device/DevLocationBridge.swift",
       "symbol": null,
-      "max": 2029
-    },
-    {
-      "rule": "type_body_length",
-      "file": "PathChanger/Device/DevLocationBridge.swift",
-      "symbol": "actor DevLocationBridge: LocationInjecting {",
-      "max": 844
+      "max": 1128
     },
     {
       "rule": "cyclomatic_complexity",
@@ -131,7 +95,7 @@
       "rule": "cyclomatic_complexity",
       "file": "PathChanger/Device/PersistentLocationBridge.swift",
       "symbol": "func connectOrLaunch(replacingHelperFromAnotherBuild: Bool = true) async throws -> ManagedLocationHelperConnection {",
-      "max": 22
+      "max": 20
     },
     {
       "rule": "cyclomatic_complexity",
@@ -140,34 +104,22 @@
       "max": 21
     },
     {
-      "rule": "cyclomatic_complexity",
-      "file": "PathChanger/Device/PersistentLocationBridge.swift",
-      "symbol": "private func stopHelperFromAnotherBuild(",
-      "max": 12
-    },
-    {
       "rule": "file_length",
       "file": "PathChanger/Device/PersistentLocationBridge.swift",
       "symbol": null,
-      "max": 3689
-    },
-    {
-      "rule": "function_body_length",
-      "file": "PathChanger/Device/PersistentLocationBridge.swift",
-      "symbol": "func connectOrLaunch(replacingHelperFromAnotherBuild: Bool = true) async throws -> ManagedLocationHelperConnection {",
-      "max": 151
+      "max": 3472
     },
     {
       "rule": "type_body_length",
       "file": "PathChanger/Device/PersistentLocationBridge.swift",
       "symbol": "final class ManagedLocationHelperController {",
-      "max": 702
+      "max": 692
     },
     {
       "rule": "type_body_length",
       "file": "PathChanger/Device/PersistentLocationBridge.swift",
       "symbol": "final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSource, DeviceConnectionOpening {",
-      "max": 1270
+      "max": 1145
     },
     {
       "rule": "cyclomatic_complexity",
@@ -311,7 +263,7 @@
       "rule": "file_length",
       "file": "PathChanger/PathChangerApp.swift",
       "symbol": null,
-      "max": 4314
+      "max": 4294
     },
     {
       "rule": "function_body_length",
@@ -335,7 +287,7 @@
       "rule": "type_body_length",
       "file": "PathChanger/PathChangerApp.swift",
       "symbol": "class AppState: ObservableObject, LocationTerminationHandling {",
-      "max": 2951
+      "max": 2932
     },
     {
       "rule": "function_parameter_count",
@@ -359,7 +311,7 @@
       "rule": "file_length",
       "file": "PathChanger/UI/ContentView.swift",
       "symbol": null,
-      "max": 1226
+      "max": 1225
     },
     {
       "rule": "function_parameter_count",
@@ -377,19 +329,19 @@
       "rule": "type_body_length",
       "file": "PathChanger/UI/ContentView.swift",
       "symbol": "struct ContentView: View {",
-      "max": 628
+      "max": 627
     },
     {
       "rule": "file_length",
       "file": "PathChanger/UI/ModeContextCard.swift",
       "symbol": null,
-      "max": 1452
+      "max": 1451
     },
     {
       "rule": "type_body_length",
       "file": "PathChanger/UI/ModeContextCard.swift",
       "symbol": "struct ModeContextCard: View {",
-      "max": 663
+      "max": 662
     },
     {
       "rule": "function_parameter_count",
@@ -425,7 +377,7 @@
       "rule": "type_body_length",
       "file": "Tests/PathChangerTests/DevLocationBridgeReceiptTests.swift",
       "symbol": "final class DevLocationBridgeReceiptTests: XCTestCase {",
-      "max": 617
+      "max": 597
     },
     {
       "rule": "type_body_length",
@@ -473,7 +425,7 @@
       "rule": "file_length",
       "file": "Tests/PathChangerTests/PersistentLocationBridgeTests.swift",
       "symbol": null,
-      "max": 6591
+      "max": 6549
     },
     {
       "rule": "function_body_length",
@@ -563,7 +515,7 @@
       "rule": "file_length",
       "file": "Tests/PathChangerTests/UIComponentTests.swift",
       "symbol": null,
-      "max": 1455
+      "max": 1445
     }
   ]
 }
