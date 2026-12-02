@@ -742,6 +742,11 @@ private struct BottomLeadingCase {
     let overlay: String
 }
 
+/// How far apart two trailing edges in the control column may measure: half a point, one
+/// pixel on a 2x display. The column's `VStack(alignment: .trailing)` lines the edges up
+/// exactly; on 4afb9a6 all four measured the same x to the point.
+private let columnAlignmentTolerance: CGFloat = 0.5
+
 private let mapKitViewKinds: [(kind: String, classFragment: String)] = [
     ("map", "MKMapView"), ("compass", "CompassView"), ("pitch", "PitchControl"),
     ("logo", "AppleLogo"), ("legal", "AttributionLabel")
@@ -777,10 +782,12 @@ extension GUIArrangementSnapshotTests {
 
     private func label(_ size: CGSize) -> String { "\(Int(size.width))×\(Int(size.height))" }
 
-    /// UI-005: MapKit's compass and pitch control and the zoom buttons share one column,
-    /// none on top of another or of the coordinate footer, each one inset from the map's
-    /// trailing and bottom edges. On 598ac22 MapKit drew the pitch control over the zoom
-    /// buttons.
+    /// UI-005: MapKit's scale, compass and pitch control and the zoom buttons form one column
+    /// at the map's trailing edge: each ends one inset in from that edge (no closer and no
+    /// further), on the zoom buttons' trailing edge, none on top of another or of the
+    /// coordinate footer, and each one inset above the bottom edge. On 598ac22 MapKit drew the
+    /// pitch control over the zoom buttons. MapKit hides its scale until the map zooms, so at
+    /// rest the scale is measured by its zero-size slot, which keeps the column's trailing edge.
     func testMapControlsShareOneColumnInsetFromTheEdges() async {
         for size in Self.overlayWindowSizes {
             let state = makeState(mode: .teleport)
@@ -797,7 +804,11 @@ extension GUIArrangementSnapshotTests {
                 XCTFail("harness: MapKit's logo margin measured (\(label(size))): \(measured)")
                 continue
             }
-            let controls = ["compass": compass, "pitch control": pitch, "zoom buttons": zoom]
+            guard let scale = measured.overlays["mapScale"] else {
+                XCTFail("harness: the scale's slot measured (\(label(size))): \(measured)")
+                continue
+            }
+            let controls = ["scale": scale, "compass": compass, "pitch control": pitch, "zoom buttons": zoom]
             let all = controls.merging(["coordinate footer": footer]) { first, _ in first }
             let names = all.keys.sorted()
             for (index, first) in names.enumerated() {
@@ -809,6 +820,10 @@ extension GUIArrangementSnapshotTests {
             for (name, frame) in controls {
                 XCTAssertGreaterThanOrEqual(measured.map.maxX - frame.maxX, required,
                                             "\(name) \(frame) is one inset from the map's trailing edge \(measured.map.maxX) (\(label(size)))")
+                XCTAssertLessThanOrEqual(measured.map.maxX - frame.maxX, required + columnAlignmentTolerance,
+                                         "\(name) \(frame) sits at the map's trailing edge \(measured.map.maxX), one inset in (\(label(size)))")
+                XCTAssertEqual(frame.maxX, zoom.maxX, accuracy: columnAlignmentTolerance,
+                               "\(name) \(frame) shares the column's trailing edge with the zoom buttons \(zoom) (\(label(size)))")
                 XCTAssertGreaterThanOrEqual(measured.map.maxY - frame.maxY, required,
                                             "\(name) \(frame) is one inset above the map's bottom edge \(measured.map.maxY) (\(label(size)))")
             }
@@ -847,8 +862,8 @@ extension GUIArrangementSnapshotTests {
     }
 
     /// UI-005: the panel handle sits one inset from the map's leading edge, and one inset
-    /// beside an open card instead of under it. On 598ac22 it sat at x = 0 and the open
-    /// card, drawn above it from x = 16, covered it.
+    /// beside an open card, the mode card or the Saved card, instead of under it. On 598ac22
+    /// it sat at x = 0 and the open card, drawn above it from x = 16, covered it.
     func testThePanelHandleIsInsetAndSitsBesideAnOpenCard() async {
         for size in Self.overlayWindowSizes {
             let closed = await measureOverlays(makeState(mode: .jump, stops: [s0]), ContentViewInitialState(mode: .jump, cardOpen: false),
@@ -868,6 +883,17 @@ extension GUIArrangementSnapshotTests {
             XCTAssertFalse(overlap(handle, card), "open: the handle \(handle) is not under the card \(card) (\(label(size)))")
             XCTAssertGreaterThanOrEqual(handle.minX - card.maxX, required,
                                         "open: the handle \(handle) sits one inset beside the card \(card) (\(label(size)))")
+            let saved = await measureOverlays(makeState(mode: .teleport), ContentViewInitialState(mode: .teleport, savedOpen: true),
+                                              size: size, name: "handle-saved-\(label(size))")
+            guard let savedHandle = saved.overlays["panelHandle"], let savedCard = saved.overlays["savedCard"],
+                  let savedRequired = saved.requiredInset else {
+                XCTFail("harness: handle and Saved card measured with the Saved card open (\(label(size))): \(saved)")
+                continue
+            }
+            XCTAssertFalse(overlap(savedHandle, savedCard),
+                           "saved: the handle \(savedHandle) is not under the Saved card \(savedCard) (\(label(size)))")
+            XCTAssertGreaterThanOrEqual(savedHandle.minX - savedCard.maxX, savedRequired,
+                                        "saved: the handle \(savedHandle) sits one inset beside the Saved card \(savedCard) (\(label(size)))")
         }
     }
 }

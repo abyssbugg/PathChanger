@@ -388,7 +388,7 @@ extension AppMode {
 /// card closed (`.standard`); the offscreen GUI snapshots open other states.
 struct ContentViewInitialState: Equatable {
     var mode: AppMode = .teleport
-    var cardOpen = false
+    var cardOpen = false, savedOpen = false
     var showSettings = false
 
     static let standard = ContentViewInitialState()
@@ -498,8 +498,7 @@ struct ContentView: View {
         .onAppear {
             selectedMode = initialState.mode
             appState.activeMode = initialState.mode
-            cardOpen = initialState.cardOpen
-            showSettings = initialState.showSettings
+            (cardOpen, savedOpen, showSettings) = (initialState.cardOpen, initialState.savedOpen, initialState.showSettings)
             appState.isSettingsPanelShown = showSettings
             Organic.registerFonts()
             syncCoordFields()

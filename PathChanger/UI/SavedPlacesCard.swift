@@ -145,6 +145,7 @@ struct SavedPlacesCard: View {
                 .stroke(Organic.neutral300, lineWidth: 1)
         )
         .shadow(color: Organic.shadow.opacity(0.18), radius: 18, y: 8)
+        .recordsMapOverlayFrame("savedCard")
     }
 
     private var items: [FavoriteLocation] {

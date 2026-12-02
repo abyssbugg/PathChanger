@@ -232,6 +232,7 @@ struct SimulationView: View {
     private var mapControlColumn: some View {
         VStack(alignment: .trailing, spacing: Organic.space2) {
             MapScaleView(anchorEdge: .trailing, scope: mapScope)
+                .recordsMapOverlayFrame("mapScale")
             MapCompass(scope: mapScope)
                 .mapControlVisibility(.visible) // shown at north-up too, as the built-in compass was
             MapPitchSlider(scope: mapScope)
