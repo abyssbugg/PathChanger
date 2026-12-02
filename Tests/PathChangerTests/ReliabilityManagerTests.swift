@@ -159,10 +159,6 @@ final class ErrorClassificationTests: XCTestCase {
     }
 
     func testLocationInjectionErrorClassification() {
-        // Timeout should be transient
-        let timeoutClass = ErrorClassifier.classify(LocationInjectionError.timeout)
-        XCTAssertEqual(timeoutClass, .transient)
-
         // Rate limited should be retryable
         let rateLimitClass = ErrorClassifier.classify(LocationInjectionError.rateLimited)
         XCTAssertEqual(rateLimitClass, .retryable)

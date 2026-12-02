@@ -51,17 +51,6 @@ final class DevLocationBridgeSecurityTests: XCTestCase {
 
     // MARK: - Error Type Tests
 
-    func testLocationInjectionOutputSizeExceededError() {
-        // Test the new outputSizeExceeded case in LocationInjectionError
-        let error = LocationInjectionError.outputSizeExceeded
-
-        XCTAssertNotNil(error.errorDescription)
-        XCTAssertTrue(error.errorDescription!.contains("exceeded"))
-
-        XCTAssertNotNil(error.recoverySuggestion)
-        XCTAssertTrue(error.recoverySuggestion!.contains("pymobiledevice3"))
-    }
-
     // MARK: - Location Injection Error Coverage Tests
 
     func testAllLocationInjectionErrorsHaveDescriptions() {
@@ -72,9 +61,7 @@ final class DevLocationBridgeSecurityTests: XCTestCase {
             .injectionFailed("test reason"),
             .clearFailed("test reason"),
             .rateLimited,
-            .timeout,
             .developerModeRequired,
-            .outputSizeExceeded,
             .endpointUnreachable
         ]
 
@@ -89,8 +76,7 @@ final class DevLocationBridgeSecurityTests: XCTestCase {
         let errorsWithSuggestions: [LocationInjectionError] = [
             .tunneldNotRunning,
             .developerModeRequired,
-            .deviceNotFound,
-            .outputSizeExceeded
+            .deviceNotFound
         ]
 
         for error in errorsWithSuggestions {
@@ -102,8 +88,7 @@ final class DevLocationBridgeSecurityTests: XCTestCase {
             .invalidCoordinates,
             .injectionFailed("test"),
             .clearFailed("test"),
-            .rateLimited,
-            .timeout
+            .rateLimited
         ]
 
         for error in errorsWithoutSuggestions {
@@ -345,5 +330,28 @@ final class DeadSubprocessPathTests: XCTestCase {
                        "the held-subprocess loss event is back")
         XCTAssertFalse(hits([#"bridgeTerminated\(exitCode: exitCode\)"#], in: app).isEmpty,
                        "the generic bridge-termination handling is missing")
+    }
+
+    /// P2-4c: nothing produced `LocationInjectionError.timeout` or `.outputSizeExceeded`
+    /// once the bridge's own subprocess path was removed (P2-4b); the cases were removed.
+    func testLocationInjectionErrorDeclaresNoRetiredCases() throws {
+        let bridge = try productionLines("PathChanger/Device/DevLocationBridge.swift")
+        XCTAssertEqual(hits([#"^case timeout$"#, #"^case outputSizeExceeded$"#], in: bridge), [],
+                       "a retired LocationInjectionError case is back")
+        XCTAssertFalse(hits([#"^case endpointUnreachable$"#], in: bridge).isEmpty,
+                       "the LocationInjectionError declaration is missing")
+    }
+
+    func testNoProductionCodeUsesTheRetiredLocationInjectionErrorCases() throws {
+        let enumerator = try XCTUnwrap(FileManager.default.enumerator(
+            at: Self.root.appendingPathComponent("PathChanger"), includingPropertiesForKeys: nil
+        ))
+        var found: [String] = []
+        for case let url as URL in enumerator where url.pathExtension == "swift" {
+            let relative = String(url.path.dropFirst(Self.root.path.count + 1))
+            found += try hits([#"\.outputSizeExceeded\b"#, #"LocationInjectionError\.timeout\b"#],
+                              in: productionLines(relative)).map { "\(relative): \($0)" }
+        }
+        XCTAssertEqual(found, [], "a retired LocationInjectionError case is used again")
     }
 }

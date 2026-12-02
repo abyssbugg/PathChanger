@@ -21,9 +21,7 @@ enum LocationInjectionError: Error, LocalizedError {
     case injectionFailed(String)
     case clearFailed(String)
     case rateLimited
-    case timeout
     case developerModeRequired
-    case outputSizeExceeded
     case unsupportedIOSVersion(String)
     /// A Clear refused before reaching the helper: this Mac's session bookkeeping holds
     /// no session matching the one being cleared (none after a relaunch, a newer or lost
@@ -64,12 +62,8 @@ enum LocationInjectionError: Error, LocalizedError {
             return "Failed to clear simulated location: \(reason)"
         case .rateLimited:
             return "Location updates are being sent too quickly. Slow down the update rate."
-        case .timeout:
-            return "Location injection timed out. Check device connection."
         case .developerModeRequired:
             return "Developer Mode must be enabled on the device for location simulation."
-        case .outputSizeExceeded:
-            return "Subprocess output exceeded safety limit. This may indicate a malicious response."
         case .unsupportedIOSVersion(let version):
             return "Location injection failed on iOS \(version). Keep USB or Wi-Fi tunnel running and retry."
         case .noHeldSession(let reason):
@@ -91,8 +85,6 @@ enum LocationInjectionError: Error, LocalizedError {
             return "1. Check USB connection or Wi-Fi\n2. Trust this computer on the device\n3. Refresh device list"
         case .endpointUnreachable:
             return "Wake and unlock the device, confirm it is on the same Wi-Fi (or reconnect USB), then retry. Spoofing state is preserved as uncertain, not cleared."
-        case .outputSizeExceeded:
-            return "If this persists, check pymobiledevice3 installation or report a bug."
         case .unsupportedIOSVersion:
             return "Start Tunnel from PathChanger, keep the device on USB or the same Wi-Fi, and retry. Keep the tunnel running and the app open while a spoof is active."
         default:

@@ -121,8 +121,6 @@ struct ErrorClassifier {
         // Location injection errors
         if let injectionError = error as? LocationInjectionError {
             switch injectionError {
-            case .timeout:
-                return .transient
             case .injectionFailed, .clearFailed, .noHeldSession:
                 return .retryable
             case .deviceNotFound, .tunneldNotRunning, .endpointUnreachable:
@@ -132,7 +130,7 @@ struct ErrorClassifier {
                 return .persistent
             case .developerModeRequired, .unsupportedIOSVersion:
                 return .fatal
-            case .invalidCoordinates, .rateLimited, .outputSizeExceeded:
+            case .invalidCoordinates, .rateLimited:
                 return .retryable
             }
         }
