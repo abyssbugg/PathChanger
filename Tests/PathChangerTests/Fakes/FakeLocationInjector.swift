@@ -109,6 +109,11 @@ actor FakeLocationInjector: LocationInjecting {
         ))
     }
 
+    /// A provider failure that is not a connection loss: the coordinator records it as a
+    /// one-off `.failed` (P2-5). Model a lost connection with `failNextApplication(with:)`
+    /// and a connection-class `LocationInjectionError` instead.
+    static let genericFailureCode = "generic provider failure"
+
     func failNextApplication(code: String) {
         guard !pendingApplications.isEmpty else { return }
         let pending = pendingApplications.removeFirst()

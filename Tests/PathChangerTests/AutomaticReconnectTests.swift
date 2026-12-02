@@ -601,7 +601,7 @@ final class AutomaticReconnectTests: XCTestCase {
 
         fixture.state.device.wifiDirectDeviceIds = [deviceID]
         try await waitUntil("burst 1") { await fixture.injector.pendingApplicationCount() == 1 }
-        await fixture.injector.failNextApplication(code: "No route to host")
+        await fixture.injector.failNextApplication(code: FakeLocationInjector.genericFailureCode)
         try await waitUntil("the next wait") { await fixture.sleeper.recordedRequests().count == 2 }
         fixture.state.device.wifiDirectDeviceIds = [deviceID]
         try await waitUntil("the spacing wait") { await fixture.sleeper.recordedRequests() == [60, 60, 20] }
@@ -654,7 +654,7 @@ final class AutomaticReconnectTests: XCTestCase {
         try await waitUntil("a burst") { await fixture.injector.pendingApplicationCount() == 1 }
         let waits = await fixture.sleeper.recordedRequests().count
         let applies = await applyCount(fixture.injector)
-        await fixture.injector.failNextApplication(code: "No route to host")
+        await fixture.injector.failNextApplication(code: FakeLocationInjector.genericFailureCode)
         // Ended: the loop waits again, stopped, or (a tunnel edge still pending) already
         // started the next burst.
         try await waitUntil("the burst ended") {
@@ -1111,7 +1111,7 @@ final class AutomaticReconnectTests: XCTestCase {
         let move = Task { await fixture.state.startSimulation() }
         try await waitUntil("the Move apply") { await fixture.injector.pendingApplicationCount() == 1 }
         source.inherit(replacedHelperSession(at: held))
-        await fixture.injector.failNextApplication(code: "No route to host")
+        await fixture.injector.failNextApplication(code: FakeLocationInjector.genericFailureCode)
         await move.value
 
         fixture.state.device.onTunnelActiveChanged?(true)
@@ -1222,7 +1222,7 @@ final class AutomaticReconnectTests: XCTestCase {
 
         let move = Task { await fixture.state.startSimulation() }
         try await waitUntil("the Move apply") { await fixture.injector.pendingApplicationCount() == 1 }
-        await fixture.injector.failNextApplication(code: "No route to host")
+        await fixture.injector.failNextApplication(code: FakeLocationInjector.genericFailureCode)
         await move.value
         source.finishReplacement(replacedHelperSession(at: held))
         fixture.state.device.onTunnelActiveChanged?(true)
@@ -1269,7 +1269,7 @@ final class AutomaticReconnectTests: XCTestCase {
         try await waitUntil("the Move cancelled the reconnect wait") { !fixture.state.isAwaitingAutomaticReconnect }
         // The phone drops out while the Move waits for the burst it replaces.
         fixture.state.device.wifiDirectDeviceIds = []
-        await fixture.injector.failNextApplication(code: "No route to host")
+        await fixture.injector.failNextApplication(code: FakeLocationInjector.genericFailureCode)
         await move.value
         XCTAssertFalse(fixture.state.canStartSimulation, "the Move was refused before any apply")
 
@@ -1351,7 +1351,7 @@ final class AutomaticReconnectTests: XCTestCase {
         // Burst 1: the phone is seen, but the helper fails to apply.
         fixture.state.device.wifiDirectDeviceIds = [deviceID]
         try await waitUntil("burst 1") { await fixture.injector.pendingApplicationCount() == 1 }
-        await fixture.injector.failNextApplication(code: "No route to host")
+        await fixture.injector.failNextApplication(code: FakeLocationInjector.genericFailureCode)
         try await waitUntil("the next wait") { await fixture.sleeper.recordedRequests().count == 2 }
         let observed357 = await fixture.sleeper.recordedRequests()
         XCTAssertEqual(observed357, [60, 60])
@@ -1369,7 +1369,7 @@ final class AutomaticReconnectTests: XCTestCase {
         fixture.clock.now = fixture.clock.now.addingTimeInterval(20)
         await fixture.sleeper.releaseOldest()
         try await waitUntil("burst 2") { await fixture.injector.pendingApplicationCount() == 1 }
-        await fixture.injector.failNextApplication(code: "No route to host")
+        await fixture.injector.failNextApplication(code: FakeLocationInjector.genericFailureCode)
         try await waitUntil("the next wait") { await fixture.sleeper.recordedRequests().count == 4 }
         fixture.state.device.wifiDirectDeviceIds = [deviceID]
         try await waitUntil("the spacing wait") { await fixture.sleeper.recordedRequests().count == 5 }

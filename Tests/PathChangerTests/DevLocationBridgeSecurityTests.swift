@@ -355,3 +355,42 @@ final class DeadSubprocessPathTests: XCTestCase {
         XCTAssertEqual(found, [], "a retired LocationInjectionError case is used again")
     }
 }
+
+/// P2-5: `FakeLocationInjector.failNextApplication(code:)` throws `FakeError.applicationFailed`,
+/// which the coordinator treats as a one-off failure, never a connection loss. A test must not
+/// label that failure with text the bridge classifies as a connection loss ("No route to host");
+/// a connection loss is modelled with `failNextApplication(with: LocationInjectionError…)`.
+final class HonestFailureFixtureTests: XCTestCase {
+    private static let tests = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+
+    func testNoRouteToHostIsAConnectionLossForTheBridge() {
+        XCTAssertEqual(DevLocationBridge.classifyProviderOutput("No route to host")?.isConnectionLoss, true)
+    }
+
+    func testGenericFailureCodesAreNotConnectionLossText() throws {
+        let call = try NSRegularExpression(pattern: #"failNextApplication\(code:\s*"([^"]*)"\)"#)
+        let enumerator = try XCTUnwrap(FileManager.default.enumerator(at: Self.tests, includingPropertiesForKeys: nil))
+        var mislabelled: [String] = []
+        var checked = 0
+        for case let url as URL in enumerator where url.pathExtension == "swift" {
+            let text = try String(contentsOf: url, encoding: .utf8)
+            for match in call.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+                guard let range = Range(match.range(at: 1), in: text) else { continue }
+                let code = String(text[range])
+                checked += 1
+                if DevLocationBridge.classifyProviderOutput(code)?.isConnectionLoss == true {
+                    mislabelled.append("\(url.lastPathComponent): \(code)")
+                }
+            }
+        }
+        XCTAssertGreaterThan(checked, 0, "no failNextApplication(code:) call was found; the scan is broken")
+        XCTAssertEqual(mislabelled, [], "a generic fake failure is labelled as a connection loss")
+    }
+
+    func testTheNamedGenericFailureCodeIsNotConnectionLossText() {
+        XCTAssertNotEqual(
+            DevLocationBridge.classifyProviderOutput(FakeLocationInjector.genericFailureCode)?.isConnectionLoss, true,
+            "FakeLocationInjector.genericFailureCode reads as a connection loss"
+        )
+    }
+}
