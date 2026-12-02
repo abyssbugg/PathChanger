@@ -127,26 +127,6 @@ final class SimulationStateManager: ObservableObject {
 
     // MARK: Location Control
 
-    /// Clear the simulated location on the selected device.
-    func clearLocation() async {
-        guard let targetDevice = deviceStateManager?.selectedDevice else {
-            errorHandler.handle(message: "No device selected", type: .device)
-            return
-        }
-
-        do {
-            try await locationBridge.clearLocation(for: targetDevice)
-            currentLocation = nil
-            targetLocation = nil
-            isSimulating = false
-            isPaused = false
-            onStatusMessage?("Location cleared")
-            errorHandler.clearCurrentError()
-        } catch {
-            errorHandler.handle(error, context: "Clear location")
-        }
-    }
-
     /// Choose how queued updates are drained.
     func setQueueStrategy(_ strategy: QueueProcessingStrategy) async {
         await locationBridge.setQueueStrategy(strategy)

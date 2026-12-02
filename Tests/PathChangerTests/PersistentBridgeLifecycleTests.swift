@@ -19,84 +19,10 @@ final class PersistentBridgeLifecycleTests: XCTestCase {
         XCTAssertNoThrow(try gate.begin(requestID: second, generation: 8))
     }
 
-    func testReadinessRequiresReadyProtocolMessage() {
-        var gate = PersistentBridgeReadinessGate()
-        XCTAssertFalse(gate.consume(ready: false))
-        XCTAssertFalse(gate.isReady)
-        XCTAssertTrue(gate.consume(ready: true))
-        XCTAssertTrue(gate.isReady)
-    }
-
-    func testTerminationEventsAreOrderedExactlyOnce() {
-        let session = LocationSessionIdentity(
-            stableDeviceID: "persistent-device",
-            transport: .wifi,
-            endpointClass: .remoteServiceDiscovery,
-            generation: 4
-        )
-        var events = PersistentBridgeTerminationEvents()
-
-        XCTAssertEqual(
-            events.consume(exitCode: 9, intentional: false, session: session),
-            [.processTerminated(exitCode: 9), .sessionLost(session, reason: "unexpected process exit")]
-        )
-        XCTAssertTrue(events.consume(exitCode: 9, intentional: false, session: session).isEmpty)
-
-        var intentional = PersistentBridgeTerminationEvents()
-        XCTAssertEqual(
-            intentional.consume(exitCode: 0, intentional: true, session: session),
-            [.processTerminated(exitCode: 0), .sessionLost(session, reason: "intentional stop")]
-        )
-    }
-
-    func testEventHubPublishesTerminationThenSessionLoss() async {
-        let session = LocationSessionIdentity(
-            stableDeviceID: "stream-device",
-            transport: .usb,
-            endpointClass: .direct,
-            generation: 2
-        )
-        let expected: [LocationBridgeEvent] = [
-            .processTerminated(exitCode: 7),
-            .sessionLost(session, reason: "unexpected process exit")
-        ]
-        let hub = PersistentBridgeEventHub()
-        let stream = hub.stream()
-        let collected = Task { () -> [LocationBridgeEvent] in
-            var result: [LocationBridgeEvent] = []
-            for await event in stream {
-                result.append(event)
-                if result.count == expected.count { break }
-            }
-            return result
-        }
-
-        hub.publish(expected)
-        let values = await collected.value
-        XCTAssertEqual(values, expected)
-    }
-
-    func testAnIntentionalStopReportsAnIntentionalSessionLoss() {
-        let session = LocationSessionIdentity(
-            stableDeviceID: "intent-device",
-            transport: .usb,
-            endpointClass: .direct,
-            generation: 5
-        )
-        var events = PersistentBridgeTerminationEvents()
-        let intentionalStop = events.consume(exitCode: 0, intentional: true, session: session)
-        XCTAssertTrue(intentionalStop.contains { event in
-            if case .sessionLost(_, reason: let reason) = event {
-                return reason == "intentional stop"
-            }
-            return false
-        })
-    }
-
     // MARK: - The live wait, termination and relaunch path (managed helper socket)
     //
     // The bridge talks to the managed helper over its authenticated socket; the old stdio
-    // cleanup()/waitForReady() path has no callers. These tests drive the real bridge and
+    // cleanup()/waitForReady() path was removed (P2-4). These tests drive the real bridge and
     // controller against a local fake helper (no device, no tunnel): a command waiting for
     // the slot is cancelled, the helper dies under the command in flight, and the next
     // start launches a new helper that answers.
@@ -503,5 +429,62 @@ final class HelperRecordLockTests: XCTestCase {
         let signature = source[functionRange.lowerBound...].prefix(while: { $0 != "(" })
         XCTAssertEqual(signature, "func removeArtifactsUnderRecordLock", "helper.json is deleted outside the locked removal")
         XCTAssertTrue(source.contains("try HelperRecordLock.withLock(recordURL: paths.recordURL)"), "the removal does not take the record lock")
+    }
+}
+
+/// P2-4 (R-16, F-26): the stdio-pipe bridge machinery, its unused event surface and the
+/// legacy subprocess Clear/availability paths had no production caller. They stay gone:
+/// the managed helper socket (`sendCommandSerialized`) and `AppState.clearLocation` are
+/// the live paths, and both must still be present.
+final class DeadBridgeMachineryTests: XCTestCase {
+    /// The non-comment lines of one production file, trimmed.
+    private func productionLines(_ relativePath: String) throws -> [String] {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        return try String(contentsOf: root.appendingPathComponent(relativePath), encoding: .utf8)
+            .components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.hasPrefix("//") }
+    }
+
+    private func hits(_ patterns: [String], in lines: [String]) -> [String] {
+        lines.filter { line in patterns.contains { line.range(of: $0, options: .regularExpression) != nil } }
+    }
+
+    func testThePersistentBridgeHasNoStdioProcessMachinery() throws {
+        let bridge = try productionLines("PathChanger/Device/PersistentLocationBridge.swift")
+        let retired = [
+            #"private var process: Process"#, #"\bstdinPipe\b"#, #"\bstdoutPipe\b"#, #"\bstderrPipe\b"#,
+            #"\bresponseBuffer\b"#, #"\bpendingContinuation\b"#, #"\btimeoutTask\b"#,
+            #"\breadyContinuation\b"#, #"\breadyTimeoutTask\b"#, #"\bisIntentionalStop\b"#,
+            #"func waitForReady\("#, #"func handleOutput\("#, #"func handleTermination\("#, #"func cleanup\(\)"#,
+            #"PersistentBridgeReadinessGate"#, #"PersistentBridgeTerminationEvents"#, #"mutating func cancel\(\)"#
+        ]
+        XCTAssertEqual(hits(retired, in: bridge), [], "the dead stdio bridge machinery is back")
+        XCTAssertFalse(hits([#"requestGate\.begin\("#], in: bridge).isEmpty, "the live socket request gate is missing")
+    }
+
+    func testThePersistentBridgeHasNoUnusedEventSurface() throws {
+        let bridge = try productionLines("PathChanger/Device/PersistentLocationBridge.swift")
+        let retired = [#"func events\(\)"#, #"func emit\("#, #"\beventHub\b"#, #"PersistentBridgeEventHub"#]
+        XCTAssertEqual(hits(retired, in: bridge), [], "the bridge exposes an event stream nothing publishes to")
+    }
+
+    func testTheLegacySubprocessClearAndAvailabilityPathsAreGone() throws {
+        let bridge = try productionLines("PathChanger/Device/DevLocationBridge.swift")
+        let retired = [
+            #"func clearLocation\(for device: Device\)"#, #"func checkAvailability\("#,
+            #"func buildLocationArguments\("#, #"func buildDvtArguments\("#
+        ]
+        XCTAssertEqual(hits(retired, in: bridge), [], "a legacy subprocess Clear or availability path is back")
+        XCTAssertFalse(hits([#"PersistentLocationBridge\.shared\.clearLocation\("#], in: bridge).isEmpty,
+                       "the acknowledged Clear through the managed helper is missing")
+
+        let simulation = try productionLines("PathChanger/Core/StateManagers/SimulationStateManager.swift")
+        XCTAssertEqual(hits([#"func clearLocation\("#], in: simulation), [],
+                       "SimulationStateManager has its own unacknowledged Clear again")
+        let app = try productionLines("PathChanger/PathChangerApp.swift")
+        XCTAssertFalse(hits([#"func clearLocation\(reconcilingConnection"#], in: app).isEmpty,
+                       "the live AppState Clear is missing")
     }
 }

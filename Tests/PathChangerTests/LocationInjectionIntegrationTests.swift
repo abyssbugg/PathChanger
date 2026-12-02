@@ -187,24 +187,6 @@ final class LocationInjectionIntegrationTests: XCTestCase {
         }
     }
 
-    // MARK: - Error Handling Tests
-
-    func testGracefulErrorHandling() async throws {
-        try PathChangerTestEnvironment.skipDeviceIntegrationTestsUnlessEnabled(
-            "Clearing location invokes pymobiledevice3 against host device services."
-        )
-
-        /// Test that errors are handled gracefully
-        // Try to clear location on non-existent device
-        do {
-            try await locationBridge.clearLocation(for: testDevice)
-            // May fail if device not available, which is expected
-            Logger.debug("✅ Clear location completed", category: .device)
-        } catch {
-            Logger.debug("✅ Clear location failed gracefully: \(error)", category: .device)
-        }
-    }
-
     // MARK: - iOS 18 Detection Tests
 
     func testIOS18ErrorMessageContainsGuidance() async throws {

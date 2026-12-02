@@ -1876,41 +1876,6 @@ struct PersistentBridgeRequestGate {
         guard accepts(requestID: requestID, generation: generation) else { return }
         pending = nil
     }
-
-    mutating func cancel() {
-        pending = nil
-    }
-}
-
-struct PersistentBridgeReadinessGate {
-    private(set) var isReady = false
-
-    mutating func consume(ready: Bool) -> Bool {
-        guard ready, !isReady else { return false }
-        isReady = true
-        return true
-    }
-}
-
-struct PersistentBridgeTerminationEvents {
-    private var consumed = false
-
-    mutating func consume(
-        exitCode: Int32,
-        intentional: Bool,
-        session: LocationSessionIdentity?
-    ) -> [LocationBridgeEvent] {
-        guard !consumed else { return [] }
-        consumed = true
-        var events: [LocationBridgeEvent] = [.processTerminated(exitCode: exitCode)]
-        if let session {
-            events.append(.sessionLost(
-                session,
-                reason: intentional ? "intentional stop" : "unexpected process exit"
-            ))
-        }
-        return events
-    }
 }
 
 struct PersistentBridgeWireRequest: Codable {
@@ -2169,26 +2134,9 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
     var onReplacedHelperLocationEnded: (@MainActor (String) -> Void)?
 
     // Private properties
-    private var process: Process?
-    private var stdinPipe: Pipe?
-    private var stdoutPipe: Pipe?
-    private var stderrPipe: Pipe?
-
-    // This type is `@MainActor`, so `responseBuffer`, `pendingContinuation` and
-    // `timeoutTask` are already serialized by actor isolation. An explicit lock would be
-    // redundant here and cannot be held safely across an `await`.
-    private var responseBuffer: String = ""
-    private var pendingContinuation: CheckedContinuation<BridgeResponse, Error>?
-    private var timeoutTask: Task<Void, Never>?
-    private var readyContinuation: CheckedContinuation<Bool, Never>?
-    private var readyTimeoutTask: Task<Void, Never>?
     private var requestGate = PersistentBridgeRequestGate()
     private let requestSerializer = PersistentBridgeRequestSerializer()
-    private var readinessGate = PersistentBridgeReadinessGate()
-    private var terminationEvents = PersistentBridgeTerminationEvents()
-    private let eventHub = PersistentBridgeEventHub()
     private var currentSession: LocationSessionIdentity?
-    private var isIntentionalStop = false
     private var isStarting = false
     private var processGeneration: UInt64 = 0
     private var helperController: ManagedLocationHelperController?
@@ -2331,7 +2279,6 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
                 .map(\.sessionGeneration)
                 .max() ?? 0
             processGeneration = max(processGeneration &+ 1, adoptedGeneration &+ 1)
-            isIntentionalStop = false
             isRunning = true
             lastError = nil
             Logger.info(
@@ -2512,7 +2459,6 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
             // This session never relied on it, so a failure here (for example a record
             // written by a different build) is logged and must not block quit.
             guard let controller = try? resolveHelperController() else { return }
-            isIntentionalStop = true
             do {
                 try await controller.shutdown()
                 Logger.info("[PersistentBridge] Managed helper from an earlier session stopped", category: .device)
@@ -2527,7 +2473,6 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
         guard let helperController else {
             throw PersistentBridgeError.processNotRunning
         }
-        isIntentionalStop = true
         try await helperController.shutdown()
         helperConnection = nil
         isRunning = false
@@ -2537,7 +2482,6 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
         adoptedHelperID = nil
         adoptedHelperSessions = []
         requestGate = PersistentBridgeRequestGate()
-        readinessGate = PersistentBridgeReadinessGate()
         Logger.info("[PersistentBridge] Managed helper stopped", category: .device)
     }
 
@@ -2919,7 +2863,6 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
             usesTunnelTransport = false
             cachedTunnelPID = nil
             requestGate = PersistentBridgeRequestGate()
-            readinessGate = PersistentBridgeReadinessGate()
             let inheritedGeneration = record.activeSessions.map(\.sessionGeneration).max() ?? 0
             processGeneration = max(processGeneration &+ 1, inheritedGeneration &+ 1)
             if !record.activeSessions.isEmpty {
@@ -3369,30 +3312,6 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
         }
     }
 
-    func events() -> AsyncStream<LocationBridgeEvent> {
-        eventHub.stream()
-    }
-
-    private func emit(_ event: LocationBridgeEvent) {
-        eventHub.publish([event])
-    }
-
-    /// Wait for ready signal from Python process
-    private func waitForReady() async throws -> Bool {
-        if readinessGate.isReady { return true }
-        return await withCheckedContinuation { continuation in
-            readyContinuation = continuation
-            readyTimeoutTask?.cancel()
-            readyTimeoutTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
-                guard !Task.isCancelled, let self, let pending = self.readyContinuation else { return }
-                self.readyContinuation = nil
-                self.readyTimeoutTask = nil
-                pending.resume(returning: false)
-            }
-        }
-    }
-
     /// A request failed in a way that means the helper it was sent to is gone or not ours.
     /// `failedOn` is the connection that request used (nil: no connection was held).
     func invalidateManagedHelperState(after error: Error, failedOn connection: ManagedLocationHelperConnection?) {
@@ -3417,7 +3336,6 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
         adoptedHelperID = nil
         adoptedHelperSessions = []
         requestGate = PersistentBridgeRequestGate()
-        readinessGate = PersistentBridgeReadinessGate()
         lastError = error
     }
 
@@ -3550,135 +3468,5 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
         let error = lastReconciliationError ?? PersistentBridgeError.timeout
         invalidateManagedHelperState(after: error, failedOn: sentOn)
         throw PersistentBridgeError.timeout
-    }
-
-    /// Handle output from Python process
-    private func handleOutput(_ output: String) {
-        responseBuffer += output
-
-        // Check for complete JSON lines
-        let lines = responseBuffer.components(separatedBy: "\n")
-        responseBuffer = lines.last ?? ""
-
-        for line in lines.dropLast() {
-            guard !line.isEmpty else { continue }
-
-            // Try to parse as JSON response
-            if let data = line.data(using: .utf8),
-               let response = try? JSONDecoder().decode(BridgeResponse.self, from: data) {
-
-                // Check for ready signal
-                if response.ready == true {
-                    Logger.debug("[PersistentBridge] Received ready signal", category: .device)
-                    if readinessGate.consume(ready: true), let pending = readyContinuation {
-                        readyContinuation = nil
-                        readyTimeoutTask?.cancel()
-                        readyTimeoutTask = nil
-                        pending.resume(returning: true)
-                    }
-                    continue
-                }
-
-                guard let responseID = response.request_id,
-                      let responseGeneration = response.session_generation else {
-                    Logger.info("[PersistentBridge] Ignoring response without request identity", category: .device)
-                    continue
-                }
-                guard requestGate.accepts(requestID: responseID, generation: responseGeneration) else {
-                    Logger.info("[PersistentBridge] Ignoring stale or mismatched response \(responseID)", category: .device)
-                    continue
-                }
-
-                if let continuation = pendingContinuation {
-                    pendingContinuation = nil
-                    timeoutTask?.cancel()
-                    timeoutTask = nil
-                    requestGate.finish(requestID: responseID, generation: responseGeneration)
-                    continuation.resume(returning: response)
-                    return
-                }
-            }
-        }
-    }
-
-    /// Handle process termination
-    private func handleTermination(exitCode: Int32) {
-        Logger.info("[PersistentBridge] Process terminated with exit code \(exitCode)", category: .device)
-
-        isRunning = false
-
-        if let pending = readyContinuation {
-            readyContinuation = nil
-            readyTimeoutTask?.cancel()
-            readyTimeoutTask = nil
-            pending.resume(returning: false)
-        }
-        if let continuation = pendingContinuation {
-            pendingContinuation = nil
-            timeoutTask?.cancel()
-            timeoutTask = nil
-            requestGate.cancel()
-            continuation.resume(throwing: PersistentBridgeError.processNotRunning)
-        }
-        eventHub.publish(terminationEvents.consume(
-            exitCode: exitCode,
-            intentional: isIntentionalStop,
-            session: currentSession
-        ))
-        cleanup()
-    }
-
-    /// Cleanup resources and reset gates for next generation
-    private func cleanup() {
-        timeoutTask?.cancel()
-        timeoutTask = nil
-        readyTimeoutTask?.cancel()
-        readyTimeoutTask = nil
-
-        stdinPipe?.fileHandleForWriting.closeFile()
-        stdinPipe?.fileHandleForReading.closeFile()
-        stdoutPipe?.fileHandleForReading.readabilityHandler = nil
-        stdoutPipe?.fileHandleForReading.closeFile()
-        stderrPipe?.fileHandleForReading.readabilityHandler = nil
-        stderrPipe?.fileHandleForReading.closeFile()
-
-        process = nil
-        stdinPipe = nil
-        stdoutPipe = nil
-        stderrPipe = nil
-        isRunning = false
-        responseBuffer = ""
-
-        // Reset gates for next process generation while preserving semantics
-        readinessGate = PersistentBridgeReadinessGate()
-        terminationEvents = PersistentBridgeTerminationEvents()
-
-        // Reset stats
-        requestCount = 0
-        averageResponseTime = 0
-        responseTimeAccumulator = 0
-        usesTunnelTransport = false
-        cachedTunnelPID = nil
-    }
-}
-
-@MainActor
-final class PersistentBridgeEventHub {
-    private var continuations: [UUID: AsyncStream<LocationBridgeEvent>.Continuation] = [:]
-
-    func stream() -> AsyncStream<LocationBridgeEvent> {
-        let id = UUID()
-        let pair = AsyncStream<LocationBridgeEvent>.makeStream()
-        pair.continuation.onTermination = { [weak self] _ in
-            Task { @MainActor in self?.continuations.removeValue(forKey: id) }
-        }
-        continuations[id] = pair.continuation
-        return pair.stream
-    }
-
-    func publish(_ events: [LocationBridgeEvent]) {
-        for event in events {
-            continuations.values.forEach { $0.yield(event) }
-        }
     }
 }

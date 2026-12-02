@@ -62,7 +62,7 @@ import Foundation
 ///
 /// if await limiter.checkRequest() {
 ///     // Request allowed - proceed with location update
-///     await bridge.setLocation(coordinate, for: device)
+///     _ = try await bridge.apply(request)
 /// } else {
 ///     // Request throttled - skip this update
 /// }
@@ -75,7 +75,7 @@ import Foundation
 /// ```swift
 /// // Will wait until rate limit allows
 /// await limiter.waitForAllowance()
-/// await bridge.setLocation(coordinate, for: device)
+/// _ = try await bridge.apply(request)
 /// ```
 ///
 /// ## Statistics

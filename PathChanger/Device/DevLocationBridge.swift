@@ -771,11 +771,10 @@ enum ClearAcknowledgementCheck: Equatable, Sendable {
 ///
 /// ```swift
 /// let bridge = DevLocationBridge()
-/// let coordinate = LocationCoordinate(latitude: 35.6762, longitude: 139.6503)
-///
+/// // `request` is a `LocationApplicationRequest` (target, coordinate, session).
 /// do {
-///     try await bridge.setLocation(coordinate, for: device)
-///     print("Location set successfully")
+///     let receipt = try await bridge.apply(request)
+///     // `.applied` only after the managed helper acknowledged it; `.queued` when rate-limited.
 /// } catch {
 ///     print("Failed: \(error)")
 /// }
@@ -786,16 +785,15 @@ enum ClearAcknowledgementCheck: Equatable, Sendable {
 /// - **Direct**: `--udid` whenever usbmux lists the device over USB or Network
 /// - **RSD**: `--rsd` with an external endpoint recorded by TunneldManager
 ///
-/// ## Performance Modes
+/// ## Delivery
 ///
-/// - **Standard Mode**: Creates new subprocess for each location update
-/// - **Performance Mode**: Uses persistent Python process for lower latency
+/// Every location goes through the managed location helper (`PersistentLocationBridge`)
+/// and is reported only after the helper acknowledges it; there is no per-update
+/// subprocess mode.
 ///
 /// ## Security Features
 ///
-/// - Command structure validation against allowlist
 /// - Input sanitization for all coordinates and device IDs
-/// - Output size limiting to prevent DoS
 /// - Rate limiting to protect device stability
 ///
 /// - Note: Developer Mode must be enabled on the iOS device.
@@ -1315,103 +1313,12 @@ actor DevLocationBridge: LocationInjecting {
         }
     }
 
-    /// Build pymobiledevice3 arguments based on device connection type with validation
-    /// Capability discovery selects direct or RSD access for developer services.
-    @MainActor
-    private func buildLocationArguments(subcommand: String, device: Device, extraArgs: [String] = []) throws -> [String] {
-        var args = ["-m", "pymobiledevice3", "developer", "dvt", "simulate-location", subcommand]
-        try ArgumentSanitizer.validateDeviceUDID(device.id)
-        let connection = TunneldManager.shared.locationConnectionArguments(for: device.id)
-        if connection.first == "--rsd", connection.count >= 3 {
-            guard ArgumentSanitizer.isValidIPv6Address(connection[1]) else {
-                throw LocationInjectionError.injectionFailed("Invalid RSD address: \(connection[1])")
-            }
-            if let port = Int(connection[2]) {
-                try ArgumentSanitizer.validatePort(port)
-            }
-        }
-        args.append(contentsOf: connection)
-        Logger.debug(
-            "Location command uses \(connection.joined(separator: " "))",
-            category: .device,
-            deviceUDID: device.id,
-            iosVersion: device.productVersion
-        )
-        args.append(contentsOf: extraArgs)
-        return args
-    }
-
-    // MARK: Clear Location
-
-    /// Clear simulated location (reset to real GPS) with validation
-    func clearLocation(for device: Device) async throws {
-        try ArgumentSanitizer.validateDeviceUDID(device.id)
-
-        let arguments = try await buildLocationArguments(subcommand: "clear", device: device)
-        let sanitizedArgs = try ArgumentSanitizer.sanitizeSubprocessArgs(arguments)
-        let result = try await runPython(arguments: sanitizedArgs, device: device)
-
-        if result.contains("InvalidServiceError") || result.contains("Unable to connect to Tunneld") {
-            throw LocationInjectionError.tunneldNotRunning
-        }
-        if result.contains("DeviceNotFoundError") {
-            throw LocationInjectionError.deviceNotFound
-        }
-        if result.contains("Traceback") || result.contains("rsd_dependency") {
-            throw LocationInjectionError.clearFailed("The tunnel address is stale. Start Tunnel again, then clear.")
-        }
-        if result.contains("DeveloperModeError") {
-            throw LocationInjectionError.developerModeRequired
-        }
-        if result.lowercased().contains("error") && !result.lowercased().contains("warning") {
-            throw LocationInjectionError.clearFailed(Self.shortPythonError(result))
-        }
-    }
-
     private static func shortPythonError(_ result: String) -> String {
         if result.contains("Traceback") || result.contains("rsd_dependency") {
             return "Could not reach the tunnel. Start Tunnel again."
         }
         let lines = result.split(whereSeparator: \.isNewline).map(String.init)
         return lines.last(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) ?? "pymobiledevice3 failed"
-    }
-
-    // MARK: Health Check
-
-    /// Check if location injection is available for device
-    func checkAvailability(for device: Device) async -> Result<Bool, LocationInjectionError> {
-        let arguments = await buildDvtArguments(subcommand: "ls", device: device)
-
-        do {
-            let result = try await runPython(arguments: arguments, device: device)
-
-            if result.contains("InvalidServiceError") || result.contains("Unable to connect to Tunneld") {
-                return .failure(.tunneldNotRunning)
-            }
-
-            if result.contains("DeveloperModeError") {
-                return .failure(.developerModeRequired)
-            }
-
-            if result.contains("DeviceNotFoundError") {
-                return .failure(.deviceNotFound)
-            }
-
-            return .success(true)
-        } catch {
-            return .failure(.injectionFailed(error.localizedDescription))
-        }
-    }
-
-    /// Build pymobiledevice3 DVT arguments (for general DVT commands like 'ls')
-    @MainActor
-    private func buildDvtArguments(subcommand: String, device: Device) -> [String] {
-        var args = ["-m", "pymobiledevice3", "developer", "dvt", subcommand]
-        args.append(contentsOf: TunneldManager.shared.locationConnectionArguments(for: device.id))
-        if subcommand == "ls" {
-            args.append("/")
-        }
-        return args
     }
 
     // MARK: Statistics
