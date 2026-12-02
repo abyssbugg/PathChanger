@@ -650,6 +650,9 @@ private final class ThreadRecordingFileManager: FileManager, @unchecked Sendable
 /// drawing stale content. Every input the canvas draws must make it unequal.
 @MainActor
 final class SimulationMapCanvasEqualityTests: XCTestCase {
+    /// One map scope for every canvas: SimulationView's scope never changes.
+    private static let mapScope = Namespace().wrappedValue
+
     private func canvas(
         marker: LocationMarker? = LocationMarker(
             coordinate: LocationCoordinate(latitude: 35.6762, longitude: 139.6503), style: .spoofed),
@@ -667,7 +670,8 @@ final class SimulationMapCanvasEqualityTests: XCTestCase {
     ) -> SimulationMapCanvas {
         SimulationMapCanvas(
             marker: marker, mode: mode, legs: legs, trailSegments: trailSegments, routeStops: routeStops,
-            mapStyle: mapStyle, mapLayer: mapLayer, cameraPosition: cameraPosition, position: .constant(cameraPosition),
+            mapStyle: mapStyle, mapLayer: mapLayer, mapScope: Self.mapScope,
+            cameraPosition: cameraPosition, position: .constant(cameraPosition),
             onCameraChangeEnd: { _, _ in }, onTap: { _ in }, onRemoveStop: { _ in }
         )
     }

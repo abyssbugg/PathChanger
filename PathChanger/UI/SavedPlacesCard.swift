@@ -137,7 +137,7 @@ struct SavedPlacesCard: View {
             }
             .frame(maxHeight: 268)
         }
-        .frame(width: 336)
+        .frame(width: MapOverlayLayout.cardWidth)
         .background(Organic.neutral100)
         .clipShape(RoundedRectangle(cornerRadius: Organic.radiusMD, style: .continuous))
         .overlay(

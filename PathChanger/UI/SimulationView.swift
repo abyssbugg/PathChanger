@@ -39,6 +39,8 @@ struct SimulationView: View {
     /// The camera MapKit last reported: the source of truth for preserving distance,
     /// heading and pitch across recenters and zooms. nil until the first camera change.
     @State private var lastKnownCamera: MapCameraState?
+    /// Connects the map to the compass, pitch and scale controls in `mapControlColumn`.
+    @Namespace private var mapScope
     // The temporary once-per-launch base-style synchronization was removed on
     // 2026-11-07: ContentView and the unified Settings panel read and write
     // mapBaseStyle through @AppStorage, and the on-map menu writes the same binding,
@@ -59,13 +61,14 @@ struct SimulationView: View {
                 HStack(alignment: .bottom) {
                     if mode == .joystick {
                         JoystickControlView()
-                            .padding(.leading, 24)
-                            .padding(.bottom, 24)
+                            .recordsMapOverlayFrame("joystickDial")
+                            .padding(.leading, MapOverlayLayout.inset)
+                            .padding(.bottom, MapOverlayLayout.bottomLeadingClearance)
                     }
                     Spacer()
-                    zoomStack
-                        .padding(.trailing, 16)
-                        .padding(.bottom, 20)
+                    mapControlColumn
+                        .padding(.trailing, MapOverlayLayout.inset)
+                        .padding(.bottom, MapOverlayLayout.inset)
                 }
             }
 
@@ -74,6 +77,7 @@ struct SimulationView: View {
                 mapFooter
             }
         }
+        .mapScope(mapScope)
         .onAppear {
             appState.activeMode = mode
             appState.placeNameResolver?.update(for: appState.locationPresentation.appliedCoordinate)
@@ -131,6 +135,7 @@ struct SimulationView: View {
             routeStops: showsRoute ? appState.currentRoute : [],
             mapStyle: mapStyle,
             mapLayer: mapLayer,
+            mapScope: mapScope,
             cameraPosition: position,
             position: $position,
             onCameraChangeEnd: { region, camera in
@@ -173,6 +178,7 @@ struct SimulationView: View {
                         .clipShape(Capsule())
                 }
             }
+            .recordsMapOverlayFrame("mapFooterContent")
         }
         .padding(.horizontal, 16)
         .padding(.bottom, 12)
@@ -217,6 +223,20 @@ struct SimulationView: View {
             withAnimation { position = newPosition }
         } else {
             position = newPosition
+        }
+    }
+
+    /// UI-005: MapKit's scale, compass and pitch controls and the zoom buttons in one
+    /// column at the map's trailing edge. Left to MapKit, its pitch control covered the
+    /// zoom buttons (598ac22: a 30×62 pt overlap at 1180×760).
+    private var mapControlColumn: some View {
+        VStack(alignment: .trailing, spacing: Organic.space2) {
+            MapScaleView(anchorEdge: .trailing, scope: mapScope)
+            MapCompass(scope: mapScope)
+                .mapControlVisibility(.visible) // shown at north-up too, as the built-in compass was
+            MapPitchSlider(scope: mapScope)
+            zoomStack
+                .recordsMapOverlayFrame("zoomStack")
         }
     }
 
@@ -411,6 +431,8 @@ struct SimulationMapCanvas: View, Equatable {
     let mapStyle: MapStyleType
     /// The optional layers (3D, traffic, places) on top of the base style.
     let mapLayer: MapLayerConfiguration
+    /// The scope shared with SimulationView's control column.
+    let mapScope: Namespace.ID
     /// The camera position this canvas was built with: the binding alone always reads the
     /// current value, so it cannot tell a moved camera apart.
     let cameraPosition: MapCameraPosition
@@ -427,7 +449,7 @@ struct SimulationMapCanvas: View, Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.marker == rhs.marker && lhs.mode == rhs.mode && lhs.legs == rhs.legs
             && lhs.trailSegments == rhs.trailSegments && lhs.routeStops == rhs.routeStops
-            && lhs.mapStyle == rhs.mapStyle && lhs.mapLayer == rhs.mapLayer
+            && lhs.mapStyle == rhs.mapStyle && lhs.mapLayer == rhs.mapLayer && lhs.mapScope == rhs.mapScope
             && lhs.cameraPosition == rhs.cameraPosition
     }
 
@@ -436,7 +458,7 @@ struct SimulationMapCanvas: View, Equatable {
         Self.debugBuildCount += 1
 #endif
         return MapReader { proxy in
-            Map(position: $position, interactionModes: [.all]) {
+            Map(position: $position, interactionModes: [.all], scope: mapScope) {
                 if let marker {
                     Annotation(marker.accessibilityLabel, coordinate: marker.coordinate.clLocationCoordinate2D) {
                         // Staged (nothing sent, PRODUCT_REQUIREMENTS 5.2): a hollow dashed
@@ -509,11 +531,8 @@ struct SimulationMapCanvas: View, Equatable {
                 }
             }
             .mapStyle(mapLayer.mapStyle(for: mapStyle))
-            .mapControls {
-                MapCompass()
-                MapPitchSlider()
-                MapScaleView()
-            }
+            // No built-in controls: SimulationView's control column holds them (UI-005).
+            .mapControls {}
             .onMapCameraChange(frequency: .onEnd) { context in
                 // MapKit always reports the current camera with a change
                 // (MapCameraUpdateContext.camera is not optional).

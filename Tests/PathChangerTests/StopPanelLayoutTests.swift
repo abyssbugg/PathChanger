@@ -708,3 +708,166 @@ final class WindowMinimumSizeTests: XCTestCase {
         XCTAssertEqual(hosting.fittingSize, WindowLayout.minimumContentSize)
     }
 }
+
+// MARK: - UI-005 map overlay insets
+
+/// One measured window: the map's frame, MapKit's own views by kind, and the overlays
+/// the app records (`MapOverlayFrames`), all in window coordinates with y down.
+private struct MapOverlayMeasurement {
+    var map: CGRect = .null
+    var mapKit: [String: [CGRect]] = [:]
+    var overlays: [String: CGRect] = [:]
+
+    /// The inset every overlay must keep: the designed `MapOverlayLayout.inset`, and never
+    /// less than the margin MapKit keeps for its own Apple Maps logo, measured in the same
+    /// window, so shrinking the constant cannot pass. Nil when the logo was not measured.
+    var requiredInset: CGFloat? {
+        guard let logo = mapKit["logo"]?.first, !map.isNull, logo.minX > map.minX else { return nil }
+        return max(MapOverlayLayout.inset, logo.minX - map.minX)
+    }
+}
+
+/// True when the two frames share an area; frames that only touch do not overlap.
+private func overlap(_ first: CGRect, _ second: CGRect) -> Bool {
+    let shared = first.intersection(second)
+    return !shared.isNull && shared.width > 0 && shared.height > 0
+}
+
+/// One bottom-leading overlay case: the mode, whether its card is open, and the
+/// recorded overlay to check.
+private struct BottomLeadingCase {
+    let name: String
+    let mode: AppMode
+    let cardOpen: Bool
+    let overlay: String
+}
+
+private let mapKitViewKinds: [(kind: String, classFragment: String)] = [
+    ("map", "MKMapView"), ("compass", "CompassView"), ("pitch", "PitchControl"),
+    ("logo", "AppleLogo"), ("legal", "AttributionLabel")
+]
+
+extension GUIArrangementSnapshotTests {
+    /// The minimum window and a large one. Light and Dark measured the same on 598ac22,
+    /// so the layout is measured in Light.
+    fileprivate static let overlayWindowSizes = [WindowLayout.minimumContentSize, CGSize(width: 1800, height: 1100)]
+
+    private func measureOverlays(_ state: AppState, _ initial: ContentViewInitialState, size: CGSize, name: String) async -> MapOverlayMeasurement {
+        MapOverlayFrames.frames = [:]
+        let container = await render(window(state, initial), size: size, dark: false, name: "overlays-\(name)")
+        for _ in 0..<10 {
+            container.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+            await Task.yield()
+        }
+        var result = MapOverlayMeasurement(overlays: MapOverlayFrames.frames)
+        func walk(_ view: NSView) {
+            guard !view.isHidden, view.alphaValue > 0 else { return }
+            let className = String(describing: type(of: view))
+            if let kind = mapKitViewKinds.first(where: { className.contains($0.classFragment) })?.kind {
+                var frame = view.convert(view.bounds, to: container)
+                frame.origin.y = container.bounds.height - frame.maxY
+                if kind == "map" { result.map = frame } else { result.mapKit[kind, default: []].append(frame) }
+            }
+            view.subviews.forEach(walk)
+        }
+        walk(container)
+        return result
+    }
+
+    private func label(_ size: CGSize) -> String { "\(Int(size.width))×\(Int(size.height))" }
+
+    /// UI-005: MapKit's compass and pitch control and the zoom buttons share one column,
+    /// none on top of another or of the coordinate footer, each one inset from the map's
+    /// trailing and bottom edges. On 598ac22 MapKit drew the pitch control over the zoom
+    /// buttons.
+    func testMapControlsShareOneColumnInsetFromTheEdges() async {
+        for size in Self.overlayWindowSizes {
+            let state = makeState(mode: .teleport)
+            await hold(s0, on: state, thenMode: .teleport)
+            let measured = await measureOverlays(state, ContentViewInitialState(mode: .teleport), size: size, name: "controls-\(label(size))")
+            XCTAssertEqual(measured.mapKit["compass"]?.count, 1, "harness: one MapKit compass (\(label(size)))")
+            XCTAssertEqual(measured.mapKit["pitch"]?.count, 1, "harness: one MapKit pitch control (\(label(size)))")
+            guard let compass = measured.mapKit["compass"]?.first, let pitch = measured.mapKit["pitch"]?.first,
+                  let zoom = measured.overlays["zoomStack"], let footer = measured.overlays["mapFooterContent"], !measured.map.isNull else {
+                XCTFail("harness: map, compass, pitch control, zoom buttons and coordinate footer measured (\(label(size))): \(measured)")
+                continue
+            }
+            guard let required = measured.requiredInset else {
+                XCTFail("harness: MapKit's logo margin measured (\(label(size))): \(measured)")
+                continue
+            }
+            let controls = ["compass": compass, "pitch control": pitch, "zoom buttons": zoom]
+            let all = controls.merging(["coordinate footer": footer]) { first, _ in first }
+            let names = all.keys.sorted()
+            for (index, first) in names.enumerated() {
+                for second in names[(index + 1)...] {
+                    XCTAssertFalse(overlap(all[first]!, all[second]!),
+                                   "\(first) \(all[first]!) overlaps \(second) \(all[second]!) (\(label(size)))")
+                }
+            }
+            for (name, frame) in controls {
+                XCTAssertGreaterThanOrEqual(measured.map.maxX - frame.maxX, required,
+                                            "\(name) \(frame) is one inset from the map's trailing edge \(measured.map.maxX) (\(label(size)))")
+                XCTAssertGreaterThanOrEqual(measured.map.maxY - frame.maxY, required,
+                                            "\(name) \(frame) is one inset above the map's bottom edge \(measured.map.maxY) (\(label(size)))")
+            }
+        }
+    }
+
+    /// UI-005: the joystick dial and a tall mode card end one inset above MapKit's Apple
+    /// Maps logo and Legal link, and one inset from the map's leading edge. On 598ac22 the
+    /// dial overlapped the logo and the Jump card covered both at 1180×760.
+    func testBottomLeadingOverlaysStayClearOfMapKitsAttribution() async {
+        let cases = [
+            BottomLeadingCase(name: "joystick", mode: .joystick, cardOpen: false, overlay: "joystickDial"),
+            BottomLeadingCase(name: "jump", mode: .jump, cardOpen: true, overlay: "modeCard")
+        ]
+        for size in Self.overlayWindowSizes {
+            for item in cases {
+                let state = makeState(mode: item.mode, stops: item.mode == .jump ? [s0] : [])
+                let measured = await measureOverlays(state, ContentViewInitialState(mode: item.mode, cardOpen: item.cardOpen),
+                                              size: size, name: "attribution-\(item.name)-\(label(size))")
+                let attribution = ["Apple Maps logo": measured.mapKit["logo"] ?? [], "Legal link": measured.mapKit["legal"] ?? []]
+                guard let overlay = measured.overlays[item.overlay], attribution.values.allSatisfy({ $0.count == 1 }),
+                      let required = measured.requiredInset else {
+                    XCTFail("harness: \(item.overlay), one logo and one Legal link measured (\(item.name), \(label(size))): \(measured)")
+                    continue
+                }
+                XCTAssertGreaterThanOrEqual(overlay.minX - measured.map.minX, required,
+                                            "\(item.overlay) \(overlay) is one inset from the map's leading edge (\(label(size)))")
+                for (name, frames) in attribution {
+                    let frame = frames[0]
+                    guard frame.minX < overlay.maxX, overlay.minX < frame.maxX else { continue }
+                    XCTAssertGreaterThanOrEqual(frame.minY - overlay.maxY, required,
+                                                "\(item.overlay) \(overlay) ends one inset above MapKit's \(name) \(frame) (\(label(size)))")
+                }
+            }
+        }
+    }
+
+    /// UI-005: the panel handle sits one inset from the map's leading edge, and one inset
+    /// beside an open card instead of under it. On 598ac22 it sat at x = 0 and the open
+    /// card, drawn above it from x = 16, covered it.
+    func testThePanelHandleIsInsetAndSitsBesideAnOpenCard() async {
+        for size in Self.overlayWindowSizes {
+            let closed = await measureOverlays(makeState(mode: .jump, stops: [s0]), ContentViewInitialState(mode: .jump, cardOpen: false),
+                                               size: size, name: "handle-closed-\(label(size))")
+            if let handle = closed.overlays["panelHandle"], let required = closed.requiredInset {
+                XCTAssertGreaterThanOrEqual(handle.minX - closed.map.minX, required,
+                                            "closed: the handle \(handle) is one inset from the map's leading edge (\(label(size)))")
+            } else {
+                XCTFail("harness: handle and map measured with the card closed (\(label(size))): \(closed)")
+            }
+            let open = await measureOverlays(makeState(mode: .jump, stops: [s0]), ContentViewInitialState(mode: .jump, cardOpen: true),
+                                             size: size, name: "handle-open-\(label(size))")
+            guard let handle = open.overlays["panelHandle"], let card = open.overlays["modeCard"], let required = open.requiredInset else {
+                XCTFail("harness: handle and card measured with the card open (\(label(size))): \(open)")
+                continue
+            }
+            XCTAssertFalse(overlap(handle, card), "open: the handle \(handle) is not under the card \(card) (\(label(size)))")
+            XCTAssertGreaterThanOrEqual(handle.minX - card.maxX, required,
+                                        "open: the handle \(handle) sits one inset beside the card \(card) (\(label(size)))")
+        }
+    }
+}

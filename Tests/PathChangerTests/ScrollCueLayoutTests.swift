@@ -233,14 +233,21 @@ final class SavedPlacesCardLayoutTests: XCTestCase {
     }
 
     /// Regression guard (passes on 1cd6de9 by design: UI-004 sizing was not reproduced there):
-    /// the longest list keeps the card inside the map area's bottom inset.
+    /// the longest list keeps the card one map overlay inset inside the map's bottom edge,
+    /// and at the smallest map the window allows, above MapKit's logo and Legal row
+    /// (UI-005). The shorter map is below the window's minimum, so the fixed-height card is
+    /// only held to the edge inset there.
     func testTheSavedCardStaysInsideTheBottomInsetWithTheLongestList() async {
         let manager = makeManager(favorites: 50)
         for height in [Self.minimumMapHeight, Self.minimumMapHeight - 198] {
             let layout = await layOut(manager, tab: .favorites, mapHeight: height)
             XCTAssertGreaterThan(layout.card.height, 0, "harness: card measured at \(height)")
-            XCTAssertLessThanOrEqual(layout.card.maxY, height - ModeContextCard.placementInsets.bottom + 0.5,
+            XCTAssertLessThanOrEqual(layout.card.maxY, height - MapOverlayLayout.inset + 0.5,
                                      "the Saved card \(layout.card) must end inside the bottom inset of a \(height) pt map")
+            if height >= Self.minimumMapHeight {
+                XCTAssertLessThanOrEqual(layout.card.maxY, height - MapOverlayLayout.bottomLeadingClearance + 0.5,
+                                         "the Saved card \(layout.card) must end above MapKit's attribution row of a \(height) pt map")
+            }
         }
     }
 }

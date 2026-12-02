@@ -92,11 +92,11 @@ struct ContentHuggingLayout: Layout {
 struct ModeContextCard: View {
     @AppStorage("unitsMetric") private var unitsMetric: Bool = true
     /// Where ContentView places the card in the map area: 12 pt below the location panel,
-    /// on the panel's left edge, with a bottom margin so the footer never touches the
-    /// window edge.
+    /// on the panel's left edge, ending above MapKit's logo and Legal row (UI-005).
+    /// Trailing is the shared map overlay inset.
     static let placementInsets = EdgeInsets(
         top: Organic.space4 + LocationPanelMetrics.height + Organic.space3,
-        leading: 16, bottom: 16, trailing: 16
+        leading: MapOverlayLayout.inset, bottom: MapOverlayLayout.bottomLeadingClearance, trailing: MapOverlayLayout.inset
     )
 
     @EnvironmentObject var appState: AppState
@@ -160,7 +160,7 @@ struct ModeContextCard: View {
             }
             footer
         }
-        .frame(width: 336)
+        .frame(width: MapOverlayLayout.cardWidth)
         .background(Organic.neutral100)
         .clipShape(RoundedRectangle(cornerRadius: Organic.radiusMD, style: .continuous))
         .overlay(

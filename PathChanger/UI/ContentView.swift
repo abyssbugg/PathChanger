@@ -596,14 +596,14 @@ struct ContentView: View {
                     onMove: performMove,
                     onCommitCoords: commitTeleport
                 )
-                .padding(ModeContextCard.placementInsets)
+                .modeCardPlacement()
                 .zIndex(25)
             }
 
             VStack {
                 Spacer().allowsHitTesting(false)
                 HStack {
-                    handleButton
+                    handleButton.panelHandlePlacement(panelOpen: cardOpen || savedOpen)
                     Spacer().allowsHitTesting(false)
                 }
                 Spacer().allowsHitTesting(false)
@@ -955,9 +955,9 @@ struct ContentView: View {
                 .rotationEffect(.degrees(cardOpen || savedOpen ? 0 : 180))
                 .frame(width: 17, height: 46)
                 .background(Organic.neutral100)
-                .clipShape(UnevenRoundedRectangle(topLeadingRadius: 0, bottomLeadingRadius: 0, bottomTrailingRadius: 10, topTrailingRadius: 10, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .overlay(
-                    UnevenRoundedRectangle(topLeadingRadius: 0, bottomLeadingRadius: 0, bottomTrailingRadius: 10, topTrailingRadius: 10, style: .continuous)
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .stroke(Organic.neutral300, lineWidth: 1)
                 )
                 .shadow(color: Organic.shadow.opacity(0.08), radius: 3, y: 1)

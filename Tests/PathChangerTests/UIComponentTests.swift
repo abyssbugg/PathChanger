@@ -728,7 +728,7 @@ final class LegacyLocationSemanticsPresentationTests: XCTestCase {
         XCTAssertTrue(source.contains("location.teleport.targetHint"))
         XCTAssertTrue(source.contains("ContentHuggingLayout {"), "the card's content scrolls inside a height ceiling")
         XCTAssertFalse(Self.cardBodyReintroducesFixedSize(source), "fixedSize pushed the footer out of the window")
-        XCTAssertTrue(try sourceFile("PathChanger/UI/ContentView.swift").contains(".padding(ModeContextCard.placementInsets)"))
+        XCTAssertTrue(try sourceFile("PathChanger/UI/ContentView.swift").contains(".modeCardPlacement()") && sourceFile("PathChanger/UI/DesignSystem.swift").contains(".padding(ModeContextCard.placementInsets)"), "the card is placed with placementInsets (UI-005)")
         XCTAssertFalse(source.contains(".frame(maxHeight: 560)"))
     }
 

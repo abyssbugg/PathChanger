@@ -32,6 +32,71 @@ enum WindowLayout {
     static let minimumContentSize = CGSize(width: 1180, height: 760)
 }
 
+/// UI-005: where overlays sit on the map. One inset separates every overlay from the
+/// map's edges and from its neighbours. Measured on 598ac22 (1180×760 and 1800×1100,
+/// Light and Dark alike): MapKit drew its pitch control on top of the zoom buttons, the
+/// panel handle sat at x = 0 under an open card, and the joystick dial and a tall card
+/// covered MapKit's Apple Maps logo and Legal link.
+enum MapOverlayLayout {
+    /// Gap between a map overlay and the map's edge or a neighbouring overlay.
+    static let inset: CGFloat = Organic.space4
+    /// Width of the mode card and the Saved card.
+    static let cardWidth: CGFloat = 336
+    /// MapKit's attribution row (Apple Maps logo and Legal) at the map's bottom-leading
+    /// corner: on 598ac22 the logo starts 36 pt above the map's bottom edge.
+    /// `GUIArrangementSnapshotTests` measures the real MapKit views, so a MapKit change
+    /// fails a test instead of hiding the attribution.
+    static let attributionRowHeight: CGFloat = 36
+    /// Bottom margin for overlays at the map's bottom-leading corner: above the
+    /// attribution row, one inset clear of it.
+    static var bottomLeadingClearance: CGFloat { attributionRowHeight + inset }
+
+    /// The panel handle: one inset from the map's leading edge, or one inset beside an
+    /// open card so the card never covers it.
+    static func panelHandleLeading(panelOpen: Bool) -> CGFloat {
+        panelOpen ? ModeContextCard.placementInsets.leading + cardWidth + inset : inset
+    }
+}
+
+#if DEBUG
+/// Frames of the map overlays in window coordinates, for the overlay layout tests.
+@MainActor
+enum MapOverlayFrames {
+    static var frames: [String: CGRect] = [:]
+}
+#endif
+
+extension View {
+    /// Records this overlay's frame under `key` in debug builds (`MapOverlayFrames`).
+    @ViewBuilder
+    func recordsMapOverlayFrame(_ key: String) -> some View {
+#if DEBUG
+        background(
+            GeometryReader { proxy in
+                let frame = proxy.frame(in: .global)
+                Color.clear
+                    .onAppear { MapOverlayFrames.frames[key] = frame }
+                    .onChange(of: frame) { _, newFrame in MapOverlayFrames.frames[key] = newFrame }
+            }
+        )
+#else
+        self
+#endif
+    }
+
+    /// UI-005: the mode card's place in the map area (`ModeContextCard.placementInsets`).
+    func modeCardPlacement() -> some View {
+        recordsMapOverlayFrame("modeCard").padding(ModeContextCard.placementInsets)
+    }
+
+    /// UI-005: the panel handle's place: one inset from the map's leading edge, or one
+    /// inset beside an open card (`MapOverlayLayout.panelHandleLeading`).
+    func panelHandlePlacement(panelOpen: Bool) -> some View {
+        recordsMapOverlayFrame("panelHandle")
+            .padding(.leading, MapOverlayLayout.panelHandleLeading(panelOpen: panelOpen))
+    }
+}
+
 enum Organic {
     static let bg = Color(lightHex: 0xF5EAD8, darkHex: 0x1A1714)
     static let surface = Color(lightHex: 0xEBDDC5, darkHex: 0x241F1B)
