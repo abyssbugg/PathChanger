@@ -289,3 +289,83 @@ final class DeviceVersionTests: XCTestCase {
         XCTAssertEqual(deviceNilVersion.iosVersion, "Unknown")
     }
 }
+
+/// Locked decision 14 (AGENTS.md): iOS 18 and newer, through iOS 27, are allowed with caution
+/// UI only; no hard rejection. P2-3b: neither the version helpers nor the live apply path
+/// (`DevLocationBridge.apply` through `PersistentLocationBridge.setLocation`) may turn a
+/// device's iOS version into a refusal.
+final class ApplyNeverBlocksByIOSVersionTests: XCTestCase {
+    /// iOS 17 through 27, with patch levels, plus versions nothing can parse.
+    private let versions = ["17.0", "17.4", "18.0", "18.4.1", "19.0", "26.1", "27.0", "27.2", "abc", "", "18.x"]
+
+    func testNoIOSVersionIsRejected() {
+        for version in versions {
+            XCTAssertTrue(IOSVersionHelper.isVersionSupported(version), "IOSVersionHelper rejects \(version.debugDescription)")
+            XCTAssertTrue(ArgumentSanitizer.isIOSVersionSupported(version), "ArgumentSanitizer rejects \(version.debugDescription)")
+            XCTAssertNoThrow(try ArgumentSanitizer.validateIOSVersion(version), "validateIOSVersion throws for \(version.debugDescription)")
+            let device = Device(id: "0000000000000000000000000000000000000018", displayName: "iPhone", connectionType: .usb,
+                                productType: "iPhone17,1", productVersion: version, deviceName: "iPhone")
+            XCTAssertTrue(device.isIOSVersionSupported, "Device rejects \(version.debugDescription)")
+        }
+        let unknown = Device(id: "0000000000000000000000000000000000000019", displayName: "iPhone", connectionType: .usb,
+                             productType: "iPhone17,1", productVersion: nil, deviceName: "iPhone")
+        XCTAssertTrue(unknown.isIOSVersionSupported, "a device with no reported version is rejected")
+    }
+
+    /// The bridge never sees a version: `LocationApplicationRequest` carries only the device ID
+    /// and transport. These four functions are the whole live apply path, so a version check
+    /// added to any of them is a hard block on that path.
+    func testTheLiveApplyPathHasNoIOSVersionCheck() throws {
+        let path = [
+            ("PathChanger/Device/DevLocationBridge.swift", "func apply(_ request: LocationApplicationRequest)"),
+            ("PathChanger/Device/DevLocationBridge.swift", "private func applyViaPersistentBridge("),
+            ("PathChanger/Device/DevLocationBridge.swift", "private func setLocationViaPersistentBridge("),
+            ("PathChanger/Device/PersistentLocationBridge.swift", "func setLocation(")
+        ]
+        let versionTokens = #"(?i)(productversion|iosversion|osversion|isversionsupported|parseversion|iosmajorversion|iosminorversion|needsmodernioscaution)"#
+        for (file, signature) in path {
+            let body = try functionBody(file: file, signature: signature)
+            XCTAssertGreaterThan(body.count, 5, "\(file): \(signature) not found or empty")
+            let hits = body.filter { $0.range(of: versionTokens, options: .regularExpression) != nil }
+            XCTAssertEqual(hits, [], "\(file): \(signature) checks the iOS version")
+        }
+    }
+
+    /// No production code constructs `unsupportedIOSVersion`: the case is only declared and
+    /// matched, never thrown.
+    func testNoProductionCodeThrowsUnsupportedIOSVersion() throws {
+        let root = Self.repositoryRoot.appendingPathComponent("PathChanger")
+        let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)?
+            .compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" } ?? []
+        XCTAssertGreaterThan(files.count, 50, "production sources not found under \(root.path)")
+        var hits: [String] = []
+        for url in files {
+            for (index, line) in try String(contentsOf: url, encoding: .utf8).components(separatedBy: "\n").enumerated() {
+                let text = line.trimmingCharacters(in: .whitespaces)
+                guard !text.hasPrefix("//"), text.contains("unsupportedIOSVersion("),
+                      !text.hasPrefix("case unsupportedIOSVersion("), !text.hasPrefix("case .unsupportedIOSVersion(") else { continue }
+                hits.append("\(url.lastPathComponent):\(index + 1): \(text)")
+            }
+        }
+        XCTAssertEqual(hits, [], "production code raises unsupportedIOSVersion")
+    }
+
+    private static let repositoryRoot = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+
+    /// The lines of the function whose declaration starts with `signature`, through its
+    /// closing brace (braces counted per line; the bodies checked hold no brace in a string).
+    private func functionBody(file: String, signature: String) throws -> [String] {
+        let lines = try String(contentsOf: Self.repositoryRoot.appendingPathComponent(file), encoding: .utf8)
+            .components(separatedBy: "\n")
+        guard let start = lines.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces).hasPrefix(signature) }) else { return [] }
+        var depth = 0, opened = false, body: [String] = []
+        for line in lines[start...] {
+            body.append(line)
+            depth += line.filter { $0 == "{" }.count - line.filter { $0 == "}" }.count
+            opened = opened || line.contains("{")
+            if opened && depth <= 0 { break }
+        }
+        return body
+    }
+}
