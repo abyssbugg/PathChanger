@@ -99,6 +99,7 @@
 "route.export" = "GPXをエクスポート";
 "route.library" = "ルートライブラリ";
 "route.noRoute" = "ルートが読み込まれていません";
+"route.atEachStop" = "各地点で";
 "route.pointCount" = "%d ポイント";
 
 // MARK: - Settings

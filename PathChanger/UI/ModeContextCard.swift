@@ -375,7 +375,7 @@ struct ModeContextCard: View {
             settings: stopSettings,
             controls: StopTravelCardText.visibleControls(for: mode, settings: stopSettings)
                 .filter { $0 != .arrival && $0 != .jumpTiming },
-            title: "At the stops",
+            title: L10n.Route.atEachStop,
             // Controls stay enabled mid-run; the warning is kept while a run is active
             // (D-UX1 as amended 2026-12-04), see `StopTravelCardText.runEditNote`.
             note: StopTravelCardText.runEditNote(isRunActive: isStopRunActive)

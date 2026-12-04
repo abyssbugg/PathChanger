@@ -132,6 +132,8 @@ enum L10n {
         static let exportGPX = LocalizedStringKey("route.export")
         static let library = LocalizedStringKey("route.library")
         static let noRoute = LocalizedStringKey("route.noRoute")
+        /// Heading of the stop options in Jump, Two-Spot and Multi-Spot (D-UX3).
+        static var atEachStop: String { NSLocalizedString("route.atEachStop", comment: "Stop options heading") }
         static func pointCount(_ count: Int) -> String {
             String(format: NSLocalizedString("route.pointCount", comment: ""), count)
         }

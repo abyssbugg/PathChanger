@@ -99,6 +99,7 @@
 "route.export" = "Export GPX";
 "route.library" = "Route Library";
 "route.noRoute" = "No route loaded";
+"route.atEachStop" = "At each stop";
 "route.pointCount" = "%d points";
 
 // MARK: - Settings

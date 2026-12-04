@@ -324,3 +324,35 @@ final class LocalizationTests: XCTestCase {
     }
 
 }
+
+/// UX-2 (owner decision D-UX3): the stop options heading reads "At each stop", localized
+/// in English and Japanese, and the old "At the stops" is gone from the app.
+final class AtEachStopHeadingTests: XCTestCase {
+    private let root = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+
+    func testTheStopOptionsHeadingIsTheLocalizedAtEachStop() throws {
+        let card = try String(contentsOf: root.appendingPathComponent("PathChanger/UI/ModeContextCard.swift"), encoding: .utf8)
+        XCTAssertTrue(card.contains("title: L10n.Route.atEachStop,"), "the stop options heading uses the localized key")
+
+        let english = try XCTUnwrap(Bundle.main.path(forResource: "en", ofType: "lproj").flatMap(Bundle.init(path:)))
+        let japanese = try XCTUnwrap(Bundle.main.path(forResource: "ja", ofType: "lproj").flatMap(Bundle.init(path:)))
+        XCTAssertEqual(english.localizedString(forKey: "route.atEachStop", value: "MISSING", table: nil), "At each stop")
+        let japaneseHeading = japanese.localizedString(forKey: "route.atEachStop", value: "MISSING", table: nil)
+        XCTAssertNotEqual(japaneseHeading, "MISSING")
+        XCTAssertNotEqual(japaneseHeading, "At each stop", "the Japanese heading is translated")
+    }
+
+    func testTheOldHeadingIsGoneFromTheApp() throws {
+        let folder = root.appendingPathComponent("PathChanger")
+        let files = try XCTUnwrap(FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil))
+        var hits: [String] = []
+        var scanned = 0
+        for case let url as URL in files where ["swift", "strings"].contains(url.pathExtension) {
+            scanned += 1
+            if try String(contentsOf: url, encoding: .utf8).contains("At the stops") { hits.append(url.lastPathComponent) }
+        }
+        XCTAssertGreaterThan(scanned, 50, "harness: the app sources were scanned")
+        XCTAssertEqual(hits, [], "the old heading text is still in the app")
+    }
+}
