@@ -162,7 +162,7 @@ struct OrganicSettingsSheet: View {
             "Connection",
             footnote: "Location changes become active only after the device acknowledges them."
         ) {
-            row("iPhone", appState.selectedDevice.map { "\($0.displayName) · iOS \($0.iosVersion)" } ?? "None selected") {
+            row("iPhone", OrganicDeviceChromeText.settingsSummary(appState.selectedDevice)) {
                 let forgetBlocked = ForgetDeviceAvailability.disabledReason(
                     tunnelRunning: tunneldManager.isRunning,
                     tunnelStarting: tunneldManager.isStarting,

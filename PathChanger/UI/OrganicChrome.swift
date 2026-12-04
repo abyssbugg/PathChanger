@@ -27,6 +27,11 @@ enum OrganicDeviceChromeText {
         }
     }
 
+    /// The Settings "iPhone" row value.
+    static func settingsSummary(_ device: Device?) -> String {
+        device.map { "\($0.chromeTitle) · iOS \($0.iosVersion)" } ?? "None selected"
+    }
+
     static func subtitle(device: Device?, reachability: DeviceReachability, mode: DeviceManager.ConnectionMode) -> String {
         guard let device else {
             return "No iOS device"

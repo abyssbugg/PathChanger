@@ -369,3 +369,72 @@ final class ApplyNeverBlocksByIOSVersionTests: XCTestCase {
         return body
     }
 }
+
+/// UI-007: the iPhone label named the iOS version three times ("Sam's iPhone (iOS 27.2) (iOS 27.2) · iOS 27.2").
+/// `lockdown info` prints JSON (`print_json`: `json.dumps(sort_keys=True, indent=4)`), which the old
+/// `key: value` parser never read, so the enriched name fell back to the already-decorated row name and the
+/// version was appended again; Settings then appended it a third time.
+final class DeviceLabelNamesTheVersionOnceTests: XCTestCase {
+    /// Byte-for-byte the shape `pymobiledevice3 lockdown info` prints when stdout is not a terminal.
+    private let lockdownInfoJSON = """
+        {
+            "ActivationState": "Activated",
+            "BuildVersion": "24C5",
+            "DeviceClass": "iPhone",
+            "DeviceName": "Sam's iPhone",
+            "PasswordProtected": false,
+            "ProductType": "iPhone16,1",
+            "ProductVersion": "27.2",
+            "SupportedDeviceFamilies": [
+                1
+            ],
+            "UniqueDeviceID": "00008130-TEST"
+        }
+        """
+
+    private let listed = Device(
+        id: "00008130-TEST", displayName: "Sam's iPhone (iOS 27.1)", connectionType: .usb,
+        productType: nil, productVersion: "27.1", deviceName: "Sam's iPhone"
+    )
+
+    private func versionMentions(_ text: String) -> Int {
+        text.components(separatedBy: "iOS ").count - 1
+    }
+
+    func testLockdownInfoJSONSuppliesTheNameModelAndVersion() {
+        let device = Device.enrichedFromLockdownInfo(udid: listed.id, output: lockdownInfoJSON, base: listed)
+        XCTAssertEqual(device.displayName, "Sam's iPhone (iOS 27.2)")
+        XCTAssertEqual(device.deviceName, "Sam's iPhone")
+        XCTAssertEqual(device.productVersion, "27.2")
+        XCTAssertEqual(device.productType, "iPhone16,1")
+    }
+
+    func testEnrichmentWithoutALockdownNameNamesTheVersionOnce() {
+        for output in ["{}", "", "not json"] {
+            let device = Device.enrichedFromLockdownInfo(udid: listed.id, output: output, base: listed)
+            XCTAssertEqual(device.displayName, "Sam's iPhone (iOS 27.1)", "output: \(output)")
+            XCTAssertEqual(device.deviceName, "Sam's iPhone", "output: \(output)")
+        }
+    }
+
+    func testEnrichingAnEnrichedRowAgainNamesTheVersionOnce() {
+        var device = listed
+        for _ in 0..<3 {
+            device = Device.enrichedFromLockdownInfo(udid: device.id, output: "{}", base: device)
+        }
+        XCTAssertEqual(versionMentions(device.displayName), 1, device.displayName)
+    }
+
+    func testSettingsRowNamesTheVersionOnce() {
+        let device = Device.enrichedFromLockdownInfo(udid: listed.id, output: lockdownInfoJSON, base: listed)
+        XCTAssertEqual(OrganicDeviceChromeText.settingsSummary(device), "Sam's iPhone · iOS 27.2")
+        XCTAssertEqual(OrganicDeviceChromeText.settingsSummary(nil), "None selected")
+    }
+
+    func testDiagnosticsNamesThePhoneWithoutTheVersion() {
+        // Diagnostics appends " (iOS <version>)" itself (SystemDiagnostics.checkSelectedDevice).
+        let selected = DiagnosticsSnapshot.SelectedDevice(device: listed, transport: .wifi)
+        XCTAssertEqual(selected.displayName, "Sam's iPhone")
+        XCTAssertEqual(selected.productVersion, "27.1")
+    }
+}

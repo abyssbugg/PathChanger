@@ -47,12 +47,7 @@ extension DiagnosticsSnapshot {
     static func live(appState: AppState) -> DiagnosticsSnapshot {
         let tunnel = TunneldManager.shared
         let selected = appState.selectedDevice.map { device in
-            SelectedDevice(
-                id: device.id,
-                displayName: device.displayName,
-                transport: appState.deviceManager.helperConnectTransport(for: device.id),
-                productVersion: device.productVersion
-            )
+            SelectedDevice(device: device, transport: appState.deviceManager.helperConnectTransport(for: device.id))
         }
         let coordinatorState = appState.locationSessionCoordinator.state
         let heldReceipt: LocationInjectionReceipt? = {
@@ -465,5 +460,12 @@ struct SystemDiagnostics {
             return nil
         }
         return items.compactMap { $0 as? String }
+    }
+}
+
+extension DiagnosticsSnapshot.SelectedDevice {
+    /// The selected phone as Diagnostics names it: its plain name; the check appends the version once.
+    init(device: Device, transport: LocationTransport) {
+        self.init(id: device.id, displayName: device.chromeTitle, transport: transport, productVersion: device.productVersion)
     }
 }

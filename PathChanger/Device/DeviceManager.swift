@@ -1193,47 +1193,9 @@ class DeviceManager: ObservableObject {
                 "--udid", udid
             ], timeout: 10.0)
 
-            var info: [String: String] = [:]
-            for line in output.split(separator: "\n") {
-                let parts = line.split(separator: ":", maxSplits: 1)
-                if parts.count == 2 {
-                    let key = String(parts[0]).trimmingCharacters(in: .whitespaces)
-                    let value = String(parts[1]).trimmingCharacters(in: .whitespaces)
-                    info[key] = value
-                }
-            }
-
-            let deviceName = info["DeviceName"] ?? baseDevice.displayName
-            let productType = info["ProductType"] ?? baseDevice.productType
-            let productVersion = info["ProductVersion"] ?? baseDevice.productVersion
-            let deviceClass = info["DeviceClass"]
-
-            let displayName: String
-            if deviceName == "iPhone" || deviceName == "iPad" || deviceName == "iOS Device" {
-                let modelName = productType.map { Device.modelNameFrom(productType: $0) } ?? deviceClass ?? deviceName
-                if let version = productVersion {
-                    displayName = "\(modelName) (iOS \(version))"
-                } else {
-                    displayName = modelName
-                }
-            } else {
-                if let version = productVersion {
-                    displayName = "\(deviceName) (iOS \(version))"
-                } else {
-                    displayName = deviceName
-                }
-            }
-
-            Logger.debug("Enriched USB device info: \(displayName) [\(udid)]", category: .device)
-
-            return Device(
-                id: udid,
-                displayName: displayName,
-                connectionType: baseDevice.connectionType,
-                productType: productType,
-                productVersion: productVersion,
-                deviceName: deviceName
-            )
+            let device = Device.enrichedFromLockdownInfo(udid: udid, output: output, base: baseDevice)
+            Logger.debug("Enriched USB device info: \(device.displayName) [\(udid)]", category: .device)
+            return device
         } catch {
             Logger.debug("Failed to fetch USB device lockdown info for \(udid): \(error)", category: .device)
             return nil
@@ -1315,25 +1277,9 @@ class DeviceManager: ObservableObject {
                 connType = jsonConnType.lowercased().contains("usb") ? .usb : .wifi
             }
 
-            // Build display name with device name and iOS version
-            // Show model name if device name is generic
-            let displayName: String
-            if deviceName == "iPhone" || deviceName == "iPad" || deviceName == "iOS Device" {
-                // Use model name derived from productType if available
-                let modelName = productType.map { Device.modelNameFrom(productType: $0) } ?? deviceClass ?? deviceName
-                if let version = productVersion {
-                    displayName = "\(modelName) (iOS \(version))"
-                } else {
-                    displayName = modelName
-                }
-            } else {
-                // Use custom device name
-                if let version = productVersion {
-                    displayName = "\(deviceName) (iOS \(version))"
-                } else {
-                    displayName = deviceName
-                }
-            }
+            let displayName = Device.composedDisplayName(
+                deviceName: deviceName, productType: productType, deviceClass: deviceClass, productVersion: productVersion
+            )
 
             let device = Device(
                 id: udid,
