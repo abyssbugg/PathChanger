@@ -156,7 +156,7 @@ struct SimulationView: View {
                    let legend = RoutePreviewPlanner.legendText(for: appState.routePreview.legs.map(\.style)) {
                     Text(legend)
                         .font(Organic.body(10, weight: .semibold))
-                        .foregroundStyle(Organic.neutral700)
+                        .foregroundStyle(Organic.neutral800)
                         .lineLimit(1)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 2)
@@ -171,7 +171,7 @@ struct SimulationView: View {
                     }
                     Text(String(format: "%.6f, %.6f", location.latitude, location.longitude))
                         .font(Organic.mono(10.5))
-                        .foregroundStyle(Organic.neutral700)
+                        .foregroundStyle(Organic.neutral800)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 2)
                         .background(Organic.neutral100.opacity(0.75))
@@ -823,7 +823,7 @@ private struct PlaceNameLabel: View {
         if let name = resolver.placeName {
             Text(name)
                 .font(Organic.body(11, weight: .semibold))
-                .foregroundStyle(Organic.neutral700)
+                .foregroundStyle(Organic.neutral800)
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .padding(.horizontal, 8)

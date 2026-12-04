@@ -149,6 +149,14 @@ enum Organic {
     }
 
     static let danger = Color(lightHex: 0xB94A43, darkHex: 0xE8877E)
+    /// Blue fill behind white button labels (white text meets 4.5:1 in both appearances).
+    static let actionBlue = Color(lightHex: 0x0A5FCC, darkHex: 0x1A6FE0)
+    /// Status hues for text and icons on system window backgrounds (4.5:1 in both appearances).
+    static let statusGreen = Color(lightHex: 0x1E7B34, darkHex: 0x30D158)
+    static let statusOrange = Color(lightHex: 0xA65A00, darkHex: 0xFF9F0A)
+    static let statusRed = Color(lightHex: 0xC41E1E, darkHex: 0xFF6961)
+    static let statusBlue = Color(lightHex: 0x0A5FCC, darkHex: 0x64A8FF)
+    static let statusYellow = Color(lightHex: 0x806500, darkHex: 0xFFD60A)
 
     static func body(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
         .system(size: size, weight: weight, design: .rounded)
@@ -254,7 +262,7 @@ extension Color {
 private extension NSColor {
     convenience init(hex: UInt) {
         self.init(
-            calibratedRed: CGFloat((hex >> 16) & 0xff) / 255,
+            srgbRed: CGFloat((hex >> 16) & 0xff) / 255,
             green: CGFloat((hex >> 8) & 0xff) / 255,
             blue: CGFloat(hex & 0xff) / 255,
             alpha: 1
@@ -414,7 +422,7 @@ struct OrganicSegmented<Option: Hashable>: View {
                             .font(Organic.body(11, weight: selected ? .bold : .semibold))
                             .lineLimit(1)
                     }
-                    .foregroundStyle(selected ? Organic.accent800 : Organic.neutral700)
+                    .foregroundStyle(selected ? Organic.accent800 : Organic.neutral800)
                     .padding(.horizontal, 10)
                     .frame(maxWidth: fillsWidth ? .infinity : nil)
                     .frame(height: height - 4)

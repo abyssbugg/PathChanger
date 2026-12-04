@@ -292,7 +292,7 @@ struct OrganicSettingsSheet: View {
         HStack(spacing: 10) {
             Text("Tunnel mode, diagnostics and keyboard shortcuts are in the Settings window.")
                 .font(Organic.body(11.5))
-                .foregroundStyle(Organic.neutral600)
+                .foregroundStyle(Organic.neutral700)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
             SettingsLink {
@@ -328,7 +328,7 @@ struct OrganicSettingsSheet: View {
             if let footnote {
                 Label(footnote, systemImage: "checkmark.shield")
                     .font(Organic.body(11.5))
-                    .foregroundStyle(Organic.neutral600)
+                    .foregroundStyle(Organic.neutral700)
                     .padding(.horizontal, 4)
             }
         }
@@ -343,7 +343,7 @@ struct OrganicSettingsSheet: View {
                 if let subtitle {
                     Text(subtitle)
                         .font(Organic.body(11))
-                        .foregroundStyle(Organic.neutral600)
+                        .foregroundStyle(Organic.neutral700)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -429,7 +429,7 @@ struct MapFollowStatusRow: View {
             Spacer(minLength: 8)
             Text(text)
                 .font(Organic.body(12))
-                .foregroundStyle(status.mode == .following ? Organic.sage600 : Organic.neutral600)
+                .foregroundStyle(status.mode == .following ? Organic.sage700 : Organic.neutral700)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)

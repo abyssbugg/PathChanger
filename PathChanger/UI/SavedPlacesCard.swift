@@ -26,7 +26,7 @@ struct SavedPlacesCard: View {
                 Text("SAVED & HISTORY")
                     .font(Organic.body(10, weight: .bold))
                     .tracking(0.8)
-                    .foregroundStyle(Organic.neutral600)
+                    .foregroundStyle(Organic.neutral700)
                 Spacer()
                 if !items.isEmpty {
                     Button(action: clearTab) {
@@ -89,7 +89,7 @@ struct SavedPlacesCard: View {
                     if items.isEmpty {
                         Text(emptyText)
                             .font(Organic.body(11))
-                            .foregroundStyle(Organic.neutral600)
+                            .foregroundStyle(Organic.neutral700)
                             .multilineTextAlignment(.center)
                             .padding(20)
                     } else {
@@ -109,7 +109,7 @@ struct SavedPlacesCard: View {
                                                 .lineLimit(1)
                                             Text(item.coordinate.formattedShort)
                                                 .font(Organic.mono(10))
-                                                .foregroundStyle(Organic.neutral600)
+                                                .foregroundStyle(Organic.neutral700)
                                         }
                                         Spacer(minLength: 0)
                                     }

@@ -236,7 +236,7 @@ struct SettingsView: View {
             if let error = tunneldManager.lastError {
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundColor(.yellow)
+                        .foregroundColor(Organic.statusYellow)
                     Text(error)
                         .font(.caption)
                         .foregroundColor(.secondary)
@@ -499,7 +499,7 @@ struct ConnectionStatusBadge: View {
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: icon)
-                .foregroundColor(isConnected ? .green : .gray)
+                .foregroundColor(isConnected ? Organic.statusGreen : .gray)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
@@ -507,7 +507,7 @@ struct ConnectionStatusBadge: View {
                     .fontWeight(.medium)
                 Text(isConnected ? "Available" : "Unavailable")
                     .font(.caption2)
-                    .foregroundColor(isConnected ? .green : .secondary)
+                    .foregroundColor(isConnected ? Organic.statusGreen : .secondary)
             }
         }
         .padding(8)
@@ -545,7 +545,7 @@ struct ShortcutRow: View {
             Text(shortcut)
                 .font(.system(.body, design: .monospaced))
                 .fontWeight(.medium)
-                .foregroundColor(.blue)
+                .foregroundColor(Organic.statusBlue)
                 .frame(width: 80, alignment: .leading)
 
             Text(description)

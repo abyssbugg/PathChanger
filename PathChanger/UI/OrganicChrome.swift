@@ -398,7 +398,7 @@ struct OrganicTitleBar: View {
             Button { showDeviceMenu.toggle() } label: {
                 HStack(spacing: 9) {
                     OrganicGlyphView(glyph: .phone, size: 15)
-                        .foregroundStyle(hasSelectedDevice ? Organic.sage700 : Organic.neutral500)
+                        .foregroundStyle(hasSelectedDevice ? Organic.sage700 : Organic.neutral600)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(appState.selectedDevice?.chromeTitle ?? "No device")
                             .font(Organic.body(12, weight: .bold))
@@ -409,14 +409,14 @@ struct OrganicTitleBar: View {
                                 .frame(width: 6, height: 6)
                             Text(deviceSubtitle)
                                 .font(Organic.body(10.5))
-                                .foregroundStyle(Organic.neutral600)
+                                .foregroundStyle(Organic.neutral700)
                         }
                     }
                     .lineLimit(1)
                     .fixedSize()
                     Image(systemName: "chevron.down")
                         .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(Organic.neutral500)
+                        .foregroundStyle(Organic.neutral600)
                         .rotationEffect(.degrees(deviceMenuShown ? 180 : 0))
                 }
                 .contentShape(Rectangle())
@@ -686,7 +686,7 @@ struct OrganicDevicePopover: View {
                 .accessibilityAddTraits(.isHeader)
             Text(countText)
                 .font(Organic.body(11))
-                .foregroundStyle(Organic.neutral600)
+                .foregroundStyle(Organic.neutral700)
             Spacer()
             Button(action: onRefresh) {
                 Image(systemName: "arrow.clockwise")
@@ -757,7 +757,7 @@ struct OrganicDevicePopover: View {
             }
             Text(choice.detail)
                 .font(Organic.body(11))
-                .foregroundStyle(Organic.neutral600)
+                .foregroundStyle(Organic.neutral700)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -774,7 +774,7 @@ struct OrganicDevicePopover: View {
                          ? "Connect it with a data cable, unlock it and tap Trust."
                          : "Unlock it and keep it on this Mac's Wi\u{2011}Fi, or connect the cable.")
                         .font(Organic.body(11))
-                        .foregroundStyle(Organic.neutral600)
+                        .foregroundStyle(Organic.neutral700)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -808,7 +808,7 @@ struct OrganicDevicePopover: View {
                         .lineLimit(1)
                     HStack(spacing: 5) {
                         Text("iOS \(device.iosVersion)")
-                            .foregroundStyle(Organic.neutral600)
+                            .foregroundStyle(Organic.neutral700)
                         Circle()
                             .fill(OrganicDeviceChromeText.tone(reachable, hasDevice: true))
                             .frame(width: 6, height: 6)

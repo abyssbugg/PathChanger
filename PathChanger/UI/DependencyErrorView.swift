@@ -97,7 +97,7 @@ struct DependencyErrorView: View {
                             .foregroundColor(.white)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 10)
-                            .background(validator.validationStatus == .installing ? Color.gray : Color.blue)
+                            .background(validator.validationStatus == .installing ? Color.gray : Organic.actionBlue)
                             .cornerRadius(8)
                         }
                         .buttonStyle(PlainButtonStyle())
@@ -123,7 +123,7 @@ struct DependencyErrorView: View {
                         .foregroundColor(.white)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
-                        .background(Color.blue.opacity(0.7))
+                        .background(Organic.actionBlue)
                         .cornerRadius(8)
                     }
                     .buttonStyle(PlainButtonStyle())

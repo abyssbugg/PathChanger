@@ -197,7 +197,7 @@ struct ModeContextCard: View {
                     .foregroundStyle(Organic.accent800)
                 Text(mode.description)
                     .font(Organic.body(11))
-                    .foregroundStyle(Organic.neutral600)
+                    .foregroundStyle(Organic.neutral700)
             }
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isHeader)
@@ -283,7 +283,7 @@ struct ModeContextCard: View {
         VStack(alignment: .leading, spacing: 5) {
             Text(label)
                 .font(Organic.body(11, weight: .semibold))
-                .foregroundStyle(Organic.neutral600)
+                .foregroundStyle(Organic.neutral700)
                 .accessibilityHidden(true)
             TextField("", text: text)
                 .textFieldStyle(.plain)
@@ -486,11 +486,11 @@ struct ModeContextCard: View {
             HStack(spacing: 4) {
                 Image(systemName: system)
                     .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(Organic.neutral500)
+                    .foregroundStyle(Organic.neutral600)
                     .accessibilityHidden(true)
                 Text(title)
                     .font(Organic.body(10.5, weight: .semibold))
-                    .foregroundStyle(Organic.neutral600)
+                    .foregroundStyle(Organic.neutral700)
                     .lineLimit(1)
             }
             Text(value)
@@ -830,7 +830,7 @@ struct ModeContextCard: View {
         VStack(alignment: .leading, spacing: 3) {
             Text(title)
                 .font(Organic.body(10.5, weight: .semibold))
-                .foregroundStyle(Organic.neutral600)
+                .foregroundStyle(Organic.neutral700)
             Text(value)
                 .font(Organic.body(14, weight: .bold))
                 .foregroundStyle(Organic.neutral900)
@@ -887,7 +887,7 @@ struct StopListSection: View, Equatable {
                 HStack(spacing: 2) {
                     Text(countText)
                         .font(Organic.body(11, weight: .medium))
-                        .foregroundStyle(Organic.neutral600)
+                        .foregroundStyle(Organic.neutral700)
                         .padding(.trailing, 4)
                     if routeCount >= 2 {
                         Button {
@@ -933,7 +933,7 @@ struct StopListSection: View, Equatable {
             if rows.isEmpty {
                 Text("Click the map to add a stop")
                     .font(Organic.body(11.5))
-                    .foregroundStyle(Organic.neutral600)
+                    .foregroundStyle(Organic.neutral700)
                     .frame(maxWidth: .infinity, minHeight: 38)
                     .background(
                         RoundedRectangle(cornerRadius: Organic.radiusSM, style: .continuous)
@@ -956,7 +956,7 @@ struct StopListSection: View, Equatable {
                                     .lineLimit(1)
                                 Text(stop.coordinate.formattedShort)
                                     .font(Organic.mono(10.5))
-                                    .foregroundStyle(Organic.neutral600)
+                                    .foregroundStyle(Organic.neutral700)
                             }
                             .accessibilityElement(children: .combine)
                             Spacer(minLength: 0)
@@ -965,7 +965,7 @@ struct StopListSection: View, Equatable {
                             } label: {
                                 Image(systemName: stop.isFavorite ? "star.fill" : "star")
                                     .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(stop.isFavorite ? Organic.accent600 : Organic.neutral500)
+                                    .foregroundStyle(stop.isFavorite ? Organic.accent600 : Organic.neutral600)
                                     .frame(width: 24, height: 24)
                                     .contentShape(Rectangle())
                             }
@@ -1277,7 +1277,7 @@ struct StopRunPanel: View, Equatable {
                         if let caption = StopTravelCardText.countdownCaption(progress) {
                             Text(caption)
                                 .font(Organic.body(10.5, weight: .semibold))
-                                .foregroundStyle(Organic.neutral600)
+                                .foregroundStyle(Organic.neutral700)
                         }
                         Text(StopTravelCardText.clock(countdown))
                             .font(Organic.mono(22, weight: .bold))
@@ -1391,7 +1391,7 @@ struct CardCaption: View {
                 .font(Organic.body(10.5))
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .foregroundStyle(Organic.neutral600)
+        .foregroundStyle(Organic.neutral700)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
     }

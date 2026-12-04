@@ -30,9 +30,9 @@ struct DiagnosticResult: Identifiable {
 
         var color: Color {
             switch self {
-            case .success: return .green
-            case .warning: return .orange
-            case .failure: return .red
+            case .success: return Organic.statusGreen
+            case .warning: return Organic.statusOrange
+            case .failure: return Organic.statusRed
             case .checking: return .gray
             }
         }
@@ -137,13 +137,13 @@ struct DiagnosticsView: View {
                 HStack {
                     if failures > 0 {
                         Label("\(failures) issues found", systemImage: "xmark.circle.fill")
-                            .foregroundColor(.red)
+                            .foregroundColor(Organic.statusRed)
                     } else if warnings > 0 {
                         Label("\(warnings) warnings", systemImage: "exclamationmark.triangle.fill")
-                            .foregroundColor(.orange)
+                            .foregroundColor(Organic.statusOrange)
                     } else {
                         Label("All checks passed!", systemImage: "checkmark.circle.fill")
-                            .foregroundColor(.green)
+                            .foregroundColor(Organic.statusGreen)
                     }
 
                     Spacer()
@@ -231,7 +231,7 @@ struct DiagnosticResultRow: View {
                 if let recovery = result.recoveryAction {
                     Text(recovery)
                         .font(.caption)
-                        .foregroundColor(.blue)
+                        .foregroundColor(Organic.statusBlue)
                         .padding(.top, 2)
                 }
             }

@@ -656,7 +656,7 @@ struct ContentView: View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Organic.neutral500)
+                .foregroundStyle(Organic.neutral600)
                 .accessibilityHidden(true)
             TextField("Search a place or coordinates", text: $searchService.searchText)
                 .textFieldStyle(.plain)
@@ -705,7 +705,7 @@ struct ContentView: View {
                                 .lineLimit(1)
                             Text(result.subtitle)
                                 .font(Organic.mono(10))
-                                .foregroundStyle(Organic.neutral600)
+                                .foregroundStyle(Organic.neutral700)
                                 .lineLimit(1)
                         }
                         Spacer(minLength: 0)
@@ -972,7 +972,7 @@ struct ContentView: View {
                 Spacer()
                 HStack(spacing: 10) {
                     Image(systemName: "lightbulb")
-                        .foregroundStyle(Organic.accent400)
+                        .foregroundStyle(Organic.accent700)
                     Text(appState.canStartSimulation
                          ? "Click the map to set a destination — the card comes to you."
                          : "Connect a device or start the tunnel, then click the map.")
@@ -984,7 +984,7 @@ struct ContentView: View {
                     }
                     .buttonStyle(.plain)
                     .font(Organic.body(10, weight: .bold))
-                    .foregroundStyle(Organic.accent400)
+                    .foregroundStyle(Organic.accent700)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4)
                     .background(Organic.neutral100.opacity(0.12))
@@ -1149,12 +1149,12 @@ struct LocationStatusStrip: View, Equatable {
         VStack(alignment: .leading, spacing: 1) {
             Text(NSLocalizedString(titleKey, comment: "Location status domain"))
                 .font(Organic.body(10, weight: .semibold))
-                .foregroundStyle(Organic.neutral600)
+                .foregroundStyle(Organic.neutral700)
             HStack(spacing: 6) {
                 Circle().fill(tone).frame(width: 7, height: 7)
                 Text(value)
                     .font(isCoordinate && value != Self.noCoordinate ? Organic.mono(11.5, weight: .semibold) : Organic.body(12, weight: .semibold))
-                    .foregroundStyle(value == Self.noCoordinate ? Organic.neutral600 : Organic.neutral900)
+                    .foregroundStyle(value == Self.noCoordinate ? Organic.neutral700 : Organic.neutral900)
                     .lineLimit(1)
                     .monospacedDigit()
             }
