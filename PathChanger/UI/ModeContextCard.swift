@@ -191,16 +191,11 @@ struct ModeContextCard: View {
                 .foregroundStyle(Organic.accent800)
                 .frame(width: 30, height: 30)
                 .background(Circle().fill(Organic.accent200))
-            VStack(alignment: .leading, spacing: 1) {
-                Text(mode.cardTitle)
-                    .font(Organic.heading(15))
-                    .foregroundStyle(Organic.accent800)
-                Text(mode.description)
-                    .font(Organic.body(11))
-                    .foregroundStyle(Organic.neutral700)
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(.isHeader)
+            // No subtitle (D-UX1); the mode button's tooltip keeps `mode.description`.
+            Text(mode.cardTitle)
+                .font(Organic.heading(15))
+                .foregroundStyle(Organic.accent800)
+                .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 4)
             Button(action: onClose) {
                 Image(systemName: "xmark")
@@ -303,7 +298,8 @@ struct ModeContextCard: View {
             speed: appState.simulationSpeed,
             autoSpeed: appState.autoSpeed,
             customSpeedMps: appState.customSpeedMps,
-            note: StopTravelCardText.speedNote(settings: stopSettings, isRunActive: isStopRunActive),
+            // The only caption the card keeps (D-UX1), shown while a route runs.
+            note: StopTravelCardText.runSpeedWarning(isRunActive: isStopRunActive),
             isRunActive: isStopRunActive
         )
         .equatable()
@@ -380,7 +376,8 @@ struct ModeContextCard: View {
             controls: StopTravelCardText.visibleControls(for: mode, settings: stopSettings)
                 .filter { $0 != .arrival && $0 != .jumpTiming },
             title: "At the stops",
-            // Controls stay enabled mid-run: see `StopTravelCardText.runEditNote`.
+            // Controls stay enabled mid-run; the warning is kept while a run is active
+            // (D-UX1 as amended 2026-12-04), see `StopTravelCardText.runEditNote`.
             note: StopTravelCardText.runEditNote(isRunActive: isStopRunActive)
         )
         .equatable()
@@ -1077,7 +1074,7 @@ struct TravelSection: View, Equatable {
                 }
             )
             if let note {
-                CardCaption(text: note, systemImage: isRunActive ? "clock.arrow.circlepath" : "info.circle")
+                CardCaption(text: note, systemImage: "clock.arrow.circlepath")
             }
         }
     }
@@ -1131,11 +1128,8 @@ struct StopOptionsSection: View, Equatable {
             choices(control, selection: appState.stopSettingBinding(\.arrival, for: mode),
                     options: StopTravelSettings.Arrival.allCases, title: StopTravelCardText.title, icon: Self.icon)
         case .jumpTiming:
-            VStack(alignment: .leading, spacing: 6) {
-                choices(control, selection: appState.stopSettingBinding(\.jumpTiming, for: mode),
-                        options: StopTravelSettings.JumpTiming.allCases, title: StopTravelCardText.title, icon: Self.icon)
-                CardCaption(text: StopTravelCardText.jumpTimingCaption(for: settings), systemImage: "info.circle")
-            }
+            choices(control, selection: appState.stopSettingBinding(\.jumpTiming, for: mode),
+                    options: StopTravelSettings.JumpTiming.allCases, title: StopTravelCardText.title, icon: Self.icon)
         case .hold:
             holdRow
         case .progression:
@@ -1192,10 +1186,10 @@ struct StopOptionsSection: View, Equatable {
                     .foregroundStyle(Organic.neutral700)
                     .frame(width: 84, alignment: .leading)
                     .accessibilityHidden(true)
+                // Step-less, so no tick line (D-UX2); the binding rounds to whole seconds.
                 Slider(
                     value: appState.stopHoldBinding(for: mode),
-                    in: StopTravelCardText.holdRange,
-                    step: StopTravelCardText.holdStep
+                    in: StopTravelCardText.holdRange
                 )
                 .tint(Organic.accent600)
                 .controlSize(.small)
@@ -1213,9 +1207,6 @@ struct StopOptionsSection: View, Equatable {
             // effect: shown dimmed and disabled (its value is kept) instead of looking live.
             .disabled(!applies)
             .opacity(applies ? 1 : 0.5)
-            if let note = StopTravelCardText.holdNote(settings) {
-                CardCaption(text: note, systemImage: "info.circle")
-            }
         }
     }
 

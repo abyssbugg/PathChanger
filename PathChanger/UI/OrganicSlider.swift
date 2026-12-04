@@ -42,7 +42,8 @@ struct OrganicSliderRow: View {
                 .accessibilityValue(isAuto ? "On, follows the travel mode" : "Off")
             }
 
-            Slider(value: $value, in: range, step: step)
+            // Step-less, so no tick line (D-UX2); the binding snaps to `step`.
+            Slider(value: Binding(get: { value }, set: { value = Self.snapped($0, step: step, in: range) }), in: range)
                 .accessibilityLabel(title)
                 .accessibilityValue(valueLabel)
                 .disabled(sliderIsAuto)
@@ -58,4 +59,12 @@ struct OrganicSliderRow: View {
     }
 
     private var sliderIsAuto: Bool { isAuto && onToggleAuto != nil }
+
+    /// `value` on the nearest `step` from the range's start, inside the range (a step-less
+    /// slider snaps through this, so no tick line is drawn).
+    static func snapped(_ value: Double, step: Double, in range: ClosedRange<Double>) -> Double {
+        guard value.isFinite else { return range.lowerBound }
+        let steps = ((value - range.lowerBound) / step).rounded()
+        return min(max(range.lowerBound + steps * step, range.lowerBound), range.upperBound)
+    }
 }
