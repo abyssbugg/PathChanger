@@ -26,10 +26,10 @@ enum ToastType {
 
     var color: Color {
         switch self {
-        case .success: return .green
-        case .error: return .red
-        case .warning: return .orange
-        case .info: return .blue
+        case .success: return Organic.statusGreen
+        case .error: return Organic.statusRed
+        case .warning: return Organic.statusOrange
+        case .info: return Organic.statusBlue
         }
     }
 }

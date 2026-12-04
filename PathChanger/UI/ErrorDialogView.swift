@@ -42,7 +42,7 @@ struct EnhancedErrorDialogView: View {
                     Label("How to fix:", systemImage: "lightbulb.fill")
                         .font(.caption)
                         .fontWeight(.semibold)
-                        .foregroundColor(.orange)
+                        .foregroundColor(Organic.statusOrange)
 
                     Text(suggestion)
                         .font(.caption)
@@ -80,7 +80,7 @@ struct EnhancedErrorDialogView: View {
                         .font(.caption)
                 }
                 .buttonStyle(.plain)
-                .foregroundColor(.blue)
+                .foregroundColor(Organic.statusBlue)
             }
         }
         .padding(24)
@@ -101,12 +101,12 @@ struct EnhancedErrorDialogView: View {
 
     private func colorForType(_ type: ErrorHandler.ErrorType) -> Color {
         switch type {
-        case .connection, .network: return .orange
-        case .device: return .red
-        case .location: return .blue
+        case .connection, .network: return Organic.statusOrange
+        case .device: return Organic.statusRed
+        case .location: return Organic.statusBlue
         case .permission: return .purple
         case .system: return .gray
-        case .iosVersionUnsupported: return .orange
+        case .iosVersionUnsupported: return Organic.statusOrange
         }
     }
 
@@ -156,7 +156,7 @@ struct IOS18WarningDialogView: View {
             // Warning icon
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 48))
-                .foregroundColor(.orange)
+                .foregroundColor(Organic.statusOrange)
                 .symbolEffect(.pulse)
 
             // Title
@@ -174,7 +174,7 @@ struct IOS18WarningDialogView: View {
                 Label("If spoofing fails:", systemImage: "lightbulb.fill")
                     .font(.caption)
                     .fontWeight(.semibold)
-                    .foregroundColor(.orange)
+                    .foregroundColor(Organic.statusOrange)
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text("1. Start Tunnel from PathChanger")

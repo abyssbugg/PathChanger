@@ -404,9 +404,9 @@ struct SettingsView: View {
 
     private var connectionSummaryColor: Color {
         switch (appState.isUSBConnected, appState.isWiFiTransportAvailable) {
-        case (true, true): return .green
-        case (false, false): return .yellow
-        default: return .blue
+        case (true, true): return Organic.statusGreen
+        case (false, false): return Organic.statusYellow
+        default: return Organic.statusBlue
         }
     }
 

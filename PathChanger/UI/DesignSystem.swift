@@ -150,7 +150,7 @@ enum Organic {
 
     static let danger = Color(lightHex: 0xB94A43, darkHex: 0xE8877E)
     /// Blue fill behind white button labels (white text meets 4.5:1 in both appearances).
-    static let actionBlue = Color(lightHex: 0x0A5FCC, darkHex: 0x1A6FE0)
+    static let actionBlue = Color(lightHex: 0x0A5FCC, darkHex: 0x1766D8)
     /// Status hues for text and icons on system window backgrounds (4.5:1 in both appearances).
     static let statusGreen = Color(lightHex: 0x1E7B34, darkHex: 0x30D158)
     static let statusOrange = Color(lightHex: 0xA65A00, darkHex: 0xFF9F0A)

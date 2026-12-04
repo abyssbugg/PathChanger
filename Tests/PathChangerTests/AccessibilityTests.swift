@@ -236,7 +236,7 @@ final class DesignSystemColourSpaceTests: XCTestCase {
 /// Measured WCAG AA checks for the mounted UI (UI-006). Values come from the DesignSystem hex table,
 /// which `DesignSystemColourSpaceTests` proves is what the app draws; system colours are resolved live.
 final class DesignSystemContrastTests: XCTestCase {
-    private static let organicFiles = [
+    static let organicFiles = [
         "ContentView", "ModeContextCard", "OrganicChrome", "OrganicSettingsSheet", "SavedPlacesCard",
         "OrganicSlider", "JoystickControlView", "JoystickReadout", "StopTravelCardText", "SimulationView",
         "DesignSystem"
@@ -333,17 +333,26 @@ final class DesignSystemContrastTests: XCTestCase {
         XCTAssertEqual(failures, [], "segmented control labels below 4.5:1 on the track")
     }
 
-    private static let systemFiles = ["SettingsView", "OnboardingView", "DiagnosticsView", "DependencyErrorView"]
+    /// Files drawn on system backgrounds; ErrorDialogView (ContentView error sheet) and ToastView
+    /// (`.withToasts()` in ContentView) are mounted too (UI-006b).
+    static let systemFiles = ["SettingsView", "OnboardingView", "DiagnosticsView", "DependencyErrorView",
+                              "ErrorDialogView", "ToastView"]
         .map { "PathChanger/UI/\($0).swift" }
 
     func testSystemHuesAreNotUsedAsTextOrLowContrastIcons() throws {
         let textHue = try NSRegularExpression(pattern: #"foreground(Color|Style)\(.*\.(blue|green|orange|red|yellow)\b"#)
         let iconHue = try NSRegularExpression(pattern: #"foreground(Color|Style)\(.*\.(green|orange|yellow)\b"#)
+        // A colour accessor (`var color: Color { switch … return .orange }`) feeds text or icons elsewhere.
+        let accessorHue = try NSRegularExpression(pattern: #"return \.(blue|green|orange|red|yellow)\b"#)
         var failures: [String] = []
         for file in Self.systemFiles {
             let lines = try UI006.lines(file)
             for (index, line) in lines.enumerated() {
                 let range = NSRange(line.startIndex..., in: line)
+                if accessorHue.firstMatch(in: line, range: range) != nil {
+                    failures.append("\((file as NSString).lastPathComponent):\(index + 1) accessor \(line.trimmingCharacters(in: .whitespaces))")
+                    continue
+                }
                 let icon = UI006.isIcon(lines, at: index)
                 if (icon ? iconHue : textHue).firstMatch(in: line, range: range) != nil {
                     failures.append("\((file as NSString).lastPathComponent):\(index + 1) \(icon ? "icon" : "text") \(line.trimmingCharacters(in: .whitespaces))")
@@ -384,5 +393,171 @@ final class DesignSystemContrastTests: XCTestCase {
             }
         }
         XCTAssertEqual(failures, [], "status colours below 4.5:1:\n" + failures.joined(separator: "\n"))
+    }
+}
+
+/// UI-006b: every view file in PathChanger/UI is in a contrast scan, provably colour-free, or provably
+/// unmounted (none of its types or modifiers is referenced outside its own file).
+final class MountedViewCoverageTests: XCTestCase {
+    /// File -> why it is believed unmounted. Each entry is re-proved below; F-26 deleted the old six.
+    static let unmounted: [String: String] = [:]
+    static let colourFree = ["Accessibility"]
+
+    private func uiFiles() throws -> [String] {
+        let folder = UI006.root.appendingPathComponent("PathChanger/UI")
+        return try FileManager.default.contentsOfDirectory(atPath: folder.path)
+            .filter { $0.hasSuffix(".swift") }.map { ($0 as NSString).deletingPathExtension }.sorted()
+    }
+
+    /// Every Swift source under PathChanger/ except `file` itself, joined.
+    private func otherSources(than file: String) throws -> String {
+        let folder = UI006.root.appendingPathComponent("PathChanger")
+        let paths = FileManager.default.enumerator(atPath: folder.path)?.compactMap { $0 as? String } ?? []
+        return try paths.filter { $0.hasSuffix(".swift") && $0 != "UI/\(file).swift" }
+            .map { try String(contentsOf: folder.appendingPathComponent($0), encoding: .utf8) }
+            .joined(separator: "\n")
+    }
+
+    /// What another file could mount: the file's type names and its `extension View` modifiers.
+    private func mountableNames(_ text: String) throws -> Set<String> {
+        let type = try NSRegularExpression(pattern: #"^\s*(?:[a-z]+ )*(?:struct|class|enum) (\w+)"#)
+        let function = try NSRegularExpression(pattern: #"func (\w+)\("#)
+        var names: Set<String> = [], inViewExtension = false
+        for line in text.components(separatedBy: "\n") {
+            let range = NSRange(line.startIndex..., in: line)
+            if line.hasPrefix("extension View") { inViewExtension = true } else if line == "}" { inViewExtension = false }
+            if let match = type.firstMatch(in: line, range: range) {
+                names.insert(String(line[Range(match.range(at: 1), in: line)!]))
+            } else if inViewExtension, let match = function.firstMatch(in: line, range: range) {
+                names.insert(String(line[Range(match.range(at: 1), in: line)!]))
+            }
+        }
+        return names
+    }
+
+    func testEveryUIFileIsScannedColourFreeOrProvablyUnmounted() throws {
+        let scanned = Set((DesignSystemContrastTests.organicFiles + DesignSystemContrastTests.systemFiles)
+            .map { (($0 as NSString).lastPathComponent as NSString).deletingPathExtension })
+        let colour = try NSRegularExpression(pattern: #"Color|foreground|\.fill\(|\.background\("#)
+        var failures: [String] = []
+        for file in try uiFiles() {
+            let text = try UI006.lines("PathChanger/UI/\(file).swift").joined(separator: "\n")
+            let range = NSRange(text.startIndex..., in: text)
+            if Self.colourFree.contains(file) {
+                if colour.firstMatch(in: text, range: range) != nil { failures.append("\(file): listed colour-free but sets colours") }
+                continue
+            }
+            if let reason = Self.unmounted[file] {
+                let others = try otherSources(than: file)
+                for name in try mountableNames(text) where others.range(
+                    of: #"(?<!enum |struct |class |extension |func )\b\#(name)\b"#, options: .regularExpression) != nil {
+                    failures.append("\(file): listed unmounted (\(reason)) but \(name) is used outside it")
+                }
+                continue
+            }
+            if !scanned.contains(file) { failures.append("\(file): not in a contrast scan") }
+        }
+        XCTAssertEqual(failures, [], "UI files outside the contrast scans:\n" + failures.joined(separator: "\n"))
+    }
+}
+
+/// UI-006b: each pair UI-006/UI-006b changed keeps AA in Dark and is not darker-contrast than the parent
+/// drew it (parent DesignSystem colours were built with `calibratedRed:`; system colours resolve live).
+final class DarkNonRegressionTests: XCTestCase {
+    enum Ink {
+        case token(String), system(NSColor), white
+    }
+    enum Ground {
+        case token(String), system(NSColor), tint(Ink, alpha: Double, over: [Ground]), map(token: String, alpha: Double)
+    }
+    struct Pair {
+        let name: String, before: Ink, after: Ink, grounds: [Ground], minimum: Double
+        /// Where the fix changed the fill rather than the ink (white labels on actionBlue).
+        var afterGrounds: [Ground]?
+    }
+    /// Pair name -> owner-visible reason a Dark ratio may drop (ledger-recorded). None today.
+    static let acceptedDarkDrops: [String: String] = [:]
+
+    private static let card: [Ground] = ["bg", "surface", "neutral100", "neutral200"].map { .token($0) }
+    private static let window: [Ground] = [.system(.windowBackgroundColor), .system(.controlBackgroundColor),
+                                           .system(.underPageBackgroundColor)]
+    static let pairs: [Pair] = [
+        Pair(name: "secondary text", before: .token("neutral600"), after: .token("neutral700"), grounds: card, minimum: 4.5),
+        Pair(name: "status text", before: .token("sage600"), after: .token("sage700"), grounds: card, minimum: 4.5),
+        Pair(name: "icons", before: .token("neutral500"), after: .token("neutral600"), grounds: card, minimum: 3),
+        Pair(name: "coach mark", before: .token("accent400"), after: .token("accent700"), grounds: [.token("neutral100")], minimum: 4.5),
+        Pair(name: "segmented label", before: .token("neutral700"), after: .token("neutral800"), grounds: [.token("neutral300")], minimum: 4.5),
+        Pair(name: "map overlay label", before: .token("neutral700"), after: .token("neutral800"),
+             grounds: [.map(token: "neutral100", alpha: 0.75)], minimum: 4.5),
+        Pair(name: "green", before: .system(.systemGreen), after: .token("statusGreen"), grounds: window, minimum: 4.5),
+        Pair(name: "orange", before: .system(.systemOrange), after: .token("statusOrange"), grounds: window, minimum: 4.5),
+        Pair(name: "red", before: .system(.systemRed), after: .token("statusRed"), grounds: window, minimum: 4.5),
+        Pair(name: "blue", before: .system(.systemBlue), after: .token("statusBlue"), grounds: window, minimum: 4.5),
+        Pair(name: "yellow", before: .system(.systemYellow), after: .token("statusYellow"), grounds: window, minimum: 4.5),
+        Pair(name: "orange on orange callout", before: .system(.systemOrange), after: .token("statusOrange"),
+             grounds: [.tint(.system(.systemOrange), alpha: 0.1, over: window)], minimum: 4.5),
+        Pair(name: "white on blue fill", before: .white, after: .white,
+             grounds: [.system(.systemBlue)], minimum: 4.5, afterGrounds: [.token("actionBlue")]),
+        Pair(name: "white on 70% blue fill", before: .white, after: .white,
+             grounds: [.tint(.system(.systemBlue), alpha: 0.7, over: window)], minimum: 4.5,
+             afterGrounds: [.token("actionBlue")])
+    ]
+
+    private func ink(_ ink: Ink, _ table: [String: (light: UInt, dark: UInt)], dark: Bool, parent: Bool) -> [Double] {
+        switch ink {
+        case .white: return UI006.white
+        case .system(let color): return UI006.resolved(color, dark: dark)
+        case .token(let name):
+            guard let hex = table[name].map({ dark ? $0.dark : $0.light }) else { return UI006.black }
+            guard parent else { return UI006.rgb(hex) }
+            let rgb = UI006.rgb(hex)
+            let calibrated = NSColor(calibratedRed: rgb[0], green: rgb[1], blue: rgb[2], alpha: 1).usingColorSpace(.sRGB)!
+            return [calibrated.redComponent, calibrated.greenComponent, calibrated.blueComponent, 1].map(Double.init)
+        }
+    }
+
+    private func grounds(_ ground: Ground, _ table: [String: (light: UInt, dark: UInt)], dark: Bool,
+                         parent: Bool) -> [(String, [Double])] {
+        switch ground {
+        case .token(let name): return [(name, ink(.token(name), table, dark: dark, parent: parent))]
+        case .system(let color): return [(color.description.components(separatedBy: " ").last ?? "system",
+                                          UI006.resolved(color, dark: dark))]
+        case .tint(let fill, let alpha, let over):
+            let top = ink(fill, table, dark: dark, parent: parent)
+            return over.flatMap { grounds($0, table, dark: dark, parent: parent) }
+                .map { ("tint@\(alpha) over \($0.0)", UI006.over(top, alpha: alpha, $0.1)) }
+        case .map(let token, let alpha):
+            let top = ink(.token(token), table, dark: dark, parent: parent)
+            return [("\(token)@\(alpha) over light map", UI006.over(top, alpha: alpha, UI006.white)),
+                    ("\(token)@\(alpha) over dark map", UI006.over(top, alpha: alpha, UI006.black))]
+        }
+    }
+
+    func testEveryFixedPairKeepsAAInDarkAndDoesNotDropBelowTheParent() throws {
+        let table = try UI006.hexTable()
+        var failures: [String] = [], rows = ["appearance|pair|ground|parent|fix"]
+        for pair in Self.pairs {
+            for dark in [false, true] {
+                for (index, ground) in pair.grounds.enumerated() {
+                    let before = grounds(ground, table, dark: dark, parent: true)
+                    let after = grounds(pair.afterGrounds?[index] ?? ground, table, dark: dark, parent: false)
+                    for (slot, (label, groundBefore)) in before.enumerated() {
+                        let old = UI006.ratio(ink(pair.before, table, dark: dark, parent: true), groundBefore)
+                        let new = UI006.ratio(ink(pair.after, table, dark: dark, parent: false), after[min(slot, after.count - 1)].1)
+                        rows.append(String(format: "%@|%@|%@#%d|%.2f|%.2f", dark ? "dark" : "light",
+                                           pair.name, label, index, old, new))
+                        guard dark else { continue }
+                        if new < pair.minimum { failures.append(String(format: "%@ on %@: %.2f < %.1f", pair.name, label, new, pair.minimum)) }
+                        if new < old - 0.005 && Self.acceptedDarkDrops[pair.name] == nil {
+                            failures.append(String(format: "%@ on %@: dark %.2f -> %.2f", pair.name, label, old, new))
+                        }
+                    }
+                }
+            }
+        }
+        // The before/after table for the ledger (UI-006b).
+        let tablePath = FileManager.default.temporaryDirectory.appendingPathComponent("pathchanger-ui006-pairs.txt")
+        try rows.joined(separator: "\n").write(to: tablePath, atomically: true, encoding: .utf8)
+        XCTAssertEqual(failures, [], "fixed pairs below AA or below the parent in Dark:\n" + failures.joined(separator: "\n"))
     }
 }

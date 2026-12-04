@@ -196,9 +196,9 @@ struct ErrorItemView: View {
     var errorColor: Color {
         switch error.type {
         case .pythonMissing, .pymobiledevice3Missing, .pythonNotExecutable:
-            return .red
+            return Organic.statusRed
         case .pythonVersionTooOld, .pymobiledevice3CapabilitiesMissing:
-            return .yellow
+            return Organic.statusYellow
         }
     }
 
