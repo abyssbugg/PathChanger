@@ -128,3 +128,7 @@ New contributors can start with:
 ---
 
 **Thank you for contributing to PathChanger!**
+
+## Code review, quality and CI
+
+CircleCI, GitHub Actions, Codacy, CodeRabbit and Sourcery are described in [docs/review-and-ci.md](docs/review-and-ci.md), including the pull-request workflow into `main`.

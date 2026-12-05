@@ -1,0 +1,158 @@
+# CircleCI — development validation only (no deployment, no signing, no release).
+# Mirrors .github/workflows/ci.yml job for job, with the same commands, so either CI
+# gives the same answer. Toolchain: Xcode 27.2 on Apple Silicon (matches CI-1's
+# DEVELOPER_DIR pin on GitHub). Device, privileged and managed-runtime tests are off;
+# the managed-runtime suite runs only in the local FlowDeck gate (docs/test-gates.md).
+version: 2.1
+
+executors:
+  mac:
+    macos:
+      xcode: 27.2.0
+    resource_class: m4pro.medium
+    environment:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      PATHCHANGER_RUN_DEVICE_TESTS: "0"
+      PATHCHANGER_RUN_PRIVILEGED_TESTS: "0"
+      PATHCHANGER_MANAGED_RUNTIME_PRESENT: "0"
+      TEST_RUNNER_PATHCHANGER_RUN_DEVICE_TESTS: "0"
+      TEST_RUNNER_PATHCHANGER_RUN_PRIVILEGED_TESTS: "0"
+      TEST_RUNNER_PATHCHANGER_MANAGED_RUNTIME_PRESENT: "0"
+
+commands:
+  restore-spm:
+    steps:
+      - restore_cache:
+          keys:
+            - spm-v1-{{ checksum "Package.resolved" }}
+  save-spm:
+    steps:
+      - save_cache:
+          key: spm-v1-{{ checksum "Package.resolved" }}
+          paths:
+            - .build/checkouts
+            - .build/repositories
+
+jobs:
+  config-validation:
+    executor: mac
+    steps:
+      - checkout
+      - run:
+          name: Validate Release Configuration
+          command: |
+            set -euo pipefail
+            chmod +x scripts/validate-release-config.sh scripts/validate-w1-convergence-lock.sh
+            scripts/validate-release-config.sh
+      - run:
+          name: Validate W1 Convergence Lock
+          command: scripts/validate-w1-convergence-lock.sh
+      - run:
+          name: Validate Xcode Wrapper Parity
+          command: python3 scripts/validate-xcode-wrapper.py
+      - run:
+          name: Python Tests
+          command: scripts/run-python-tests.sh
+      - run:
+          name: Verify Location Lock Against PyPI
+          command: |
+            set -euo pipefail
+            python3 scripts/pymobiledevice3_lock.py check-lock scripts/requirements-location.lock --in scripts/requirements-location.in
+            python3 scripts/pymobiledevice3_lock.py verify-pypi scripts/requirements-location.lock --platform macosx_14_0_arm64
+
+  build-test:
+    executor: mac
+    steps:
+      - checkout
+      - run:
+          name: Toolchain Diagnostics
+          command: |
+            set -euo pipefail
+            xcodebuild -version
+            xcode-select -p
+            swift --version
+      - restore-spm
+      - run:
+          name: Resolve Dependencies
+          command: swift package resolve
+      - save-spm
+      - run:
+          name: Build (Debug)
+          command: swift build -c debug
+      - run:
+          name: Build (Release)
+          command: swift build -c release
+      - run:
+          name: Run Unit Tests
+          command: swift test --enable-code-coverage
+
+  scheme-gate:
+    executor: mac
+    steps:
+      - checkout
+      - run:
+          name: Validate Xcode Wrapper Parity
+          command: python3 scripts/validate-xcode-wrapper.py
+      - run:
+          name: Test Scheme (ReleaseTesting)
+          command: |
+            set -euo pipefail
+            mkdir -p /tmp/scheme-gate
+            xcodebuild test -project PathChanger.xcodeproj -scheme PathChanger -configuration ReleaseTesting -destination 'platform=macOS,arch=arm64' -resultBundlePath /tmp/scheme-gate/SchemeGate.xcresult CODE_SIGN_IDENTITY=- 2>&1 | tee /tmp/scheme-gate/scheme-gate.log
+            echo "Counts (managed-runtime tests are expected to be skipped here):"
+            grep -E "Executed [0-9]+ tests?" /tmp/scheme-gate/scheme-gate.log | tail -n 1
+      - store_artifacts:
+          path: /tmp/scheme-gate/scheme-gate.log
+
+  lint:
+    executor: mac
+    steps:
+      - checkout
+      - run:
+          name: Install SwiftLint
+          command: brew install swiftlint
+      - run:
+          name: Run SwiftLint (baseline + size ratchet)
+          command: |
+            set -euo pipefail
+            BASE_SHA="<< pipeline.git.base_revision >>"
+            if ! [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+              BASE_SHA="$(git rev-parse HEAD^)"
+            fi
+            scripts/lint.sh --base-ref "$BASE_SHA"
+
+  security-scan:
+    executor: mac
+    steps:
+      - checkout
+      - run:
+          name: Check for Secrets
+          command: |
+            set -euo pipefail
+            set +e
+            grep -rlE "(api[_-]?key|secret|password|token)[[:space:]]*[:=][[:space:]]*['\"][^'\"]+['\"]" \
+              --include="*.swift" --include="*.json" --include="*.plist" \
+              --exclude-dir=.git --exclude-dir=.build --exclude-dir=Tests .
+            GREP_RC=$?
+            set -e
+            if [ "$GREP_RC" -eq 0 ]; then echo "Potential secrets detected in the files listed above (values not printed)"; exit 1; fi
+            if [ "$GREP_RC" -gt 1 ]; then echo "Secret scan grep failed (rc=$GREP_RC)" >&2; exit 1; fi
+      - run:
+          name: Check for Sensitive Data
+          command: python3 scripts/check-sensitive-data.py
+      - run:
+          name: Check Entitlements
+          command: |
+            set -euo pipefail
+            /usr/bin/plutil -lint Resources/PathChanger.entitlements
+            if grep -q '<key>com\.apple\.security\.app-sandbox' Resources/PathChanger.entitlements; then echo "App Sandbox must stay off (F-21)" >&2; exit 1; fi
+            if grep -qE '<key>com\.apple\.security\.(network|device|files|personal-information|automation|temporary-exception)\.' Resources/PathChanger.entitlements; then echo "Inert App Sandbox category keys (F-21)" >&2; exit 1; fi
+
+workflows:
+  validate:
+    jobs:
+      - config-validation
+      - security-scan
+      - lint
+      - build-test
+      - scheme-gate
