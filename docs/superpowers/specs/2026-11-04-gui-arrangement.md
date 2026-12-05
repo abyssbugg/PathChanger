@@ -67,7 +67,7 @@ After:
 
 - One gutter (14 pt) for header, sections and footer. Sections are separated by hairlines instead of boxed, each with
   a sentence-case title, in the order a run is set up: Stops, Getting there (Jump timing beside it when the stops are
-  jumped to), Travel mode and speed, At the stops (At each stop, Go through, Repeat), then the totals side by side in
+  jumped to), Travel mode and speed, At each stop (At each stop, Go through, Repeat), then the totals side by side in
   one row (Distance, Est. time or At stop).
 - The header names the mode and says what it does ("Two-Spot · Travel between two points"); card titles match the
   mode switcher (Two-Spot, Multi-Spot).
