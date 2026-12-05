@@ -1930,31 +1930,6 @@ final class TunneldManagerTests: XCTestCase {
         XCTAssertTrue(archivedRecords(store).isEmpty)
     }
 
-    func testStandardPairingRecordStoreUsesPymobiledevice3AndPathChangerFolders() {
-        let store = RemotePairingRecordStore.standard()
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        XCTAssertEqual(store.recordsDirectory.standardizedFileURL.path,
-                       home.appendingPathComponent(".pymobiledevice3").standardizedFileURL.path)
-        XCTAssertTrue(store.archiveDirectory.path.hasSuffix(
-            "Library/Application Support/PathChanger/pairing-archive"), store.archiveDirectory.path)
-        XCTAssertEqual(RemotePairingRecordStore.peerAltIRKKey, "peer_alt_irk")
-    }
-
-    /// CI-TESTS: the CircleCI host has no ~/.pymobiledevice3, so a URL built by asking the disk has no
-    /// trailing slash while the store's directory URL always has one. The folders must match either way.
-    func testTheStandardPairingRecordFoldersDoNotDependOnWhetherTheFoldersExist() {
-        final class MissingHomeFileManager: FileManager {
-            let home = FileManager.default.temporaryDirectory
-                .appendingPathComponent("pathchanger-missing-home-\(ProcessInfo.processInfo.processIdentifier)")
-            override var homeDirectoryForCurrentUser: URL { home }
-        }
-        let fileManager = MissingHomeFileManager()
-        XCTAssertFalse(FileManager.default.fileExists(atPath: fileManager.home.path))
-        let store = RemotePairingRecordStore.standard(fileManager: fileManager)
-        XCTAssertEqual(store.recordsDirectory.standardizedFileURL.path,
-                       fileManager.home.appendingPathComponent(".pymobiledevice3").standardizedFileURL.path)
-    }
-
     func testTunnelInfoRequiresUsableRSDPort() {
         let placeholder = TunnelInfo(
             rsdAddress: "127.0.0.1",

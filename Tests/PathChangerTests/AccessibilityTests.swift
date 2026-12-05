@@ -157,18 +157,18 @@ private enum UI006 {
         return out
     }
 
-    /// CI-TESTS: the system backgrounds the status colours sit on, as macOS 27 resolves them in Aqua and
-    /// Dark Aqua (sRGB, measured 2026-12-05). The contrast check uses these fixed values because a host
-    /// may not honour a drawing appearance (the CircleCI host resolved Aqua as dark);
-    /// `testTheReferenceBackgroundsMatchTheSystem` keeps them in step with a host that does.
+    /// CI-TESTS: the system backgrounds the status colours sit on, as macOS 27.3 resolves them in Aqua and
+    /// Dark Aqua (sRGB, measured 2026-12-05). The contrast check uses these fixed values so it does not depend
+    /// on the host's macOS; `testTheReferenceBackgroundsMatchTheSystem` keeps them in step with the running
+    /// system. `underPageBackgroundColor` is not a reference (CI-TESTS-2): the app never draws on it, and the
+    /// CircleCI image resolves it in Aqua as #969696, which caused the first CI contrast failure.
     struct ReferenceBackground {
         let name: String, color: NSColor, light: UInt, dark: UInt
     }
 
     static let referenceBackgrounds = [
         ReferenceBackground(name: "windowBackgroundColor", color: .windowBackgroundColor, light: 0xFFFFFF, dark: 0x1E1E1E),
-        ReferenceBackground(name: "controlBackgroundColor", color: .controlBackgroundColor, light: 0xFFFFFF, dark: 0x1E1E1E),
-        ReferenceBackground(name: "underPageBackgroundColor", color: .underPageBackgroundColor, light: 0xF6F6F6, dark: 0x282828)
+        ReferenceBackground(name: "controlBackgroundColor", color: .controlBackgroundColor, light: 0xFFFFFF, dark: 0x1E1E1E)
     ]
 
     /// Whether this host resolves a dynamic colour for the requested drawing appearance.
