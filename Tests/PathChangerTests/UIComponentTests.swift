@@ -813,7 +813,6 @@ final class LegacyLocationSemanticsPresentationTests: XCTestCase {
         XCTAssertTrue(selector.contains("minHeight: 44"))
         XCTAssertTrue(selector.contains("accessibilityLabel(mode.localizedLabel)"))
         XCTAssertTrue(selector.contains("accessibilityValue"))
-        XCTAssertTrue(selector.contains("location.savedHistory"))
         XCTAssertTrue(design.contains("static let accentInk"))
         XCTAssertTrue(card.contains("foregroundStyle(canMove ? Organic.accentInk : Organic.neutral700)"))
     }

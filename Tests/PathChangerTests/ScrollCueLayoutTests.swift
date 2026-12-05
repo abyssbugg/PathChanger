@@ -235,15 +235,20 @@ final class SavedPlacesCardLayoutTests: XCTestCase {
     /// Regression guard (passes on 1cd6de9 by design: UI-004 sizing was not reproduced there):
     /// the longest list keeps the card one map overlay inset inside the map's bottom edge,
     /// and at the smallest map the window allows, above MapKit's logo and Legal row
-    /// (UI-005). The shorter map is below the window's minimum, so the fixed-height card is
-    /// only held to the edge inset there.
+    /// (UI-005). The shorter map is below the window's minimum: there the card is held to the
+    /// map edge and its list scrolls; the full inset is guaranteed only at or above the window
+    /// minimum (owner, UX-3 option A, 2026-12-04).
     func testTheSavedCardStaysInsideTheBottomInsetWithTheLongestList() async {
         let manager = makeManager(favorites: 50)
         for height in [Self.minimumMapHeight, Self.minimumMapHeight - 198] {
             let layout = await layOut(manager, tab: .favorites, mapHeight: height)
             XCTAssertGreaterThan(layout.card.height, 0, "harness: card measured at \(height)")
-            XCTAssertLessThanOrEqual(layout.card.maxY, height - MapOverlayLayout.inset + 0.5,
-                                     "the Saved card \(layout.card) must end inside the bottom inset of a \(height) pt map")
+            let bottom = height >= Self.minimumMapHeight ? height - MapOverlayLayout.inset : height
+            XCTAssertLessThanOrEqual(layout.card.maxY, bottom + 0.5,
+                                     "the Saved card \(layout.card) must end above \(bottom) in a \(height) pt map")
+            if height < Self.minimumMapHeight {
+                XCTAssertFalse(overflowingScrollViews(in: layout.root).isEmpty, "below the minimum the longest list scrolls")
+            }
             if height >= Self.minimumMapHeight {
                 XCTAssertLessThanOrEqual(layout.card.maxY, height - MapOverlayLayout.bottomLeadingClearance + 0.5,
                                          "the Saved card \(layout.card) must end above MapKit's attribution row of a \(height) pt map")
@@ -257,5 +262,49 @@ private struct SavedCardFrameKey: PreferenceKey {
     static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
         let next = nextValue()
         if next != .zero { value = next }
+    }
+}
+
+/// UX-3 (D-UX4) source structure: each bar goes through the one bar style (own background,
+/// border and shadow), and Saved & History left the mode selector for the status bar.
+final class LocationPanelBarsSourceTests: XCTestCase {
+    private func source(_ relativePath: String) throws -> String {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        return try String(contentsOf: root.appendingPathComponent(relativePath), encoding: .utf8)
+    }
+
+    private func body(of start: String, until end: String, in text: String) -> String? {
+        guard let startRange = text.range(of: start),
+              let endRange = text.range(of: end, range: startRange.upperBound..<text.endIndex) else { return nil }
+        return String(text[startRange.lowerBound..<endRange.lowerBound])
+    }
+
+    func testEachBarHasItsOwnBackgroundBorderAndShadowAndSavedHistoryIsInTheStatusBar() throws {
+        let content = try source("PathChanger/UI/ContentView.swift")
+        let design = try source("PathChanger/UI/DesignSystem.swift")
+        var problems: [String] = []
+        let style = body(of: "func locationBar(", until: "\n    }\n", in: design) ?? ""
+        for part in [".background(", ".overlay(", ".shadow(", ".recordsMapOverlayFrame("] where !style.contains(part) {
+            problems.append("the bar style lacks \(part)")
+        }
+        for (bar, key) in [("searchBarPanel", "locationBar.search"), ("modeBarPanel", "locationBar.modes"),
+                           ("statusBarPanel", "locationBar.status")] {
+            let text = body(of: "private var \(bar): some View", until: "\n    }\n", in: content) ?? ""
+            if !text.contains(".locationBar(\"\(key)\"") { problems.append("\(bar) is not drawn as its own bar") }
+        }
+        let panel = body(of: "private var locationPanel: some View", until: "\n    }\n", in: content) ?? ""
+        if !panel.contains("VStack(spacing: LocationPanelMetrics.barSpacing)") { problems.append("the bars are not stacked barSpacing apart") }
+        let pill = body(of: "private var modePill: some View", until: "private var savedHistoryButton", in: content) ?? ""
+        if pill.contains("location.savedHistory") || pill.contains("savedHistoryButton") { problems.append("Saved & History is still in the mode bar") }
+        let modeBar = body(of: "private var modeBarPanel: some View", until: "\n    }\n", in: content) ?? ""
+        if modeBar.isEmpty || modeBar.contains("savedHistoryButton") { problems.append("Saved & History is in the mode bar panel") }
+        let status = body(of: "private var statusBarPanel: some View", until: "\n    }\n", in: content) ?? ""
+        if !status.contains("savedHistoryButton") { problems.append("Saved & History is not in the status bar") }
+        let saved = body(of: "private var savedHistoryButton: some View", until: "private var handleButton", in: content) ?? ""
+        for part in ["savedOpen.toggle()", ".help(NSLocalizedString(\"location.savedHistory\"",
+                     ".accessibilityLabel(NSLocalizedString(\"location.savedHistory\""] where !saved.contains(part) {
+            problems.append("savedHistoryButton lacks \(part)")
+        }
+        XCTAssertTrue(problems.isEmpty, problems.joined(separator: "\n"))
     }
 }

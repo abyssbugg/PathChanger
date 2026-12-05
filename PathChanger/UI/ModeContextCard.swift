@@ -158,7 +158,7 @@ struct ModeContextCard: View {
                     }
                 }
             }
-            footer
+            footer.recordsMapOverlayFrame("cardFooter")
         }
         .frame(width: MapOverlayLayout.cardWidth)
         .background(Organic.neutral100)

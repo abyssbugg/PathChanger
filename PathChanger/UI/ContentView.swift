@@ -614,42 +614,45 @@ struct ContentView: View {
         }
     }
 
-    /// One panel for finding a place, choosing a mode and reading where the phone stands:
-    /// the search field and the mode switcher on top, then Connection, Location, Movement
-    /// and the applied coordinate, with Reapply and Clear at the end of that row.
+    /// Three stacked bars (D-UX4): the search field; the five modes, centred; then Connection,
+    /// Location, Movement and the applied coordinate with Reapply, Clear and Saved & History.
     private var locationPanel: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: Organic.space2) {
-                searchField
-                modePill
-            }
-            .padding(LocationPanelMetrics.inset)
-            .frame(height: LocationPanelMetrics.topRowHeight)
-            Rectangle().fill(Organic.neutral300).frame(height: 1)
-            HStack(spacing: Organic.space2) {
-                statusCluster
-                Spacer(minLength: Organic.space2)
-                if let reapply = reapplyLocationButton {
-                    reapply
-                }
-                clearLocationButton
-            }
-            .padding(.leading, LocationPanelMetrics.inset)
-            .padding(.trailing, LocationPanelMetrics.inset + 2)
-            .frame(height: LocationPanelMetrics.statusRowHeight)
+        VStack(spacing: LocationPanelMetrics.barSpacing) {
+            searchBarPanel
+            modeBarPanel
+            statusBarPanel
         }
         .frame(maxWidth: LocationPanelMetrics.maxWidth)
-        .background(
-            RoundedRectangle(cornerRadius: Organic.radiusMD, style: .continuous)
-                .fill(Organic.neutral100)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: Organic.radiusMD, style: .continuous)
-                .strokeBorder(Organic.neutral300, lineWidth: 1)
-        )
-        .shadow(color: Organic.shadow.opacity(0.10), radius: 10, y: 3)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Location")
+    }
+
+    private var searchBarPanel: some View {
+        searchField
+            .padding(LocationPanelMetrics.inset)
+            .locationBar("locationBar.search", height: LocationPanelMetrics.searchBarHeight)
+    }
+
+    private var modeBarPanel: some View {
+        modePill
+            .recordsMapOverlayFrame("modeGroup")
+            .frame(maxWidth: .infinity, alignment: .center)
+            .locationBar("locationBar.modes", height: LocationPanelMetrics.modeBarHeight)
+    }
+
+    private var statusBarPanel: some View {
+        HStack(spacing: Organic.space2) {
+            statusCluster
+            Spacer(minLength: Organic.space2)
+            if let reapply = reapplyLocationButton {
+                reapply
+            }
+            clearLocationButton
+            savedHistoryButton.recordsMapOverlayFrame("savedHistoryButton")
+        }
+        .padding(.leading, LocationPanelMetrics.inset)
+        .padding(.trailing, LocationPanelMetrics.inset + 2)
+        .locationBar("locationBar.status", height: LocationPanelMetrics.statusRowHeight)
     }
 
     private var searchField: some View {
@@ -870,7 +873,7 @@ struct ContentView: View {
         }
     }
 
-    /// The five modes as one segmented row (every label in full), then Saved & History.
+    /// The five modes as one segmented row (every label in full).
     private var modePill: some View {
         HStack(spacing: 2) {
             ForEach(AppMode.mapModes) { mode in
@@ -910,30 +913,30 @@ struct ContentView: View {
                 )
                 .accessibilityIdentifier(mode.locationAccessibilityIdentifier)
             }
-            Rectangle()
-                .fill(Organic.neutral300)
-                .frame(width: 1, height: 22)
-                .padding(.horizontal, 4)
-            Button {
-                savedOpen.toggle()
-                if savedOpen {
-                    cardOpen = false
-                    coachOpen = false
-                }
-            } label: {
-                Image(systemName: "bookmark")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(savedOpen ? Organic.accentInk : Organic.neutral700)
-                    .frame(width: 44, height: 44)
-                    .background(Circle().fill(savedOpen ? Organic.accent : Color.clear))
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .help(NSLocalizedString("location.savedHistory", comment: "Saved places and location history"))
-            .accessibilityLabel(NSLocalizedString("location.savedHistory", comment: "Saved places and location history"))
         }
         .fixedSize()
         .background(Capsule().fill(Organic.neutral200))
+    }
+
+    /// Saved & History, at the end of the status bar (UX-3).
+    private var savedHistoryButton: some View {
+        Button {
+            savedOpen.toggle()
+            if savedOpen {
+                cardOpen = false
+                coachOpen = false
+            }
+        } label: {
+            Image(systemName: "bookmark")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(savedOpen ? Organic.accentInk : Organic.neutral700)
+                .frame(width: 44, height: 44)
+                .background(Circle().fill(savedOpen ? Organic.accent : Color.clear))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(NSLocalizedString("location.savedHistory", comment: "Saved places and location history"))
+        .accessibilityLabel(NSLocalizedString("location.savedHistory", comment: "Saved places and location history"))
     }
 
     private var handleButton: some View {
@@ -1091,18 +1094,6 @@ struct ContentView: View {
             Task { await appState.checkTunneldStatus() }
         }
     }
-}
-
-/// The location panel's fixed geometry: the mode card is placed right under it.
-enum LocationPanelMetrics {
-    static let maxWidth: CGFloat = 820
-    static let inset: CGFloat = 6
-    /// 44 pt search field and mode buttons, plus the inset above and below.
-    static let topRowHeight: CGFloat = 56
-    static let statusRowHeight: CGFloat = 46
-    static let actionHeight: CGFloat = 30
-    /// Top row, hairline, status row.
-    static let height: CGFloat = topRowHeight + 1 + statusRowHeight
 }
 
 /// Connection, Location, Movement and Applied, side by side, split by hairlines: a dot in

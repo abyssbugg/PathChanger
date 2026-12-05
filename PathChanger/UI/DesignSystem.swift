@@ -58,6 +58,32 @@ enum MapOverlayLayout {
     }
 }
 
+/// The location panel's fixed geometry: the mode card is placed right under it.
+enum LocationPanelMetrics {
+    static let maxWidth: CGFloat = 820
+    static let inset: CGFloat = 6
+    /// 44 pt search field and mode buttons, plus the inset above and below.
+    static let searchBarHeight: CGFloat = 56
+    static let modeBarHeight: CGFloat = 56
+    static let statusRowHeight: CGFloat = 46
+    static let barSpacing: CGFloat = 8
+    static let actionHeight: CGFloat = 30
+    /// Search bar, mode bar and status bar, barSpacing apart (UX-3): 174 pt.
+    static let height: CGFloat = searchBarHeight + barSpacing + modeBarHeight + barSpacing + statusRowHeight
+}
+
+extension View {
+    /// One bar of the location panel (UX-3): the panel's full width, a fixed height, and its
+    /// own background, border and shadow; its frame is recorded under `key` in debug builds.
+    func locationBar(_ key: String, height: CGFloat) -> some View {
+        frame(maxWidth: .infinity, minHeight: height, maxHeight: height)
+            .background(RoundedRectangle(cornerRadius: Organic.radiusMD, style: .continuous).fill(Organic.neutral100))
+            .overlay(RoundedRectangle(cornerRadius: Organic.radiusMD, style: .continuous).strokeBorder(Organic.neutral300, lineWidth: 1))
+            .shadow(color: Organic.shadow.opacity(0.10), radius: 10, y: 3)
+            .recordsMapOverlayFrame(key)
+    }
+}
+
 #if DEBUG
 /// Frames of the map overlays in window coordinates, for the overlay layout tests.
 @MainActor

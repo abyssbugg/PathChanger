@@ -267,10 +267,15 @@ final class StopPanelLayoutTests: XCTestCase {
 
     func testActiveJumpCardKeepsItsFooterInsideASmallerWindow() async {
         let state = await makeActiveJump()
+        MapOverlayFrames.frames = [:]
         let layout = await layOut(state, mode: .jump, mapHeight: Self.smallMapHeight)
         snapshot(layout, name: "jump-active")
-        assertCardFits(layout, "Jump running, small window")
-        XCTAssertEqual(layout.card.height, layout.availableHeight, accuracy: 1, "content taller than the window fills the area and scrolls")
+        // Below the minimum window the full inset is not guaranteed (owner, UX-3 option A, 2026-12-04):
+        // the card stays inside the map edge, scrolls, and its footer (Move, Pause, Reset Route) stays on screen.
+        XCTAssertLessThanOrEqual(layout.card.maxY, layout.mapSize.height + 0.5, "the card \(layout.card) ends inside the map edge")
+        let footer = MapOverlayFrames.frames["cardFooter"] ?? .null
+        XCTAssertTrue(layout.card.insetBy(dx: -0.5, dy: -0.5).contains(footer) && footer.height > 20 && footer.maxY <= layout.mapSize.height + 0.5,
+                      "Move and Reset stay reachable: footer \(footer) inside the card \(layout.card) and the map")
     }
 
     func testPausedJumpCardKeepsItsFooterInside() async {
@@ -315,7 +320,10 @@ final class StopPanelLayoutTests: XCTestCase {
         let layout = await layOut(state, mode: .teleport, mapHeight: Self.minimumMapHeight)
         snapshot(layout, name: "teleport-idle")
         assertCardFits(layout, "Teleport idle")
-        XCTAssertLessThan(layout.card.height, layout.availableHeight - 150, "a short card must not stretch to the window (the old maxHeight regression)")
+        // A card that hugs its content is the same height in the smallest and a tall window
+        // (owner, UX-3 option A, 2026-12-04); the old maxHeight regression stretched it.
+        let tall = await layOut(state, mode: .teleport, mapHeight: Self.tallMapHeight)
+        XCTAssertEqual(layout.card.height, tall.card.height, accuracy: 1, "a short card must not stretch to the window")
     }
 }
 
@@ -895,5 +903,97 @@ extension GUIArrangementSnapshotTests {
             XCTAssertGreaterThanOrEqual(savedHandle.minX - savedCard.maxX, savedRequired,
                                         "saved: the handle \(savedHandle) sits one inset beside the Saved card \(savedCard) (\(label(size)))")
         }
+    }
+}
+
+// MARK: - UX-3 three stacked bars (D-UX4)
+
+extension GUIArrangementSnapshotTests {
+    /// UX-3 (D-UX4): three separate full-width bars 8 pt apart, 174 pt in all: search; the five modes,
+    /// centred; the status row ending with Reapply, Clear and Saved & History. The mode and Saved cards
+    /// start below the last bar, at the minimum and a large window (before: one block, Saved among the modes).
+    func testTheLocationPanelIsThreeStackedBars() async {
+        let keys = ["locationBar.search", "locationBar.modes", "locationBar.status", "modeGroup", "savedHistoryButton"]
+        var problems: [String] = []
+        if LocationPanelMetrics.height != 174 { problems.append("panel height \(LocationPanelMetrics.height), not 174") }
+        for size in Self.overlayWindowSizes {
+            let cases = [("card", "modeCard", ContentViewInitialState(mode: .jump, cardOpen: true)),
+                         ("saved", "savedCard", ContentViewInitialState(mode: .teleport, savedOpen: true))]
+            for (name, cardKey, initial) in cases {
+                let measured = await measureOverlays(makeState(mode: initial.mode, stops: [s0]), initial,
+                                                     size: size, name: "bars-\(name)-\(label(size))")
+                let place = "(\(name), \(label(size)))"
+                let frames = keys.compactMap { measured.overlays[$0] }
+                guard frames.count == keys.count, let card = measured.overlays[cardKey] else {
+                    problems.append("not measured \(place): \((keys + [cardKey]).filter { measured.overlays[$0] == nil })")
+                    continue
+                }
+                problems += barProblems(frames, card: card, cardKey: cardKey, zoom: measured.overlays["zoomStack"], at: place)
+            }
+        }
+        XCTAssertTrue(problems.isEmpty, problems.joined(separator: "\n"))
+    }
+
+    /// The UX-3 checks for one window: bar sizes, 8 pt gaps, 174 pt, centred modes, Saved in the status bar, card below.
+    private func barProblems(_ frames: [CGRect], card: CGRect, cardKey: String, zoom: CGRect?, at place: String) -> [String] {
+        let near = { (first: CGFloat, second: CGFloat) in abs(first - second) <= 0.5 }
+        var found: [String] = []
+        let (search, modes, status, group, saved) = (frames[0], frames[1], frames[2], frames[3], frames[4])
+        for (bar, frame, height) in [("search", search, LocationPanelMetrics.searchBarHeight),
+                                     ("modes", modes, LocationPanelMetrics.modeBarHeight),
+                                     ("status", status, LocationPanelMetrics.statusRowHeight)] {
+            if !near(frame.height, height) { found.append("\(bar) bar is \(frame.height) pt tall, not \(height) \(place)") }
+            if !near(frame.minX, search.minX) || !near(frame.width, search.width) {
+                found.append("\(bar) bar \(frame) does not span the panel's width \(search) \(place)")
+            }
+        }
+        if !near(modes.minY - search.maxY, 8) || !near(status.minY - modes.maxY, 8) {
+            found.append("bars are not 8 pt apart: search \(search), modes \(modes), status \(status) \(place)")
+        }
+        if !near(status.maxY - search.minY, 174) { found.append("panel spans \(status.maxY - search.minY) pt, not 174 \(place)") }
+        if !near(group.midX, modes.midX) || !modes.contains(group) {
+            found.append("the modes \(group) are not centred in their bar \(modes) \(place)")
+        }
+        if !status.contains(saved) || overlap(saved, modes) {
+            found.append("Saved & History \(saved) is not in the status bar \(status) \(place)")
+        }
+        if card.minY < status.maxY { found.append("\(cardKey) \(card) starts above the last bar \(status) \(place)") }
+        if let zoom, [search, modes, status].contains(where: { overlap($0, zoom) }) {
+            found.append("a bar covers the zoom buttons \(zoom) \(place)")
+        }
+        return found
+    }
+
+    /// UX-3 (owner option A, 2026-12-04): at the minimum window every mode card, a running Jump card and the
+    /// Saved card start below the bars and end one inset above the map bottom; Move and Reset stay reachable.
+    func testEveryCardFitsUnderTheBarsAtTheMinimumWindow() async {
+        struct FitCase { let name: String; let state: AppState; let initial: ContentViewInitialState; let key: String }
+        var cases: [FitCase] = [AppMode.teleport, .twospot, .route, .joystick].map { mode in
+            FitCase(name: mode.rawValue, state: makeState(mode: mode, stops: [.teleport, .joystick].contains(mode) ? [s0] : [s0, s1, s2]),
+                    initial: ContentViewInitialState(mode: mode, cardOpen: true), key: "modeCard")
+        }
+        let jump = makeState(mode: .jump, stops: [s0, s1, s2], settings: settings(.jump) { $0.jumpTiming = .realistic })
+        await jump.startSimulation()
+        await start(jump) { jump.stopProgress?.phase == .waitingToJump }
+        cases += [FitCase(name: "Jump running", state: jump, initial: ContentViewInitialState(mode: .jump, cardOpen: true), key: "modeCard"),
+                  FitCase(name: "Saved", state: makeState(mode: .teleport), initial: ContentViewInitialState(mode: .teleport, savedOpen: true), key: "savedCard")]
+        var problems: [String] = []
+        for fit in cases {
+            let (name, key) = (fit.name, fit.key)
+            let measured = await measureOverlays(fit.state, fit.initial, size: WindowLayout.minimumContentSize, name: "fit-\(name)")
+            let bars = ["locationBar.search", "locationBar.modes", "locationBar.status"].compactMap { measured.overlays[$0] }
+            guard let card = measured.overlays[key], bars.count == 3, !measured.map.isNull else {
+                problems.append("\(name): card, bars or map not measured"); continue
+            }
+            if card.minY < bars[2].maxY || bars.contains(where: { overlap($0, card) }) { problems.append("\(name): \(card) overlaps the bars \(bars)") }
+            if card.maxY > measured.map.maxY - MapOverlayLayout.inset + 0.5 { problems.append("\(name): \(card) ends below the map area \(measured.map)") }
+            if key == "modeCard" {
+                let footer = measured.overlays["cardFooter"] ?? .null
+                if !card.insetBy(dx: -0.5, dy: -0.5).contains(footer) || footer.height < 20 {
+                    problems.append("\(name): Move and Reset not reachable, footer \(footer) in card \(card)")
+                }
+            }
+        }
+        XCTAssertTrue(problems.isEmpty, problems.joined(separator: "\n"))
     }
 }
