@@ -9,6 +9,10 @@ on:
         default: "v1.0.0"
 
 env:
+  # CI-1: GitHub retired macos-14 on 2026-11-02 (jobs were cancelled before start).
+  # Pin one GA Xcode on the xcode-27 Apple Silicon image so an image default change
+  # can never silently change the toolchain.
+  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
   APP_NAME: PathChanger
   SPARKLE_VERSION: "2.8.1"
   # SHA-256 of the official Sparkle-2.8.1.tar.xz release asset; the Setup Sparkle
@@ -26,7 +30,7 @@ concurrency:
 jobs:
   validate-release-artifacts:
     name: Validate Release Artifacts
-    runs-on: macos-14
+    runs-on: xcode-27
 
     permissions:
       contents: read

@@ -27,11 +27,17 @@ concurrency:
   group: pymobiledevice3-bump
   cancel-in-progress: false
 
+env:
+  # CI-1: GitHub retired macos-14 on 2026-11-02 (jobs were cancelled before start).
+  # Pin one GA Xcode on the xcode-27 Apple Silicon image so an image default change
+  # can never silently change the toolchain.
+  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+
 jobs:
   bump:
     name: Propose pymobiledevice3 Lock Bump
     if: vars.PYMOBILEDEVICE3_BUMP_ENABLED == 'true'
-    runs-on: macos-14
+    runs-on: xcode-27
     timeout-minutes: 30
 
     steps:

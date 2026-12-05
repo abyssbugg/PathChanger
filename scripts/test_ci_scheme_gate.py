@@ -41,7 +41,7 @@ def scheme_gate_checks(workflow: str, scheme: str, project: str) -> None:
     if not job:
         return
     report("name: Scheme Gate (ReleaseTesting)" in job, "the job is named Scheme Gate (ReleaseTesting)")
-    report("runs-on: macos-14" in job, "the job runs on macos-14 (Apple Silicon)")
+    report("runs-on: xcode-27" in job, "the job runs on xcode-27 (Apple Silicon, Xcode 27.2 pinned)")
     report(re.search(r"(?m)^\s*if:", job) is None, "the job is never skipped by a condition")
     report("continue-on-error" not in job and "|| true" not in job, "the job never hides a failure")
     build = re.search(r"xcodebuild test\b(?:[^\n]*\\\n)*[^\n]*", job)

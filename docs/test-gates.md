@@ -4,8 +4,8 @@ PathChanger has three automated test gates. They differ in build configuration a
 
 | Gate | Where | Configuration | Managed Python runtime | Proves |
 |---|---|---|---|---|
-| CI "Run Unit Tests" (`build` job) | GitHub, macos-14 | SwiftPM Debug (`swift test --enable-code-coverage`) | Absent: managed-runtime tests skip | The package builds and the device-free suite passes in a Debug build; coverage export works. |
-| CI "Scheme Gate (ReleaseTesting)" (`scheme-gate` job) | GitHub, macos-14 | Xcode scheme test action, `ReleaseTesting` (`xcodebuild test`, ad-hoc signed) | Absent: managed-runtime tests skip | The committed `PathChanger.xcodeproj` (checked against `project.yml` first, never regenerated in CI) builds and its app-hosted suite passes under the release-derived `ReleaseTesting` configuration, with whole-module optimisation. |
+| CI "Run Unit Tests" (`build` job) | GitHub, xcode-27 (Xcode 27.2) | SwiftPM Debug (`swift test --enable-code-coverage`) | Absent: managed-runtime tests skip | The package builds and the device-free suite passes in a Debug build; coverage export works. |
+| CI "Scheme Gate (ReleaseTesting)" (`scheme-gate` job) | GitHub, xcode-27 (Xcode 27.2) | Xcode scheme test action, `ReleaseTesting` (`xcodebuild test`, ad-hoc signed) | Absent: managed-runtime tests skip | The committed `PathChanger.xcodeproj` (checked against `project.yml` first, never regenerated in CI) builds and its app-hosted suite passes under the release-derived `ReleaseTesting` configuration, with whole-module optimisation. |
 | Local FlowDeck gate | Owner's Mac | Xcode scheme test action, `ReleaseTesting` (`flowdeck test`, through the test lock) | Present: `PATHCHANGER_MANAGED_RUNTIME_PRESENT=1` | Everything the scheme gate proves, plus the 71 managed-runtime tests (the real `scripts/location_bridge.py` and the managed runtime's Python), with no device. |
 
 What none of them proves:
