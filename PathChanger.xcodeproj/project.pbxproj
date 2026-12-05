@@ -18,6 +18,7 @@
 		0E2BD66DFDA91E7A8C3E2ED7 /* LocationSessionRecoveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02D910F1C07F69576C380BC2 /* LocationSessionRecoveryTests.swift */; };
 		109677A2831711A61EF5B0EC /* AppStateSimulationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2FB65AB327C9C8444D9A291 /* AppStateSimulationTests.swift */; };
 		15E2FBE48EFD7AE656D52602 /* ManagedRuntimeLockTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A5996026389F8DA8CDC5ECA /* ManagedRuntimeLockTests.swift */; };
+		18BFD0AEA354B2F91A06C869 /* WindowChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = DBFBB784093ED1D9F28EA807 /* WindowChrome.swift */; };
 		18D48D82E255444271ADA4C9 /* SimulationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 49D5A8AB1601CDD0207FDCB6 /* SimulationView.swift */; };
 		1D5E4406FDF318C852EBE636 /* StopTravelEngineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B9E85E41F59133B4FD2A1492 /* StopTravelEngineTests.swift */; };
 		1E938278A785E58BA7E94036 /* SystemDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 035D07F8986BD97AA42A2087 /* SystemDiagnostics.swift */; };
@@ -295,6 +296,7 @@
 		D716FB6D2AE2EB876A799F20 /* JoystickMovementTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JoystickMovementTests.swift; sourceTree = "<group>"; };
 		D7D35BB2509926F6556448D6 /* DiagnosticsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagnosticsView.swift; sourceTree = "<group>"; };
 		D8CD95DB6B85F3B7C7F24A37 /* LocationInjectorFactory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocationInjectorFactory.swift; sourceTree = "<group>"; };
+		DBFBB784093ED1D9F28EA807 /* WindowChrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowChrome.swift; sourceTree = "<group>"; };
 		DC9921DD4234A5BFD3C07713 /* FakeLocationInjector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FakeLocationInjector.swift; sourceTree = "<group>"; };
 		DD708C0DE7F87CACFCB525C5 /* RoadRouterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoadRouterTests.swift; sourceTree = "<group>"; };
 		DDBF8992ADD8A35D08FBE982 /* RoutePreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoutePreview.swift; sourceTree = "<group>"; };
@@ -622,6 +624,7 @@
 				49D5A8AB1601CDD0207FDCB6 /* SimulationView.swift */,
 				10BA144F0EFD9E5B0FF46BAC /* StopTravelCardText.swift */,
 				25D3DC43F9AE02C06CBDD830 /* ToastView.swift */,
+				DBFBB784093ED1D9F28EA807 /* WindowChrome.swift */,
 			);
 			path = UI;
 			sourceTree = "<group>";
@@ -875,6 +878,7 @@
 				B30E48C29188E554B8E6FF11 /* TunnelStateMachine.swift in Sources */,
 				A618FEB09E385B066B1C13C2 /* TunneldManager.swift in Sources */,
 				7D4CC23F8602F6E5EF8C24F4 /* UpdaterController.swift in Sources */,
+				18BFD0AEA354B2F91A06C869 /* WindowChrome.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
