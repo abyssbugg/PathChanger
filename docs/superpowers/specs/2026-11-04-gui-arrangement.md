@@ -114,6 +114,11 @@ footer links the Settings window (`SettingsLink`) for the tunnel mode, diagnosti
 action that was there remains, with the same effect; Forget is disabled when no phone is selected (it did nothing
 then).
 
+> Update 2026-12-05 (UX-4): the Settings window and its `SettingsLink` footer are gone. The panel now holds Tunnel
+> (Start, Stop with its confirmation, Stop Reconnecting, Reconnect: the window's calls), Advanced (command timeout),
+> Keyboard Shortcuts (only the attached ones), Troubleshooting (diagnostics) and About (version and build from the
+> bundle). The app menu's Settings… (⌘,) opens the panel. The text above describes the 2026-11-04 arrangement.
+
 ## 4. Phone discovery and USB or Wi‑Fi
 
 | Before | After |
@@ -201,7 +206,8 @@ added, so `project.yml` and the generated project are unchanged).
   launch the app (the owner's instance was running), and the snapshots render in an inactive offscreen window.
 - VoiceOver reading order and the modal behaviour of the Settings panel (focus staying inside it).
 - The device picker as a real popover (it is rendered beside the title bar in the snapshot).
-- The Settings window link (`SettingsLink`) opening the Settings window.
+- The Settings window link (`SettingsLink`) opening the Settings window. (Removed 2026-12-05, UX-4; ⌘, opening the
+  panel is now on the owner GUI checklist.)
 - Animations (the panel's appearance, Jump timing sliding in, the progress bar per countdown tick).
 - Rendering artefacts of the harness, not of the app: inactive-window controls (switches read off, sliders grey),
   and a 1 px vertical clip at the left and right ends of some capsules in `cacheDisplay` output (also present in the
