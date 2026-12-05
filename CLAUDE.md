@@ -284,23 +284,21 @@ Temporary files created for iteration must use the `tmp_rovodev_` prefix and be 
 - `PathChanger/Device/TunneldManager.swift` — `TunneldManager.shared` is the concrete canonical tunnel lifecycle owner. Start/stop/error/cleanup behavior must not be duplicated in UI or discovery code.
 - `PathChanger/Device/TunnelStateMachine.swift` — explicit lifecycle transition model; keep transitions and side effects separate.
 - `PathChanger/Device/TunnelHealthMonitor.swift` — liveness/health evidence, not a second lifecycle authority.
-- `PathChanger/Device/MultiDeviceCoordinator.swift` — multi-device coordination; never let one device’s state overwrite another’s identity or lifecycle.
 - `PathChanger/Device/PrivilegedTunnelCommand.swift` — privilege boundary. Treat command construction, authorization, environment, and cleanup as security-sensitive.
 
 ### Location and simulation
 
 - `PathChanger/Device/PersistentLocationBridge.swift` — long-lived location bridge and request/response boundary.
 - `PathChanger/Device/DevLocationBridge.swift` — development location service path.
-- `PathChanger/Simulation/SimulationEngine.swift` — simulation orchestration.
-- `PathChanger/Simulation/SimulationPlanner.swift`, `RouteInterpolator.swift`, `JoystickMovement.swift`, and `MovementPhysics.swift` — planning and movement calculations.
+- `PathChanger/Simulation/SimulationPlanner.swift`, `RouteInterpolator.swift`, `JoystickMovement.swift`, `RoadRouter.swift`, `SimulationSpeed.swift`, and `StopTravelPlan.swift` — planning and movement calculations.
 - `PathChanger/GPX` — GPX parsing and route library.
-- `PathChanger/MapLayer/MapService.swift` — map integration.
+- `PathChanger/MapLayer` — route preview and travel-trail map overlays.
 
 ### Supporting boundaries
 
-- `PathChanger/Core` — preferences, dependency validation, logging, rate limiting, telemetry, health, environment, and Python resolution.
+- `PathChanger/Core` — preferences, dependency validation, logging, rate limiting, environment, subprocess hardening, and Python resolution.
 - `scripts/location_bridge.py` — Python bridge used by location workflows; never execute it as a substitute for GUI verification.
-- `PathChangerCompanion` — companion target and connection service; treat its protocol as a separate integration boundary.
+- `PathChangerCompanion` — **UNSUPPORTED / not distributed** experimental companion package (auto-accepts peers, no pairing/auth); not part of the macOS target.
 - `Resources/Info.plist` and `Resources/PathChanger.entitlements` — bundle identity and signing inputs.
 - `project.yml` — source of truth for generated Xcode project settings.
 - `Package.swift` and both `Package.resolved` files — SwiftPM dependency contract; changes require explicit ownership and lockfile reconciliation.
@@ -427,15 +425,15 @@ Ad-hoc local signing can support development launch but does not prove Team ID, 
 
 ### Prohibited packaging scripts
 
-While these scripts remain present and their fail-open/destructive behavior remains unremediated, do not execute them:
+These scripts are hardened (all three run under `set -euo pipefail`; `REQUIRE_PRODUCTION_SIGNING=1` makes the bundler's signing and verification fatal; `install.sh` builds and verifies the new bundle before it swaps, with backup and restore), but agents still do not execute them:
 
 - `build-app-bundle.sh`
 - `build.sh`
 - `install.sh`
 
-Known hazards include suppressed signing failures, non-fatal verification, false success reporting, direct `/Applications` mutation, conflicting staged-app expectations, and deletion of generated products. Treat any later removal of this prohibition as a separately verified governance change.
+Why they stay agent-prohibited: `install.sh` replaces the owner's installed `/Applications/PathChanger.app`; `build.sh` and `build-app-bundle.sh` delete and regenerate build products (`build/`, `dist/`, the app bundle) and sign; an ad-hoc bundle proves nothing about Team ID, notarization or Gatekeeper. The supported production path is `.github/workflows/release.yml` under `REQUIRE_PRODUCTION_SIGNING=1`; `.github/workflows/release-validation.yml` (the manual validation drill) also builds and signs the bundle the same way. Treat any later removal of this prohibition as a separately verified governance change.
 
-The current **release** workflows (`release.yml`, `release-validation.yml`) still invoke the unsafe bundler; `ci.yml` was remediated on `main` (2026-10-25) and no longer does. Do not copy workflow commands into an agent workflow and do not treat a CI job as authoritative without inspecting its actual checks and known limitations.
+Only the two **release** workflows (`release.yml`, `release-validation.yml`) invoke the bundler, and both run it fail-closed (`REQUIRE_PRODUCTION_SIGNING=1` with a Developer ID identity); `ci.yml` does not invoke it (removed on `main`, 2026-10-25). Do not copy workflow commands into an agent workflow and do not treat a CI job as authoritative without inspecting its actual checks and known limitations.
 
 ---
 
@@ -491,7 +489,7 @@ For governed work, preserve the required sequence: implementation/evidence → f
 - `CLAUDE.md` contains stable operating rules only.
 - `AGENTS.md` is the binding project-rules file (the WHAT): identity, locked decisions, product model, docs map, gotcha ledger, and open items. Keep it current — when a decision changes, update it; when work completes, retire its entry to `docs/archive/AGENT_LOG.md`; promote new durable gotchas into the ledger. Never delete history silently.
 - `PRODUCT_REQUIREMENTS.md` is the binding functional contract for five-mode behavior, spoof persistence, transport recovery, state truth, and product acceptance.
-- `Consolidated-Source-Of-Truth-Aug-23-2026.md` is the repository’s reconciled historical documentation baseline; later user-approved requirements and accepted evidence may supersede its status or priority claims without rewriting history.
+- `docs/archive/2026-08-audit/Consolidated-Source-Of-Truth-Aug-23-2026.md` is the repository’s reconciled historical documentation baseline; later user-approved requirements and accepted evidence may supersede its status or priority claims without rewriting history.
 - Governance contracts and accepted evidence belong in the private PathChanger evidence repository when the user authorizes that workflow.
 - Repository documentation must distinguish documented-and-evidenced, documented-but-asserted, suspected, unknown, and superseded claims.
 - Do not edit accepted historical evidence to make a later result look cleaner. Add a correction or successor record.

@@ -23,7 +23,7 @@ applied only after its receipt; Clear stays explicit; every existing action stay
 
 ## Where the snapshots are
 
-The 56 PNGs (about 39 MB) are not in the repository: evidence lives outside it (CLAUDE.md §7). They are archived at `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/` on the owner's Mac (copy for the private `PathChanger-Evidence` repository). The links below point there. `gui-arrangement-snapshots/.gitignore` keeps rendered PNGs out of commits; regenerate them with the marker described below.
+The 56 PNGs (about 39 MB) are not in the repository: evidence lives outside it (CLAUDE.md §7). They are archived at `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/` on the owner's Mac (copy for the private `PathChanger-Evidence` repository). Each image below is named by its archive path in plain text, not as a link: the files are local to that Mac and are not repository files. `gui-arrangement-snapshots/.gitignore` keeps rendered PNGs out of commits; regenerate them with the marker described below.
 
 ## How the snapshots are made
 
@@ -50,12 +50,12 @@ away, so its Realistic jump at walking speed waits 2:06 (the owner's run waited 
 
 | State | Before | After |
 |---|---|---|
-| Jump, 3 stops, idle | [light](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-window-jump-idle-light.png) · [dark](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-window-jump-idle-dark.png) | [light](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-window-jump-idle-light.png) · [dark](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-window-jump-idle-dark.png) |
-| Jump, Realistic, waiting to jump | [light](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-window-jump-waiting-light.png) · [dark](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-window-jump-waiting-dark.png) | [light](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-window-jump-waiting-light.png) · [dark](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-window-jump-waiting-dark.png) |
-| Two-Spot, Getting there = Jump, Realistic, waiting | [light](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-window-twospot-waiting-light.png) · [dark](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-window-twospot-waiting-dark.png) | [light](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-window-twospot-waiting-light.png) · [dark](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-window-twospot-waiting-dark.png) |
-| Multi-Spot, running | [light](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-window-multispot-running-light.png) · [dark](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-window-multispot-running-dark.png) | [light](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-window-multispot-running-light.png) · [dark](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-window-multispot-running-dark.png) |
-| Teleport | [light](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-window-teleport-light.png) · [dark](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-window-teleport-dark.png) | [light](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-window-teleport-light.png) · [dark](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-window-teleport-dark.png) |
-| Joystick | [light](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-window-joystick-light.png) · [dark](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-window-joystick-dark.png) | [light](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-window-joystick-light.png) · [dark](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-window-joystick-dark.png) |
+| Jump, 3 stops, idle | light `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-window-jump-idle-light.png` · dark `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-window-jump-idle-dark.png` | light `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-window-jump-idle-light.png` · dark `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-window-jump-idle-dark.png` |
+| Jump, Realistic, waiting to jump | light `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-window-jump-waiting-light.png` · dark `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-window-jump-waiting-dark.png` | light `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-window-jump-waiting-light.png` · dark `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-window-jump-waiting-dark.png` |
+| Two-Spot, Getting there = Jump, Realistic, waiting | light `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-window-twospot-waiting-light.png` · dark `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-window-twospot-waiting-dark.png` | light `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-window-twospot-waiting-light.png` · dark `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-window-twospot-waiting-dark.png` |
+| Multi-Spot, running | light `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-window-multispot-running-light.png` · dark `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-window-multispot-running-dark.png` | light `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-window-multispot-running-light.png` · dark `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-window-multispot-running-dark.png` |
+| Teleport | light `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-window-teleport-light.png` · dark `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-window-teleport-dark.png` | light `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-window-teleport-light.png` · dark `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-window-teleport-dark.png` |
+| Joystick | light `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-window-joystick-light.png` · dark `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-window-joystick-dark.png` | light `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-window-joystick-light.png` · dark `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-window-joystick-dark.png` |
 
 Before: three tinted boxes inside the card (ROUTE in accent, TRAVEL MODE and STOPS in cream), each with a tracked
 uppercase label, and the Stops box holding the travel options that belong with Getting there. Jump's rows read
@@ -67,7 +67,7 @@ After:
 
 - One gutter (14 pt) for header, sections and footer. Sections are separated by hairlines instead of boxed, each with
   a sentence-case title, in the order a run is set up: Stops, Getting there (Jump timing beside it when the stops are
-  jumped to), Travel mode and speed, At the stops (At each stop, Go through, Repeat), then the totals side by side in
+  jumped to), Travel mode and speed, At each stop (At each stop, Go through, Repeat), then the totals side by side in
   one row (Distance, Est. time or At stop).
 - The header names the mode and says what it does ("Two-Spot · Travel between two points"); card titles match the
   mode switcher (Two-Spot, Multi-Spot).
@@ -86,12 +86,12 @@ After:
 
 ## 2. Search, status and modes as one panel
 
-Before ([light](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-window-teleport-light.png)): four separate capsules across the
+Before (light `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-window-teleport-light.png`): four separate capsules across the
 map's top (search, four status chips, Clear, the mode pill), which at 1280 pt truncated every value ("Ready
 over…", "35.6800, 13…") and every mode ("Tel…", "Ju…").
 
-After ([light](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-window-teleport-light.png),
-[dark](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-window-teleport-dark.png)): one panel on the card's left edge, at most
+After (light `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-window-teleport-light.png`,
+dark `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-window-teleport-dark.png`): one panel on the card's left edge, at most
 820 pt wide. Top row: the search field and the five modes at full length (44 pt, the current mode tinted even with its
 card closed, Saved & History at the end). Second row: Connection, Location, Movement and Applied split by hairlines,
 each a dot in its state's tone, a small label and the value; Reapply location (only when offered) and Clear at the
@@ -101,11 +101,11 @@ same identifiers, labels and values as before. The mode card is placed 12 pt und
 
 ## 3. Settings
 
-Before ([light](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-window-settings-light.png),
-[dark](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-window-settings-dark.png)): a full-height panel on the right.
+Before (light `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-window-settings-light.png`,
+dark `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-window-settings-dark.png`): a full-height panel on the right.
 
-After ([light](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-window-settings-light.png),
-[dark](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-window-settings-dark.png)): a centred panel over the dimmed window, 600 pt
+After (light `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-window-settings-light.png`,
+dark `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-window-settings-dark.png`): a centred panel over the dimmed window, 600 pt
 wide, at most 720 pt tall and 40 pt from the window's edges (the content scrolls inside). It closes with Esc, the
 close button or a click outside, and reads as a modal to VoiceOver. Sections (Appearance, Connection, Movement, Map,
 Saved data) are titled groups of rows split by hairlines; every choice is the shared segmented control; switches use
@@ -114,11 +114,16 @@ footer links the Settings window (`SettingsLink`) for the tunnel mode, diagnosti
 action that was there remains, with the same effect; Forget is disabled when no phone is selected (it did nothing
 then).
 
+> Update 2026-12-05 (UX-4): the Settings window and its `SettingsLink` footer are gone. The panel now holds Tunnel
+> (Start, Stop with its confirmation, Stop Reconnecting, Reconnect: the window's calls), Advanced (command timeout),
+> Keyboard Shortcuts (only the attached ones), Troubleshooting (diagnostics) and About (version and build from the
+> bundle). The app menu's Settings… (⌘,) opens the panel. The text above describes the 2026-11-04 arrangement.
+
 ## 4. Phone discovery and USB or Wi‑Fi
 
 | Before | After |
 |---|---|
-| [light](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-devices-light.png) · [dark](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-devices-dark.png) | [light](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-devices-light.png) · [dark](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-devices-dark.png) |
+| light `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-devices-light.png` · dark `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-devices-dark.png` | light `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-devices-light.png` · dark `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-devices-dark.png` |
 
 Before: the title-bar capsule truncated the reachability ("iOS 17.6 · read…"), carried a green device-count badge
 beside the name, and its USB‑C / Wi‑Fi chips highlighted a guessed transport in Auto. The picker was a list with a
@@ -136,12 +141,12 @@ the tunnel mode changes) or `TunneldManager.preferredMode = .daemon`, as the Set
 
 | State | Before | After |
 |---|---|---|
-| Idle | [light](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-tunnel-idle-light.png) · [dark](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-tunnel-idle-dark.png) | [light](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-tunnel-idle-light.png) · [dark](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-tunnel-idle-dark.png) |
-| Starting | [light](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-tunnel-starting-light.png) · [dark](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-tunnel-starting-dark.png) | [light](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-tunnel-starting-light.png) · [dark](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-tunnel-starting-dark.png) |
-| Waiting for the iPhone | [light](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-tunnel-waiting-light.png) · [dark](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-tunnel-waiting-dark.png) | [light](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-tunnel-waiting-light.png) · [dark](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-tunnel-waiting-dark.png) |
-| Running | [light](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-tunnel-running-light.png) · [dark](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-tunnel-running-dark.png) | [light](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-tunnel-running-light.png) · [dark](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-tunnel-running-dark.png) |
-| Reconnecting (with Last attempt) | [light](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-tunnel-reconnecting-light.png) · [dark](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-tunnel-reconnecting-dark.png) | [light](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-tunnel-reconnecting-light.png) · [dark](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-tunnel-reconnecting-dark.png) |
-| Error | [light](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-tunnel-error-light.png) · [dark](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-tunnel-error-dark.png) | [light](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-tunnel-error-light.png) · [dark](~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-tunnel-error-dark.png) |
+| Idle | light `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-tunnel-idle-light.png` · dark `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-tunnel-idle-dark.png` | light `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-tunnel-idle-light.png` · dark `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-tunnel-idle-dark.png` |
+| Starting | light `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-tunnel-starting-light.png` · dark `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-tunnel-starting-dark.png` | light `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-tunnel-starting-light.png` · dark `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-tunnel-starting-dark.png` |
+| Waiting for the iPhone | light `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-tunnel-waiting-light.png` · dark `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-tunnel-waiting-dark.png` | light `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-tunnel-waiting-light.png` · dark `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-tunnel-waiting-dark.png` |
+| Running | light `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-tunnel-running-light.png` · dark `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-tunnel-running-dark.png` | light `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-tunnel-running-light.png` · dark `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-tunnel-running-dark.png` |
+| Reconnecting (with Last attempt) | light `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-tunnel-reconnecting-light.png` · dark `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-tunnel-reconnecting-dark.png` | light `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-tunnel-reconnecting-light.png` · dark `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-tunnel-reconnecting-dark.png` |
+| Error | light `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-tunnel-error-light.png` · dark `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/before-tunnel-error-dark.png` | light `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-tunnel-error-light.png` · dark `~/.local/state/pathchanger/worktree-archive/2026-11-04/gui-arrangement-snapshots/after-tunnel-error-dark.png` |
 
 Before: the pill showed one phrase that was sometimes a state ("Tunnel live", whose click stops it) and sometimes an
 action ("Reconnect tunnel"), and the notice sat in the map's search row.
@@ -201,7 +206,8 @@ added, so `project.yml` and the generated project are unchanged).
   launch the app (the owner's instance was running), and the snapshots render in an inactive offscreen window.
 - VoiceOver reading order and the modal behaviour of the Settings panel (focus staying inside it).
 - The device picker as a real popover (it is rendered beside the title bar in the snapshot).
-- The Settings window link (`SettingsLink`) opening the Settings window.
+- The Settings window link (`SettingsLink`) opening the Settings window. (Removed 2026-12-05, UX-4; ⌘, opening the
+  panel is now on the owner GUI checklist.)
 - Animations (the panel's appearance, Jump timing sliding in, the progress bar per countdown tick).
 - Rendering artefacts of the harness, not of the app: inactive-window controls (switches read off, sliders grey),
   and a 1 px vertical clip at the left and right ends of some capsules in `cacheDisplay` output (also present in the

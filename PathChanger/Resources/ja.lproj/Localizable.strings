@@ -6,7 +6,7 @@
 */
 
 // MARK: - App
-"app.name" = "Location Spoofer";
+"app.name" = "PathChanger";
 "app.version" = "バージョン %@";
 
 // MARK: - Common Actions
@@ -28,7 +28,7 @@
 "action.help" = "ヘルプ";
 
 // MARK: - Onboarding
-"onboarding.welcome.title" = "Location Spooferへようこそ";
+"onboarding.welcome.title" = "PathChangerへようこそ";
 "onboarding.welcome.subtitle" = "iOSデバイスのGPS位置情報をシミュレート";
 "onboarding.step1.title" = "デバイスを接続";
 "onboarding.step1.description" = "iOSデバイスをUSBまたはWiFiで接続してください";
@@ -99,6 +99,7 @@
 "route.export" = "GPXをエクスポート";
 "route.library" = "ルートライブラリ";
 "route.noRoute" = "ルートが読み込まれていません";
+"route.atEachStop" = "各地点で";
 "route.pointCount" = "%d ポイント";
 
 // MARK: - Settings
@@ -155,8 +156,8 @@
 "error.rateLimited" = "リクエストが多すぎます。しばらくお待ちください。";
 "error.timeout" = "操作がタイムアウトしました";
 "error.developerModeRequired" = "デバイスで開発者モードを有効にする必要があります";
-"error.pythonNotFound" = "Python 3が見つかりません。インストールしてください。";
-"error.pymobiledeviceNotFound" = "pymobiledevice3が見つかりません。インストールしてください。";
+"error.pythonNotFound" = "PathChanger の管理対象 Python ランタイムが見つかりません。アプリの依存関係チェックから再インストールしてください。";
+"error.pymobiledeviceNotFound" = "PathChanger の管理対象ランタイムに pymobiledevice3 がありません。アプリの依存関係チェックから再インストールしてください。";
 "error.connectionFailed" = "デバイスへの接続に失敗しました";
 
 // MARK: - Toasts
@@ -188,7 +189,7 @@
 "dependency.pymobiledevice" = "pymobiledevice3が必要です";
 "dependency.installInstructions" = "インストール手順";
 "dependency.brewCommand" = "brew install python@3.13";
-"dependency.pipCommand" = "PathChanger が管理: Python 3.13 + pymobiledevice3 11.12.5";
+"dependency.pipCommand" = "PathChanger が自動管理（pyenv 管理の Python、最新版の pymobiledevice3）";
 
 // MARK: - Verified Location Session
 "location.status.connection" = "接続";
@@ -204,6 +205,8 @@
 "location.status.connection.unavailable" = "利用不可";
 "location.status.connection.ready.usb" = "USB経由で準備完了";
 "location.status.connection.ready.wifi" = "Wi-Fi経由で準備完了";
+"location.status.connection.ready.unknown" = "準備完了（接続経路不明）";
+"location.status.connection.unconfirmed" = "未確認";
 "location.status.connection.reconnecting" = "再接続中";
 "location.status.connection.failed" = "接続喪失";
 
@@ -212,7 +215,7 @@
 "location.status.application.active.spoofing" = "アクティブ / 保持中";
 "location.status.application.active.uncertain" = "不確定";
 "location.status.application.uncertain" = "不確定";
-"location.status.application.lost" = "失われた";
+"location.status.application.lost" = "喪失";
 "location.status.application.clearing" = "クリア中";
 "location.status.application.failed" = "失敗";
 
@@ -260,3 +263,56 @@
 "quit.preserveAndQuit" = "保持して終了";
 "quit.cancel" = "キャンセル";
 "quit.failed.title" = "安全に終了できません";
+
+/* G5 U3: Stop latch and Retry Disconnect */
+"location.action.disabled.stopLatch" = "停止が要求されました — 切断は未確認です。移動する前にトンネルを再度開始してください。";
+"location.action.disabled.stopLatch.subtitle" = "トンネルが要求により停止している間、移動は利用できません。";
+"location.action.disabled.stopLatchNeutral" = "トンネルは要求により停止しています。移動する前にトンネルを再度開始してください。";
+"tunnel.retryDisconnect.remaining" = "切断を再試行（残り %1$d/%2$d）";
+"clear.connectionNotLive.status" = "PathChanger は iPhone で模擬位置情報が終了したことを確認できませんでした。再接続してから、もう一度「Clear」を押してください。";
+"clear.acknowledgedUnconfirmed.status" = "iPhone は「Clear」を受け付けましたが、PathChanger はそれを確認できませんでした。確実にするには、もう一度「Clear」を押してください。";
+"quit.quitWithoutClearing" = "消去せずに終了";
+"autoReconnect.exhausted.bursts" = "PathChanger は 10 回試行した後、再接続を停止しました。iPhone には最後の位置情報が表示されたままの可能性があります。もう一度試すには「Reapply」、終了するには「Clear」、再接続するには「Start」を押してください。";
+"autoReconnect.exhausted.duration" = "PathChanger は 30 分間試行した後、再接続を停止しました。iPhone には最後の位置情報が表示されたままの可能性があります。もう一度試すには「Reapply」、終了するには「Clear」、再接続するには「Start」を押してください。";
+
+/* Settings panel sections moved from the removed Settings window (UX-4) */
+"settingsPanel.tunnel" = "トンネル";
+"settingsPanel.tunnel.status" = "状態";
+"settingsPanel.tunnel.lastError" = "直近のエラー";
+"settingsPanel.tunnel.starting" = "開始中…";
+"settingsPanel.tunnel.running" = "実行中";
+"settingsPanel.tunnel.notRunning" = "停止中";
+"settingsPanel.tunnel.stopReconnecting" = "再接続を中止";
+"settingsPanel.tunnel.reconnect" = "トンネルを再接続";
+"settingsPanel.tunnel.stopConfirm.title" = "トンネルを停止しますか？";
+"settingsPanel.tunnel.stopConfirm.message" = "シミュレートした位置はこのトンネルで保持されています。停止すると、デバイス上の位置は終了します。";
+"settingsPanel.commandTimeout" = "コマンドのタイムアウト";
+"settingsPanel.commandTimeout.detail" = "デバイスの応答を待つ時間。接続が遅い場合は長くしてください";
+"settingsPanel.seconds" = "%d 秒";
+"settingsPanel.shortcuts" = "キーボードショートカット";
+"settingsPanel.key.space" = "スペース";
+"settingsPanel.shortcut.setLocation" = "位置を設定";
+"settingsPanel.shortcut.clearLocation" = "位置を消去";
+"settingsPanel.shortcut.refreshDevices" = "デバイスを更新";
+"settingsPanel.shortcut.startSimulation" = "シミュレーションを開始";
+"settingsPanel.shortcut.pauseSimulation" = "シミュレーションを一時停止";
+"settingsPanel.shortcut.stopSimulation" = "シミュレーションを停止";
+"settingsPanel.shortcut.openSettings" = "設定を開く";
+"settingsPanel.troubleshooting" = "トラブルシューティング";
+"settingsPanel.runDiagnostics" = "診断を実行";
+"settingsPanel.runDiagnostics.detail" = "ランタイム、位置ヘルパー、接続、デバイスを読み取り専用で確認します";
+"settingsPanel.run" = "実行";
+"settingsPanel.version" = "バージョン";
+"settingsPanel.versionAndBuild" = "%1$@（ビルド %2$@）";
+"settingsPanel.version.unknown" = "不明";
+"settingsPanel.iosSupport" = "対応 iOS";
+"settingsPanel.iosSupport.value" = "iOS 17 以降";
+"settingsPanel.documentation" = "ドキュメント";
+"settingsPanel.open" = "開く";
+"settingsPanel.menuItem" = "設定…";
+
+/* Diagnostics: tunnel endpoint (UX-4b) */
+"diagnostics.tunnelEndpoint" = "トンネルの接続先";
+"diagnostics.tunnelAddress" = "RSD アドレス: %@";
+"diagnostics.tunnelPort" = "ポート: %@";
+"diagnostics.tunnelInterface" = "インターフェイス: %@";

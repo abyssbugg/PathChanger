@@ -368,3 +368,44 @@ final class LocationSessionStateTests: XCTestCase {
         ), "a remotePairingRSD acknowledgement claiming a direct endpoint is inconsistent")
     }
 }
+
+// MARK: - P0-1 measured transport parsing
+
+final class MeasuredTransportParsingTests: XCTestCase {
+    func testHelperWireValuesParseToMeasuredTransport() {
+        XCTAssertEqual(MeasuredTransport(helperWireValue: "USB"), .usb)
+        XCTAssertEqual(MeasuredTransport(helperWireValue: "usb"), .usb)
+        XCTAssertEqual(MeasuredTransport(helperWireValue: "Network"), .network)
+    }
+
+    func testAnythingNotPositivelyMeasuredIsUnknown() {
+        XCTAssertEqual(MeasuredTransport(helperWireValue: nil), .unknown)
+        XCTAssertEqual(MeasuredTransport(helperWireValue: ""), .unknown)
+        XCTAssertEqual(MeasuredTransport(helperWireValue: "unknown"), .unknown)
+        // Swift's own key vocabulary is not a helper measurement.
+        XCTAssertEqual(MeasuredTransport(helperWireValue: "wifi"), .unknown)
+        XCTAssertEqual(MeasuredTransport(helperWireValue: "Bluetooth"), .unknown)
+    }
+
+    func testReceiptFromAcknowledgementCarriesMeasuredSeparatelyFromKey() throws {
+        let ack = try XCTUnwrap(LocationProviderAcknowledgement(
+            requestID: UUID(), sessionGeneration: 3, physicalTransport: .usb,
+            measuredTransport: .network,
+            channel: LocationDVTChannel(rawValue: "userspaceRSD"), endpointClass: .remoteServiceDiscovery
+        ))
+        let receipt = LocationInjectionReceipt(
+            session: UUID(), acknowledgedCoordinate: LocationCoordinate(latitude: 1, longitude: 2),
+            acknowledgement: ack, completedAt: Date(timeIntervalSince1970: 1), outcome: .applied
+        )
+        XCTAssertEqual(receipt.transport, .usb, "the requested key is unchanged")
+        XCTAssertEqual(receipt.measuredTransport, .network)
+    }
+
+    func testDefaultMeasuredTransportIsUnknown() throws {
+        let ack = try XCTUnwrap(LocationProviderAcknowledgement(
+            requestID: UUID(), sessionGeneration: 1, physicalTransport: .wifi,
+            channel: LocationDVTChannel(rawValue: "userspaceRSD"), endpointClass: .remoteServiceDiscovery
+        ))
+        XCTAssertEqual(ack.measuredTransport, .unknown)
+    }
+}

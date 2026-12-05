@@ -15,15 +15,22 @@ enum MoveDisabledReason: Equatable {
     case notReady
     case selectLocation
     case addWaypoints
+    /// G5 C3: Stop Tunnel's latch holds and its disconnect is not confirmed; only an explicit Start lifts it.
+    case stopLatch
+    /// G5 U3 W1: the latch holds, but nothing says the disconnect failed.
+    case stopLatchNeutral
 
     static func select(
         canMove: Bool,
         hasDevice: Bool,
         clearBlock: LocationClearBlock?,
         canStartSimulation: Bool,
-        mode: AppMode
+        mode: AppMode,
+        stopLatch: Bool = false,
+        stopLatchUnconfirmed: Bool = true
     ) -> MoveDisabledReason? {
         guard !canMove else { return nil }
+        if stopLatch { return stopLatchUnconfirmed ? .stopLatch : .stopLatchNeutral }
         guard hasDevice else { return .noDevice }
         switch clearBlock {
         case .clearInProgress: return .clearInProgress
@@ -52,7 +59,17 @@ enum MoveDisabledReason: Equatable {
             return NSLocalizedString("location.action.disabled.selectLocation", comment: "Teleport or Joystick needs a location")
         case .addWaypoints:
             return NSLocalizedString("location.action.disabled.addWaypoints", comment: "Route mode needs waypoints")
+        case .stopLatch:
+            return NSLocalizedString("location.action.disabled.stopLatch", comment: "Move disabled while Stop Tunnel's latch holds")
+        case .stopLatchNeutral:
+            return NSLocalizedString("location.action.disabled.stopLatchNeutral", comment: "Move disabled while stopped by request")
         }
+    }
+
+    /// A short line under the reason, where one applies (G5 C3).
+    var subtitle: String? {
+        guard self == .stopLatch || self == .stopLatchNeutral else { return nil }
+        return NSLocalizedString("location.action.disabled.stopLatch.subtitle", comment: "Move unavailable while stopped by request")
     }
 }
 
@@ -73,12 +90,13 @@ struct ContentHuggingLayout: Layout {
 }
 
 struct ModeContextCard: View {
+    @AppStorage("unitsMetric") private var unitsMetric: Bool = true
     /// Where ContentView places the card in the map area: 12 pt below the location panel,
-    /// on the panel's left edge, with a bottom margin so the footer never touches the
-    /// window edge.
+    /// on the panel's left edge, ending above MapKit's logo and Legal row (UI-005).
+    /// Trailing is the shared map overlay inset.
     static let placementInsets = EdgeInsets(
         top: Organic.space4 + LocationPanelMetrics.height + Organic.space3,
-        leading: 16, bottom: 16, trailing: 16
+        leading: MapOverlayLayout.inset, bottom: MapOverlayLayout.bottomLeadingClearance, trailing: MapOverlayLayout.inset
     )
 
     @EnvironmentObject var appState: AppState
@@ -108,7 +126,7 @@ struct ModeContextCard: View {
             // `fixedSize` took the full content height and pushed the footer out of the
             // window; the older `maxHeight: 560` stretched short cards).
             ContentHuggingLayout {
-                ScrollView {
+                PersistentScrollView {
                     VStack(alignment: .leading, spacing: 0) {
                         // Sections in the order a run is set up: where, how to get there,
                         // how fast, what happens at each stop, then the totals.
@@ -139,11 +157,10 @@ struct ModeContextCard: View {
                         notesBlock
                     }
                 }
-                .scrollBounceBehavior(.basedOnSize)
             }
-            footer
+            footer.recordsMapOverlayFrame("cardFooter")
         }
-        .frame(width: 336)
+        .frame(width: MapOverlayLayout.cardWidth)
         .background(Organic.neutral100)
         .clipShape(RoundedRectangle(cornerRadius: Organic.radiusMD, style: .continuous))
         .overlay(
@@ -174,16 +191,11 @@ struct ModeContextCard: View {
                 .foregroundStyle(Organic.accent800)
                 .frame(width: 30, height: 30)
                 .background(Circle().fill(Organic.accent200))
-            VStack(alignment: .leading, spacing: 1) {
-                Text(mode.cardTitle)
-                    .font(Organic.heading(15))
-                    .foregroundStyle(Organic.accent800)
-                Text(mode.description)
-                    .font(Organic.body(11))
-                    .foregroundStyle(Organic.neutral600)
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(.isHeader)
+            // No subtitle (D-UX1); the mode button's tooltip keeps `mode.description`.
+            Text(mode.cardTitle)
+                .font(Organic.heading(15))
+                .foregroundStyle(Organic.accent800)
+                .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 4)
             Button(action: onClose) {
                 Image(systemName: "xmark")
@@ -266,7 +278,7 @@ struct ModeContextCard: View {
         VStack(alignment: .leading, spacing: 5) {
             Text(label)
                 .font(Organic.body(11, weight: .semibold))
-                .foregroundStyle(Organic.neutral600)
+                .foregroundStyle(Organic.neutral700)
                 .accessibilityHidden(true)
             TextField("", text: text)
                 .textFieldStyle(.plain)
@@ -286,7 +298,8 @@ struct ModeContextCard: View {
             speed: appState.simulationSpeed,
             autoSpeed: appState.autoSpeed,
             customSpeedMps: appState.customSpeedMps,
-            note: StopTravelCardText.speedNote(settings: stopSettings, isRunActive: isStopRunActive),
+            // The only caption the card keeps (D-UX1), shown while a route runs.
+            note: StopTravelCardText.runSpeedWarning(isRunActive: isStopRunActive),
             isRunActive: isStopRunActive
         )
         .equatable()
@@ -362,8 +375,9 @@ struct ModeContextCard: View {
             settings: stopSettings,
             controls: StopTravelCardText.visibleControls(for: mode, settings: stopSettings)
                 .filter { $0 != .arrival && $0 != .jumpTiming },
-            title: "At the stops",
-            // Controls stay enabled mid-run: see `StopTravelCardText.runEditNote`.
+            title: L10n.Route.atEachStop,
+            // Controls stay enabled mid-run; the warning is kept while a run is active
+            // (D-UX1 as amended 2026-12-04), see `StopTravelCardText.runEditNote`.
             note: StopTravelCardText.runEditNote(isRunActive: isStopRunActive)
         )
         .equatable()
@@ -469,11 +483,11 @@ struct ModeContextCard: View {
             HStack(spacing: 4) {
                 Image(systemName: system)
                     .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(Organic.neutral500)
+                    .foregroundStyle(Organic.neutral600)
                     .accessibilityHidden(true)
                 Text(title)
                     .font(Organic.body(10.5, weight: .semibold))
-                    .foregroundStyle(Organic.neutral600)
+                    .foregroundStyle(Organic.neutral700)
                     .lineLimit(1)
             }
             Text(value)
@@ -594,6 +608,13 @@ struct ModeContextCard: View {
                     .accessibilityLabel(reason)
                     .accessibilityIdentifier("location.action.disabledReason")
             }
+            if let subtitle = disabledMoveSubtitle {
+                Text(subtitle)
+                    .font(Organic.body(10, weight: .regular))
+                    .foregroundStyle(Organic.neutral700)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("location.action.disabledSubtitle")
+            }
         }
         .padding(.horizontal, Self.gutter)
         .padding(.vertical, 12)
@@ -640,8 +661,22 @@ struct ModeContextCard: View {
             hasDevice: appState.selectedDevice != nil,
             clearBlock: appState.moveBlockedByClear,
             canStartSimulation: appState.canStartSimulation,
-            mode: mode
+            mode: mode,
+            stopLatch: appState.moveBlockedByStopLatch,
+            stopLatchUnconfirmed: appState.moveBlockedByStopLatchUnconfirmed
         )?.text
+    }
+
+    private var disabledMoveSubtitle: String? {
+        MoveDisabledReason.select(
+            canMove: canMove,
+            hasDevice: appState.selectedDevice != nil,
+            clearBlock: appState.moveBlockedByClear,
+            canStartSimulation: appState.canStartSimulation,
+            mode: mode,
+            stopLatch: appState.moveBlockedByStopLatch,
+            stopLatchUnconfirmed: appState.moveBlockedByStopLatchUnconfirmed
+        )?.subtitle
     }
 
     private var canMove: Bool {
@@ -649,6 +684,7 @@ struct ModeContextCard: View {
         // RemoteXPC. The old app worked over Wi-Fi through this exact `--udid` path; gating
         // only on `tunneldManager.isRunning` disabled every mode in the fixed build.
         if showsStop { return true }
+        if appState.moveBlockedByStopLatch { return false }
         if !appState.canStartSimulation { return false }
         switch mode {
         case .teleport: return appState.locationPresentation.desiredCoordinate != nil
@@ -704,7 +740,7 @@ struct ModeContextCard: View {
         for index in 1..<coords.count {
             meters += RouteInterpolator.haversineDistance(from: coords[index - 1], to: coords[index])
         }
-        return meters < 1000 ? "\(Int(meters)) m" : String(format: "%.2f km", meters / 1000)
+        return DistanceUnits.formatted(meters: meters, metric: unitsMetric)
     }
 
     private var routeETA: String {
@@ -791,7 +827,7 @@ struct ModeContextCard: View {
         VStack(alignment: .leading, spacing: 3) {
             Text(title)
                 .font(Organic.body(10.5, weight: .semibold))
-                .foregroundStyle(Organic.neutral600)
+                .foregroundStyle(Organic.neutral700)
             Text(value)
                 .font(Organic.body(14, weight: .bold))
                 .foregroundStyle(Organic.neutral900)
@@ -848,7 +884,7 @@ struct StopListSection: View, Equatable {
                 HStack(spacing: 2) {
                     Text(countText)
                         .font(Organic.body(11, weight: .medium))
-                        .foregroundStyle(Organic.neutral600)
+                        .foregroundStyle(Organic.neutral700)
                         .padding(.trailing, 4)
                     if routeCount >= 2 {
                         Button {
@@ -880,13 +916,21 @@ struct StopListSection: View, Equatable {
                     .disabled(rows.isEmpty)
                     .help("Save every point to Favorites")
                     .accessibilityLabel("Save every point to Favorites")
+                    Button("Import GPX…") {
+                        appState.showRouteImport = true
+                    }
+                    .buttonStyle(.plain)
+                    .font(Organic.body(11, weight: .medium))
+                    .foregroundStyle(Organic.accent700)
+                    .help("Import a GPX route file")
+                    .accessibilityLabel("Import a GPX route file")
                 }
             }
 
             if rows.isEmpty {
                 Text("Click the map to add a stop")
                     .font(Organic.body(11.5))
-                    .foregroundStyle(Organic.neutral600)
+                    .foregroundStyle(Organic.neutral700)
                     .frame(maxWidth: .infinity, minHeight: 38)
                     .background(
                         RoundedRectangle(cornerRadius: Organic.radiusSM, style: .continuous)
@@ -909,7 +953,7 @@ struct StopListSection: View, Equatable {
                                     .lineLimit(1)
                                 Text(stop.coordinate.formattedShort)
                                     .font(Organic.mono(10.5))
-                                    .foregroundStyle(Organic.neutral600)
+                                    .foregroundStyle(Organic.neutral700)
                             }
                             .accessibilityElement(children: .combine)
                             Spacer(minLength: 0)
@@ -918,7 +962,7 @@ struct StopListSection: View, Equatable {
                             } label: {
                                 Image(systemName: stop.isFavorite ? "star.fill" : "star")
                                     .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(stop.isFavorite ? Organic.accent600 : Organic.neutral500)
+                                    .foregroundStyle(stop.isFavorite ? Organic.accent600 : Organic.neutral600)
                                     .frame(width: 24, height: 24)
                                     .contentShape(Rectangle())
                             }
@@ -1030,7 +1074,7 @@ struct TravelSection: View, Equatable {
                 }
             )
             if let note {
-                CardCaption(text: note, systemImage: isRunActive ? "clock.arrow.circlepath" : "info.circle")
+                CardCaption(text: note, systemImage: "clock.arrow.circlepath")
             }
         }
     }
@@ -1084,11 +1128,8 @@ struct StopOptionsSection: View, Equatable {
             choices(control, selection: appState.stopSettingBinding(\.arrival, for: mode),
                     options: StopTravelSettings.Arrival.allCases, title: StopTravelCardText.title, icon: Self.icon)
         case .jumpTiming:
-            VStack(alignment: .leading, spacing: 6) {
-                choices(control, selection: appState.stopSettingBinding(\.jumpTiming, for: mode),
-                        options: StopTravelSettings.JumpTiming.allCases, title: StopTravelCardText.title, icon: Self.icon)
-                CardCaption(text: StopTravelCardText.jumpTimingCaption(for: settings), systemImage: "info.circle")
-            }
+            choices(control, selection: appState.stopSettingBinding(\.jumpTiming, for: mode),
+                    options: StopTravelSettings.JumpTiming.allCases, title: StopTravelCardText.title, icon: Self.icon)
         case .hold:
             holdRow
         case .progression:
@@ -1145,10 +1186,10 @@ struct StopOptionsSection: View, Equatable {
                     .foregroundStyle(Organic.neutral700)
                     .frame(width: 84, alignment: .leading)
                     .accessibilityHidden(true)
+                // Step-less, so no tick line (D-UX2); the binding rounds to whole seconds.
                 Slider(
                     value: appState.stopHoldBinding(for: mode),
-                    in: StopTravelCardText.holdRange,
-                    step: StopTravelCardText.holdStep
+                    in: StopTravelCardText.holdRange
                 )
                 .tint(Organic.accent600)
                 .controlSize(.small)
@@ -1166,9 +1207,6 @@ struct StopOptionsSection: View, Equatable {
             // effect: shown dimmed and disabled (its value is kept) instead of looking live.
             .disabled(!applies)
             .opacity(applies ? 1 : 0.5)
-            if let note = StopTravelCardText.holdNote(settings) {
-                CardCaption(text: note, systemImage: "info.circle")
-            }
         }
     }
 
@@ -1230,7 +1268,7 @@ struct StopRunPanel: View, Equatable {
                         if let caption = StopTravelCardText.countdownCaption(progress) {
                             Text(caption)
                                 .font(Organic.body(10.5, weight: .semibold))
-                                .foregroundStyle(Organic.neutral600)
+                                .foregroundStyle(Organic.neutral700)
                         }
                         Text(StopTravelCardText.clock(countdown))
                             .font(Organic.mono(22, weight: .bold))
@@ -1344,9 +1382,25 @@ struct CardCaption: View {
                 .font(Organic.body(10.5))
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .foregroundStyle(Organic.neutral600)
+        .foregroundStyle(Organic.neutral700)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// Distance readout honoring the Units preference (F-15.3): metric keeps meters and
+/// kilometers; imperial uses feet below a mile and miles at or above it.
+enum DistanceUnits {
+    static func formatted(meters: Double, metric: Bool) -> String {
+        guard meters >= 0 else { return "0 m" }
+        if metric {
+            return meters < 1000 ? "\(Int(meters)) m" : String(format: "%.2f km", meters / 1000)
+        }
+        // 1 ft = 0.3048 m; below 1000 ft (~305 m) feet read truer than fractions of a mile.
+        if meters < 304.8 {
+            return "\(Int(meters * 3.28084)) ft"
+        }
+        return String(format: "%.2f mi", meters / 1609.344)
     }
 }
 

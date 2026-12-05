@@ -513,6 +513,22 @@ class DeviceManager: ObservableObject {
         return try await self.runCommand(executable, arguments: arguments)
     }
 
+    /// The bounded subprocess boundary every python/command probe runs through
+    /// (F-08): separate stdout/stderr pipes, a hard deadline with SIGTERM→SIGKILL,
+    /// a 1 MB streaming cap, and an explicit exit status. Injectable so tests never
+    /// spawn the managed runtime; production uses `BoundedProcessRunner`.
+    var subprocessRunner: (_ executable: String, _ arguments: [String], _ timeout: TimeInterval) async -> BoundedSeparatedProcessResult = { executable, arguments, timeout in
+        await BoundedProcessRunner(timeout: timeout)
+            .runSeparatingStreams(executable: executable, arguments: arguments)
+    }
+
+    /// The device a helper connection is currently holding, or nil. A held connection is
+    /// live evidence the phone is there, so discovery keeps its row through a successful
+    /// poll that no other source answered (an idle Wi-Fi phone drops out of usbmux and
+    /// Bonjour for seconds to minutes). AppState wires this to `TunneldManager`; the
+    /// default yields nil, which leaves discovery exactly as it was.
+    var heldConnectionDeviceIdProvider: () -> String? = { nil }
+
     // MARK: Tunnel State Observation (Task 31: Cache Race Condition Fix)
     private var tunnelStateObserver: AnyCancellable?
 
@@ -585,13 +601,22 @@ class DeviceManager: ObservableObject {
     }
 
     // MARK: Auto Refresh
-    private func startAutoRefresh() {
-        refreshTask = Task {
-            while !Task.isCancelled && autoRefreshEnabled {
-                try? await Task.sleep(nanoseconds: UInt64(autoRefreshInterval * 1_000_000_000))
-                if !Task.isCancelled {
-                    await refreshDevices()
-                }
+    /// Internal (not private) so tests can start the loop without the discovery
+    /// `Task` the background-services init schedules — the retain-cycle test needs
+    /// a manager whose only strong reference is the test's own.
+    ///
+    /// F-24: the stored `refreshTask` must not capture `self` strongly —
+    /// self → task → self is a permanent leak, since the loop only ends on
+    /// cancellation. `self` is consulted weakly on every iteration and never held
+    /// across the long `Task.sleep`, so deallocation proceeds as soon as the last
+    /// external reference drops (deinit cancels the task).
+    func startAutoRefresh() {
+        let interval = autoRefreshInterval
+        refreshTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
+                guard !Task.isCancelled, self?.autoRefreshEnabled == true else { return }
+                await self?.refreshDevices()
             }
         }
     }
@@ -664,12 +689,14 @@ class DeviceManager: ObservableObject {
         let usbAttempt = await usbDevicesTask
         let mobdev2Devices = await mobdev2DevicesTask
         let knownWiFiDevices = discoverKnownRemotePairingDevices()
+        recordKnownPairingRecordDevices(knownWiFiDevices)
 
         let discoveredDevices = mergeDiscoverySources(
             knownWiFiDevices: knownWiFiDevices,
             mobdev2Devices: mobdev2Devices,
             usbmuxDevices: usbAttempt.devices,
-            mode: connectionMode
+            mode: connectionMode,
+            heldConnectionDeviceId: heldConnectionDeviceIdProvider()
         )
         let rawDeviceCount = knownWiFiDevices.count
             + mobdev2Devices.count
@@ -754,13 +781,19 @@ class DeviceManager: ObservableObject {
         knownWiFiDevices: [Device],
         mobdev2Devices: [Device],
         usbmuxDevices: [Device],
-        mode: ConnectionMode
+        mode: ConnectionMode,
+        heldConnectionDeviceId: String? = nil
     ) -> [Device] {
         let directUSBDevices = usbmuxDevices.filter { $0.connectionType == .usb }
         let directNetworkDevices = usbmuxDevices.filter { $0.connectionType == .wifi }
-        let liveDeviceIds = Set(
+        var liveDeviceIds = Set(
             (mobdev2Devices + usbmuxDevices).map(\.id)
         )
+        // A held helper connection is live evidence for exactly one id. It only
+        // corroborates a pairing record that a source already offers; it never adds a row.
+        if let heldConnectionDeviceId, !heldConnectionDeviceId.isEmpty {
+            liveDeviceIds.insert(heldConnectionDeviceId)
+        }
         let corroboratedKnownWiFiDevices = knownWiFiDevices.filter {
             liveDeviceIds.contains($0.id)
         }
@@ -794,17 +827,21 @@ class DeviceManager: ObservableObject {
     }
 
     #if DEBUG
+    /// With no explicit `heldConnectionDeviceId` the seam reads the provider, as
+    /// `refreshDevices()` does, so tests that set only the provider exercise the fold.
     func mergedDiscoverySourcesForTesting(
         knownWiFiDevices: [Device],
         mobdev2Devices: [Device],
         usbmuxDevices: [Device],
-        mode: ConnectionMode
+        mode: ConnectionMode,
+        heldConnectionDeviceId: String? = nil
     ) -> [Device] {
         mergeDiscoverySources(
             knownWiFiDevices: knownWiFiDevices,
             mobdev2Devices: mobdev2Devices,
             usbmuxDevices: usbmuxDevices,
-            mode: mode
+            mode: mode,
+            heldConnectionDeviceId: heldConnectionDeviceId ?? heldConnectionDeviceIdProvider()
         )
     }
     #endif
@@ -923,10 +960,22 @@ class DeviceManager: ObservableObject {
     func deduplicatedDevicesForTesting(_ devices: [Device]) -> [Device] {
         deduplicatePhysicalDevices(devices)
     }
+
+    func recordKnownPairingRecordDevicesForTesting(_ devices: [Device]) {
+        recordKnownPairingRecordDevices(devices)
+    }
     #endif
 
     /// Discover devices known to pymobiledevice3 even before Bonjour/usbmux advertises
     /// them. Only filenames are read; pairing secrets never leave the record.
+    /// The UDIDs from the pairing-record file names, as of the last refresh (G5 U2). Only Stop
+    /// and Retry Disconnect read it; it never adds a device row.
+    private(set) var knownPairingRecordDeviceIDs: [String] = []
+
+    private func recordKnownPairingRecordDevices(_ devices: [Device]) {
+        knownPairingRecordDeviceIDs = devices.map(\.id)
+    }
+
     private func discoverKnownRemotePairingDevices() -> [Device] {
         let recordsDirectory = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".pymobiledevice3", isDirectory: true)
@@ -1144,130 +1193,111 @@ class DeviceManager: ObservableObject {
                 "--udid", udid
             ], timeout: 10.0)
 
-            var info: [String: String] = [:]
-            for line in output.split(separator: "\n") {
-                let parts = line.split(separator: ":", maxSplits: 1)
-                if parts.count == 2 {
-                    let key = String(parts[0]).trimmingCharacters(in: .whitespaces)
-                    let value = String(parts[1]).trimmingCharacters(in: .whitespaces)
-                    info[key] = value
-                }
-            }
-
-            let deviceName = info["DeviceName"] ?? baseDevice.displayName
-            let productType = info["ProductType"] ?? baseDevice.productType
-            let productVersion = info["ProductVersion"] ?? baseDevice.productVersion
-            let deviceClass = info["DeviceClass"]
-
-            let displayName: String
-            if deviceName == "iPhone" || deviceName == "iPad" || deviceName == "iOS Device" {
-                let modelName = productType.map { Device.modelNameFrom(productType: $0) } ?? deviceClass ?? deviceName
-                if let version = productVersion {
-                    displayName = "\(modelName) (iOS \(version))"
-                } else {
-                    displayName = modelName
-                }
-            } else {
-                if let version = productVersion {
-                    displayName = "\(deviceName) (iOS \(version))"
-                } else {
-                    displayName = deviceName
-                }
-            }
-
-            Logger.debug("Enriched USB device info: \(displayName) [\(udid)]", category: .device)
-
-            return Device(
-                id: udid,
-                displayName: displayName,
-                connectionType: baseDevice.connectionType,
-                productType: productType,
-                productVersion: productVersion,
-                deviceName: deviceName
-            )
+            let device = Device.enrichedFromLockdownInfo(udid: udid, output: output, base: baseDevice)
+            Logger.debug("Enriched USB device info: \(device.displayName) [\(udid)]", category: .device)
+            return device
         } catch {
             Logger.debug("Failed to fetch USB device lockdown info for \(udid): \(error)", category: .device)
             return nil
         }
     }
 
+    /// F-14: extract and parse the first balanced JSON array of objects in noisy
+    /// subprocess stdout. The old first-`[`/last-`]` slice trapped whenever a `]`
+    /// appeared before the `[` (stderr merged into the same string) and silently
+    /// grabbed the wrong span when log prefixes contained brackets. This scans each
+    /// `[` candidate with string-aware bracket-depth matching, then lets
+    /// `JSONSerialization` + the `[[String: Any]]` cast decide — malformed,
+    /// truncated, or bracket-salad output degrades to nil, never a crash.
+    private static func parseJSONObjectArray(from output: String) -> [[String: Any]]? {
+        var searchStart = output.startIndex
+        while let openIndex = output[searchStart...].firstIndex(of: "[") {
+            var depth = 0
+            var inString = false
+            var escaped = false
+            var index = openIndex
+            var closeIndex: String.Index?
+            while index < output.endIndex {
+                let character = output[index]
+                if inString {
+                    if escaped {
+                        escaped = false
+                    } else if character == "\\" {
+                        escaped = true
+                    } else if character == "\"" {
+                        inString = false
+                    }
+                } else if character == "\"" {
+                    inString = true
+                } else if character == "[" {
+                    depth += 1
+                } else if character == "]" {
+                    depth -= 1
+                    if depth == 0 {
+                        closeIndex = index
+                        break
+                    }
+                }
+                index = output.index(after: index)
+            }
+            if let closeIndex,
+               let data = String(output[openIndex...closeIndex]).data(using: .utf8),
+               let array = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+                return array
+            }
+            searchStart = output.index(after: openIndex)
+        }
+        return nil
+    }
+
     private func parseDeviceListJSON(_ output: String, connectionType: ConnectionType) -> [Device] {
         var devices: [Device] = []
 
-        // Find JSON array in output (skip warnings)
-        guard let jsonStart = output.firstIndex(of: "["),
-              let jsonEnd = output.lastIndex(of: "]") else {
-            Logger.debug("No JSON array found in device list output", category: .device)
+        // stdout may carry log noise around the JSON array; stderr never reaches
+        // this string (F-08) and malformed input degrades to an empty list (F-14).
+        guard let jsonArray = Self.parseJSONObjectArray(from: output) else {
+            Logger.debug("No JSON device array found in device list output", category: .device)
             return []
         }
 
-        let jsonString = String(output[jsonStart...jsonEnd])
-
-        guard let jsonData = jsonString.data(using: .utf8) else {
-            Logger.debug("Failed to convert JSON string to data", category: .device)
-            return []
-        }
-
-        do {
-            if let jsonArray = try JSONSerialization.jsonObject(with: jsonData) as? [[String: Any]] {
-                for item in jsonArray {
-                    guard let udid = item["UniqueDeviceID"] as? String ?? item["Identifier"] as? String else {
-                        continue
-                    }
-
-                    let deviceName = item["DeviceName"] as? String ?? "iOS Device"
-                    let productType = item["ProductType"] as? String
-                    let productVersion = item["ProductVersion"] as? String
-                    let deviceClass = item["DeviceClass"] as? String
-
-                    // Determine connection type from JSON if available
-                    var connType = connectionType
-                    if let jsonConnType = item["ConnectionType"] as? String {
-                        // "Network" means connected via lockdown tunnel
-                        connType = jsonConnType.lowercased().contains("usb") ? .usb : .wifi
-                    }
-
-                    // Build display name with device name and iOS version
-                    // Show model name if device name is generic
-                    let displayName: String
-                    if deviceName == "iPhone" || deviceName == "iPad" || deviceName == "iOS Device" {
-                        // Use model name derived from productType if available
-                        let modelName = productType.map { Device.modelNameFrom(productType: $0) } ?? deviceClass ?? deviceName
-                        if let version = productVersion {
-                            displayName = "\(modelName) (iOS \(version))"
-                        } else {
-                            displayName = modelName
-                        }
-                    } else {
-                        // Use custom device name
-                        if let version = productVersion {
-                            displayName = "\(deviceName) (iOS \(version))"
-                        } else {
-                            displayName = deviceName
-                        }
-                    }
-
-                    let device = Device(
-                        id: udid,
-                        displayName: displayName,
-                        connectionType: connType,
-                        productType: productType,
-                        productVersion: productVersion,
-                        deviceName: deviceName
-                    )
-
-                    if let existingIndex = devices.firstIndex(where: { $0.id == udid }) {
-                        if connType == .usb && devices[existingIndex].connectionType != .usb {
-                            devices[existingIndex] = device
-                        }
-                    } else {
-                        devices.append(device)
-                        Logger.debug("Found device: \(displayName) [\(udid)] via \(connType)", category: .device)
-                    }
-                }
+        for item in jsonArray {
+            guard let udid = item["UniqueDeviceID"] as? String ?? item["Identifier"] as? String else {
+                continue
             }
-        } catch {
-            Logger.debug("Failed to parse device JSON: \(error)", category: .device)
+
+            let deviceName = item["DeviceName"] as? String ?? "iOS Device"
+            let productType = item["ProductType"] as? String
+            let productVersion = item["ProductVersion"] as? String
+            let deviceClass = item["DeviceClass"] as? String
+
+            // Determine connection type from JSON if available
+            var connType = connectionType
+            if let jsonConnType = item["ConnectionType"] as? String {
+                // "Network" means connected via lockdown tunnel
+                connType = jsonConnType.lowercased().contains("usb") ? .usb : .wifi
+            }
+
+            let displayName = Device.composedDisplayName(
+                deviceName: deviceName, productType: productType, deviceClass: deviceClass, productVersion: productVersion
+            )
+
+            let device = Device(
+                id: udid,
+                displayName: displayName,
+                connectionType: connType,
+                productType: productType,
+                productVersion: productVersion,
+                deviceName: deviceName
+            )
+
+            if let existingIndex = devices.firstIndex(where: { $0.id == udid }) {
+                if connType == .usb && devices[existingIndex].connectionType != .usb {
+                    devices[existingIndex] = device
+                }
+            } else {
+                devices.append(device)
+                Logger.debug("Found device: \(displayName) [\(udid)] via \(connType)", category: .device)
+            }
         }
 
         return devices
@@ -1292,151 +1322,77 @@ class DeviceManager: ObservableObject {
             let output = try await runPython(arguments: args, timeout: 15.0)
             return !output.contains("DeveloperModeError")
         } catch {
-            // A failed DVT probe is not proof that Developer Mode is off.
-            return true
+            // F-08: the probe now throws on non-zero exit, and the thrown error
+            // carries the subprocess's stderr tail — a `DeveloperModeError` there
+            // is still evidence Developer Mode is off. Any other failure is not
+            // proof that Developer Mode is off.
+            let text = "\(error) \(error.localizedDescription)"
+            return !text.contains("DeveloperModeError")
         }
     }
 
     // MARK: Python Command Execution
-    /// Run Python command with proper timeout protection
+    /// Run a python3 probe through the bounded subprocess boundary (F-08): separate
+    /// stdout/stderr pipes drained concurrently under one deadline, SIGTERM→SIGKILL
+    /// escalation, a 1 MB streaming cap, and an explicit exit status.
+    ///
+    /// Returns **stdout only** — stderr is diagnostics and never contaminates the
+    /// JSON/text the discovery parsers consume (F-14). A non-zero exit, timeout,
+    /// output overflow, cancellation, or launch failure throws `DeviceError` whose
+    /// message carries the subprocess's own stderr tail: callers such as
+    /// `DeveloperDiskImagePreparer` match pymobiledevice3 markers
+    /// (`DeviceNotFoundError`, `Device is not connected`) in the thrown error.
     func runPython(arguments: [String], timeout: TimeInterval = 30.0) async throws -> String {
-        let process = Process()
-        let outputPipe = Pipe()
-        let errorPipe = Pipe()
+        let result = await subprocessRunner(python3Path, arguments, timeout)
+        return try Self.subprocessProbeOutput(
+            result,
+            command: "python3 \(arguments.first ?? "")",
+            timeout: timeout
+        )
+    }
 
-        process.executableURL = URL(fileURLWithPath: python3Path)
-        process.arguments = arguments
-        process.standardOutput = outputPipe
-        process.standardError = errorPipe
-
-        // Set environment using centralized configuration
-        process.environment = ProcessEnvironment.configured()
-
-        return try await withCheckedThrowingContinuation { continuation in
-            var hasResumed = false
-            let resumeLock = NSLock()
-
-            DispatchQueue.global().async {
-                do {
-                    try process.run()
-
-                    // Timeout handling with proper error throwing
-                    var didTimeout = false
-                    DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
-                        if process.isRunning {
-                            didTimeout = true
-                            process.terminate()
-                        }
-                    }
-
-                    process.waitUntilExit()
-
-                    resumeLock.lock()
-                    defer { resumeLock.unlock() }
-
-                    guard !hasResumed else { return }
-                    hasResumed = true
-
-                    if didTimeout {
-                        continuation.resume(throwing: DeviceError.commandFailed("Command timed out after \(timeout) seconds"))
-                        return
-                    }
-
-                    let outputData = outputPipe.fileHandleForReading.readDataToEndOfFile()
-                    let errorData = errorPipe.fileHandleForReading.readDataToEndOfFile()
-                    // Close both read-ends: this is the highest-volume subprocess path
-                    // (usbmux discovery polling); drained-but-unclosed handles leaked
-                    // thousands of pipe fds until the process hit EMFILE.
-                    outputPipe.fileHandleForReading.closeFile()
-                    errorPipe.fileHandleForReading.closeFile()
-
-                    let output = String(data: outputData, encoding: .utf8) ?? ""
-                    let errorOutput = String(data: errorData, encoding: .utf8) ?? ""
-
-                    // Combine output
-                    continuation.resume(returning: output + errorOutput)
-                } catch {
-                    resumeLock.lock()
-                    defer { resumeLock.unlock() }
-
-                    guard !hasResumed else { return }
-                    hasResumed = true
-
-                    continuation.resume(throwing: DeviceError.commandFailed(error.localizedDescription))
-                }
-            }
+    /// Interpret one separated-stream result for the python/command probes: stdout
+    /// on a clean exit; a `DeviceError.commandFailed` carrying bounded stderr/stdout
+    /// tails otherwise, so subprocess error markers survive into caller matching.
+    private static func subprocessProbeOutput(
+        _ result: BoundedSeparatedProcessResult,
+        command: String,
+        timeout: TimeInterval
+    ) throws -> String {
+        switch result.termination {
+        case .exited(0):
+            return result.stdout
+        case .exited(let status):
+            throw DeviceError.commandFailed(
+                "\(command) exited with status \(status)\(subprocessFailureDetail(result))"
+            )
+        case .timedOut:
+            throw DeviceError.commandFailed("\(command) timed out after \(timeout) seconds")
+        case .outputLimitExceeded:
+            throw DeviceError.commandFailed("\(command) exceeded the 1 MB output limit")
+        case .cancelled:
+            throw DeviceError.commandFailed("\(command) was cancelled")
+        case .launchFailed(let reason):
+            throw DeviceError.commandFailed("\(command) could not start: \(reason)")
         }
     }
 
+    /// Bounded tail of both streams for failure messages — stderr first (errors
+    /// live there), stdout as fallback/context. Never more than ~16 lines.
+    private static func subprocessFailureDetail(_ result: BoundedSeparatedProcessResult) -> String {
+        var parts: [String] = []
+        let stderrTail = result.stderr.split(separator: "\n").suffix(8).joined(separator: "\n")
+        let stdoutTail = result.stdout.split(separator: "\n").suffix(8).joined(separator: "\n")
+        if !stderrTail.isEmpty { parts.append(stderrTail) }
+        if !stdoutTail.isEmpty { parts.append(stdoutTail) }
+        return parts.isEmpty ? "" : ": \(parts.joined(separator: " | "))"
+    }
+
     // MARK: Legacy Command Execution (for pgrep etc)
+    /// Same bounded boundary as `runPython` for arbitrary executables (F-08).
     private func runCommand(_ command: String, arguments: [String] = [], timeout: TimeInterval = 10.0) async throws -> String {
-        let process = Process()
-        let pipe = Pipe()
-        let errorPipe = Pipe()
-
-        process.executableURL = URL(fileURLWithPath: command)
-        process.arguments = arguments
-        process.standardOutput = pipe
-        process.standardError = errorPipe
-
-        // Set environment using centralized configuration
-        process.environment = ProcessEnvironment.configured()
-
-        return try await withCheckedThrowingContinuation { continuation in
-            var hasResumed = false
-            let resumeLock = NSLock()
-
-            DispatchQueue.global().async {
-                do {
-                    try process.run()
-
-                    var didTimeout = false
-                    DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
-                        if process.isRunning {
-                            didTimeout = true
-                            process.terminate()
-                        }
-                    }
-
-                    process.waitUntilExit()
-
-                    // Drain and close BOTH pipe read-ends on every exit path: the error
-                    // pipe was never read, and neither handle was ever closed, so every
-                    // pgrep/usbmux poll leaked 2-3 pipe fds — thousands under the test
-                    // suite's polling, until the process hit EMFILE.
-                    let outputData = pipe.fileHandleForReading.readDataToEndOfFile()
-                    _ = errorPipe.fileHandleForReading.readDataToEndOfFile()
-                    pipe.fileHandleForReading.closeFile()
-                    errorPipe.fileHandleForReading.closeFile()
-
-                    resumeLock.lock()
-                    defer { resumeLock.unlock() }
-
-                    guard !hasResumed else { return }
-                    hasResumed = true
-
-                    if didTimeout {
-                        continuation.resume(throwing: DeviceError.commandFailed("Command timed out after \(timeout) seconds"))
-                        return
-                    }
-
-                    let output = String(data: outputData, encoding: .utf8) ?? ""
-
-                    continuation.resume(returning: output)
-                } catch {
-                    pipe.fileHandleForReading.closeFile()
-                    errorPipe.fileHandleForReading.closeFile()
-
-                    resumeLock.lock()
-                    defer { resumeLock.unlock() }
-
-                    guard !hasResumed else { return }
-                    hasResumed = true
-
-                    continuation.resume(throwing: DeviceError.commandFailed(error.localizedDescription))
-                }
-            }
-        }
+        let result = await subprocessRunner(command, arguments, timeout)
+        return try Self.subprocessProbeOutput(result, command: command, timeout: timeout)
     }
 
     // MARK: Convenience Methods
@@ -1504,10 +1460,10 @@ class DeviceManager: ObservableObject {
         var observedUSBDeviceIds = Set<String>()
         var observedWiFiDeviceIds = Set<String>()
 
-        if let jsonStart = output.firstIndex(of: "["),
-           let jsonEnd = output.lastIndex(of: "]"),
-           let data = String(output[jsonStart...jsonEnd]).data(using: .utf8),
-           let items = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+        // Same guarded extraction as device-list parsing (F-14): bracket ordering
+        // bugs and log prefixes degrade to "no transport seen" — a hysteresis miss —
+        // never a fatal range trap.
+        if let items = Self.parseJSONObjectArray(from: output) {
             for item in items {
                 let type = (item["ConnectionType"] as? String ?? "").lowercased()
                 let deviceId = item["UniqueDeviceID"] as? String

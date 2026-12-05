@@ -1,0 +1,14 @@
+# Codacy — static analysis, security and duplication for abyssbugg/PathChanger.
+# Enabled tools (Codacy coding standard): SwiftLint (uses .swiftlint.yml), Pylint and
+# Bandit (Python helper and scripts), ShellCheck, markdownlint, Trivy/secret scanning.
+# Gate: new issues on pull requests only; no coverage threshold yet (the project is in
+# active development). Generated, archived and lock files are excluded.
+---
+exclude_paths:
+  - "PathChanger.xcodeproj/**"
+  - "docs/archive/**"
+  - ".build/**"
+  - "**/Package.resolved"
+  - "scripts/requirements-location.lock"
+  - ".swiftlint-baseline.json"
+  - ".swiftlint-size-ratchet.json"

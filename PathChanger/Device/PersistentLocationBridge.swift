@@ -98,6 +98,10 @@ struct ManagedLocationInheritedSession: Equatable {
 
 struct ManagedLocationHelperPaths {
     let baseDirectory: URL
+    /// Where the Unix socket lives. Kept short because sockaddr_un.sun_path is 104
+    /// bytes — the Application Support path overflowed it for long account names.
+    /// The token and identity record stay under baseDirectory.
+    let socketDirectory: URL
     let socketURL: URL
     let tokenURL: URL
     let recordURL: URL
@@ -119,31 +123,29 @@ struct ManagedLocationHelperPaths {
         }
     }
 
-    init(baseDirectory: URL) {
+    init(baseDirectory: URL, socketDirectory: URL? = nil) {
         self.baseDirectory = baseDirectory
-        socketURL = baseDirectory.appendingPathComponent("helper.sock")
+        // Tests inject only baseDirectory: the socket stays beside the record there.
+        // Production passes a short per-user temporary directory (resolveHelperController).
+        let socketRoot = socketDirectory ?? baseDirectory
+        self.socketDirectory = socketRoot
+        socketURL = socketRoot.appendingPathComponent("helper.sock")
         tokenURL = baseDirectory.appendingPathComponent("token")
         recordURL = baseDirectory.appendingPathComponent("helper.json")
     }
 
+    /// The socket location builds before the short-path move used. A helper launched
+    /// by an older build still listens there; its identity record names it, so
+    /// adoption connects to `record.socketPath`, never assumed to be socketURL.
+    var legacySocketURL: URL {
+        baseDirectory.appendingPathComponent("helper.sock")
+    }
+
     func prepare(fileManager: FileManager = .default) throws -> String {
-        if fileManager.fileExists(atPath: baseDirectory.path) {
-            let attributes = try fileManager.attributesOfItem(atPath: baseDirectory.path)
-            guard attributes[.type] as? FileAttributeType == .typeDirectory,
-                  (attributes[.ownerAccountID] as? NSNumber)?.uint32Value == getuid() else {
-                throw PathError.unsafeDirectory
-            }
-        } else {
-            try fileManager.createDirectory(
-                at: baseDirectory,
-                withIntermediateDirectories: true,
-                attributes: [.posixPermissions: NSNumber(value: 0o700)]
-            )
+        try Self.preparePrivateDirectory(baseDirectory, fileManager: fileManager)
+        if socketDirectory != baseDirectory {
+            try Self.preparePrivateDirectory(socketDirectory, fileManager: fileManager)
         }
-        try fileManager.setAttributes(
-            [.posixPermissions: NSNumber(value: 0o700)],
-            ofItemAtPath: baseDirectory.path
-        )
 
         if fileManager.fileExists(atPath: tokenURL.path) {
             let attributes = try fileManager.attributesOfItem(atPath: tokenURL.path)
@@ -169,6 +171,27 @@ struct ManagedLocationHelperPaths {
             ofItemAtPath: tokenURL.path
         )
         return token
+    }
+
+    /// Create or validate an owner-only (0700) directory for helper artifacts.
+    private static func preparePrivateDirectory(_ directory: URL, fileManager: FileManager) throws {
+        if fileManager.fileExists(atPath: directory.path) {
+            let attributes = try fileManager.attributesOfItem(atPath: directory.path)
+            guard attributes[.type] as? FileAttributeType == .typeDirectory,
+                  (attributes[.ownerAccountID] as? NSNumber)?.uint32Value == getuid() else {
+                throw PathError.unsafeDirectory
+            }
+        } else {
+            try fileManager.createDirectory(
+                at: directory,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: NSNumber(value: 0o700)]
+            )
+        }
+        try fileManager.setAttributes(
+            [.posixPermissions: NSNumber(value: 0o700)],
+            ofItemAtPath: directory.path
+        )
     }
 }
 
@@ -200,13 +223,54 @@ struct ManagedLocationHelperPingResponse: Codable, Sendable {
     }
 }
 
+/// Shares the in-flight socket descriptor with the cancellation handler: a cancelled
+/// send shuts the socket down so its blocked read/write wakes at once instead of
+/// parking until the socket timeout (up to 130 s for a DDI mount).
+private final class ManagedLocationHelperSocketBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var descriptor: Int32 = -1
+    private var cancelled = false
+
+    /// Install the descriptor; if cancellation already happened, shut it down now.
+    func install(_ fd: Int32) {
+        lock.lock()
+        descriptor = fd
+        let wasCancelled = cancelled
+        lock.unlock()
+        if wasCancelled { Self.shutdown(fd) }
+    }
+
+    var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelled
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        let fd = descriptor
+        lock.unlock()
+        if fd >= 0 { Self.shutdown(fd) }
+    }
+
+    private static func shutdown(_ fd: Int32) {
+        _ = Darwin.shutdown(fd, SHUT_RDWR)
+    }
+}
+
 struct ManagedLocationHelperClient: Sendable {
     let socketPath: String
     let token: String
+    /// Answers whether the connected peer is this user, checked via LOCAL_PEERCRED
+    /// before the bearer token is sent. Injected in tests; production reads the
+    /// kernel credential of the accepted socket.
+    var peerIsOwner: @Sendable (Int32) -> Bool = { ManagedLocationHelperClient.livePeerIsOwner($0) }
 
     enum ClientError: LocalizedError {
         case invalidSocketPath
         case connectFailed(Int32)
+        case peerNotOwner
         case encodeFailed
         case writeFailed(Int32)
         case readFailed(Int32)
@@ -229,6 +293,8 @@ struct ManagedLocationHelperClient: Sendable {
                 return "Location helper socket path is invalid"
             case let .connectFailed(code):
                 return "Location helper connection failed (errno \(code))"
+            case .peerNotOwner:
+                return "Location helper peer is not this user"
             case .encodeFailed:
                 return "Location helper request must encode as an object"
             case let .writeFailed(code):
@@ -243,109 +309,154 @@ struct ManagedLocationHelperClient: Sendable {
         }
     }
 
+    /// The kernel's answer for a connected Unix socket: the peer's effective UID must
+    /// be this user's, or the bearer token must never leave this process.
+    static func livePeerIsOwner(_ descriptor: Int32) -> Bool {
+        var credential = xucred()
+        var length = socklen_t(MemoryLayout<xucred>.stride)
+        let result = getsockopt(
+            descriptor, SOL_LOCAL, LOCAL_PEERCRED,
+            &credential, &length
+        )
+        guard result == 0 else { return false }
+        return credential.cr_uid == getuid()
+    }
+
     func send<Request: Encodable & Sendable, Response: Decodable & Sendable>(
         _ request: Request,
         responseType: Response.Type,
         timeoutSeconds: Int = 5
     ) async throws -> Response {
-        try await Task.detached(priority: .userInitiated) {
-            let descriptor = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
-            guard descriptor >= 0 else {
-                throw ClientError.connectFailed(errno)
-            }
-            defer { Darwin.close(descriptor) }
-
-            var timeout = timeval(tv_sec: timeoutSeconds, tv_usec: 0)
-            _ = withUnsafePointer(to: &timeout) { pointer in
-                setsockopt(
-                    descriptor,
-                    SOL_SOCKET,
-                    SO_RCVTIMEO,
-                    pointer,
-                    socklen_t(MemoryLayout<timeval>.size)
-                )
-            }
-            _ = withUnsafePointer(to: &timeout) { pointer in
-                setsockopt(
-                    descriptor,
-                    SOL_SOCKET,
-                    SO_SNDTIMEO,
-                    pointer,
-                    socklen_t(MemoryLayout<timeval>.size)
-                )
-            }
-
-            let socketBytes = Array(self.socketPath.utf8CString).map { UInt8(bitPattern: $0) }
-            var address = sockaddr_un()
-            guard socketBytes.count <= MemoryLayout.size(ofValue: address.sun_path) else {
-                throw ClientError.invalidSocketPath
-            }
-            address.sun_family = sa_family_t(AF_UNIX)
-            withUnsafeMutableBytes(of: &address.sun_path) { destination in
-                destination.copyBytes(from: socketBytes)
-            }
-            let connectResult = withUnsafePointer(to: &address) { pointer in
-                pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    Darwin.connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+        // The detached socket work cannot observe task cancellation itself; the box
+        // carries the descriptor so onCancel can shut it down and wake the blocked
+        // read/write immediately.
+        let socketBox = ManagedLocationHelperSocketBox()
+        return try await withTaskCancellationHandler {
+            try await Task.detached(priority: .userInitiated) {
+                let descriptor = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+                guard descriptor >= 0 else {
+                    throw ClientError.connectFailed(errno)
                 }
-            }
-            guard connectResult == 0 else {
-                throw ClientError.connectFailed(errno)
-            }
+                defer { Darwin.close(descriptor) }
+                socketBox.install(descriptor)
+                guard !socketBox.isCancelled else { throw CancellationError() }
 
-            let encodedRequest = try JSONEncoder().encode(request)
-            guard var object = try JSONSerialization.jsonObject(with: encodedRequest) as? [String: Any] else {
-                throw ClientError.encodeFailed
-            }
-            object["auth_token"] = self.token
-            var requestData = try JSONSerialization.data(withJSONObject: object)
-            requestData.append(0x0A)
-            try requestData.withUnsafeBytes { rawBuffer in
-                guard let baseAddress = rawBuffer.baseAddress else { return }
-                var written = 0
-                while written < rawBuffer.count {
-                    let count = Darwin.write(
+                // SO_NOSIGPIPE: a helper that exits between connect and write must
+                // surface EPIPE, not kill the whole app with SIGPIPE.
+                var noSigPipe: Int32 = 1
+                _ = withUnsafePointer(to: &noSigPipe) { pointer in
+                    setsockopt(
                         descriptor,
-                        baseAddress.advanced(by: written),
-                        rawBuffer.count - written
+                        SOL_SOCKET,
+                        SO_NOSIGPIPE,
+                        pointer,
+                        socklen_t(MemoryLayout<Int32>.size)
                     )
+                }
+
+                var timeout = timeval(tv_sec: timeoutSeconds, tv_usec: 0)
+                _ = withUnsafePointer(to: &timeout) { pointer in
+                    setsockopt(
+                        descriptor,
+                        SOL_SOCKET,
+                        SO_RCVTIMEO,
+                        pointer,
+                        socklen_t(MemoryLayout<timeval>.size)
+                    )
+                }
+                _ = withUnsafePointer(to: &timeout) { pointer in
+                    setsockopt(
+                        descriptor,
+                        SOL_SOCKET,
+                        SO_SNDTIMEO,
+                        pointer,
+                        socklen_t(MemoryLayout<timeval>.size)
+                    )
+                }
+
+                let socketBytes = Array(self.socketPath.utf8CString).map { UInt8(bitPattern: $0) }
+                var address = sockaddr_un()
+                guard socketBytes.count <= MemoryLayout.size(ofValue: address.sun_path) else {
+                    throw ClientError.invalidSocketPath
+                }
+                address.sun_family = sa_family_t(AF_UNIX)
+                withUnsafeMutableBytes(of: &address.sun_path) { destination in
+                    destination.copyBytes(from: socketBytes)
+                }
+                let connectResult = withUnsafePointer(to: &address) { pointer in
+                    pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                        Darwin.connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                    }
+                }
+                guard connectResult == 0 else {
+                    throw ClientError.connectFailed(errno)
+                }
+                // Trust check BEFORE the bearer token is sent: only this user's own
+                // helper process may receive it.
+                guard peerIsOwner(descriptor) else {
+                    throw ClientError.peerNotOwner
+                }
+                guard !socketBox.isCancelled else { throw CancellationError() }
+
+                let encodedRequest = try JSONEncoder().encode(request)
+                guard var object = try JSONSerialization.jsonObject(with: encodedRequest) as? [String: Any] else {
+                    throw ClientError.encodeFailed
+                }
+                object["auth_token"] = self.token
+                var requestData = try JSONSerialization.data(withJSONObject: object)
+                requestData.append(0x0A)
+                try requestData.withUnsafeBytes { rawBuffer in
+                    guard let baseAddress = rawBuffer.baseAddress else { return }
+                    var written = 0
+                    while written < rawBuffer.count {
+                        if socketBox.isCancelled { throw CancellationError() }
+                        let count = Darwin.write(
+                            descriptor,
+                            baseAddress.advanced(by: written),
+                            rawBuffer.count - written
+                        )
+                        if count > 0 {
+                            written += count
+                        } else if count < 0, errno == EINTR {
+                            continue
+                        } else {
+                            throw ClientError.writeFailed(errno)
+                        }
+                    }
+                }
+
+                let maximumResponseSize = 1_048_576
+                var responseData = Data()
+                var buffer = [UInt8](repeating: 0, count: 4096)
+                readLoop: while responseData.count < maximumResponseSize {
+                    if socketBox.isCancelled { throw CancellationError() }
+                    let count = Darwin.read(descriptor, &buffer, buffer.count)
                     if count > 0 {
-                        written += count
-                    } else if count < 0, errno == EINTR {
+                        if let newlineIndex = buffer[..<count].firstIndex(of: 0x0A) {
+                            responseData.append(contentsOf: buffer[..<newlineIndex])
+                            break readLoop
+                        }
+                        responseData.append(contentsOf: buffer[..<count])
+                    } else if count == 0 {
+                        break readLoop
+                    } else if errno == EINTR {
                         continue
                     } else {
-                        throw ClientError.writeFailed(errno)
+                        throw ClientError.readFailed(errno)
                     }
                 }
-            }
-
-            let maximumResponseSize = 1_048_576
-            var responseData = Data()
-            var buffer = [UInt8](repeating: 0, count: 4096)
-            readLoop: while responseData.count < maximumResponseSize {
-                let count = Darwin.read(descriptor, &buffer, buffer.count)
-                if count > 0 {
-                    if let newlineIndex = buffer[..<count].firstIndex(of: 0x0A) {
-                        responseData.append(contentsOf: buffer[..<newlineIndex])
-                        break readLoop
-                    }
-                    responseData.append(contentsOf: buffer[..<count])
-                } else if count == 0 {
-                    break readLoop
-                } else if errno == EINTR {
-                    continue
-                } else {
-                    throw ClientError.readFailed(errno)
+                guard !socketBox.isCancelled else { throw CancellationError() }
+                guard responseData.count < maximumResponseSize else {
+                    throw ClientError.responseTooLarge
                 }
-            }
-            guard responseData.count < maximumResponseSize else {
-                throw ClientError.responseTooLarge
-            }
-            guard !responseData.isEmpty else {
-                throw ClientError.emptyResponse
-            }
-            return try JSONDecoder().decode(responseType, from: responseData)
-        }.value
+                guard !responseData.isEmpty else {
+                    throw ClientError.emptyResponse
+                }
+                return try JSONDecoder().decode(responseType, from: responseData)
+            }.value
+        } onCancel: {
+            socketBox.cancel()
+        }
     }
 }
 
@@ -362,7 +473,11 @@ struct ManagedLocationHelperResult: Codable, Equatable {
     let success: Bool
     let error: String?
     let code: String?
+    /// What the helper measured (`USB`/`Network`/`unknown`). Records from
+    /// builds before measurement held the requested echo here instead.
     let physicalTransport: String
+    /// The requested connection key; absent in records from older builds.
+    var requestedTransport: String? = nil
     let actualChannel: String?
     let endpointClass: String?
     let coordinate: ManagedLocationHelperCoordinate?
@@ -375,6 +490,7 @@ struct ManagedLocationHelperResult: Codable, Equatable {
         case sessionGeneration = "session_generation"
         case success, error, code
         case physicalTransport = "physical_transport"
+        case requestedTransport = "requested_transport"
         case actualChannel = "actual_channel"
         case endpointClass = "endpoint_class"
         case coordinate
@@ -402,7 +518,11 @@ struct ManagedLocationHelperResult: Codable, Equatable {
             message: nil,
             ready: nil,
             channel: actualChannel,
-            endpoint_class: endpointClass
+            endpoint_class: endpointClass,
+            physical_transport: ManagedLocationHelperSession.measuredWireValue(
+                physicalTransport: physicalTransport,
+                requestedTransport: requestedTransport
+            )
         )
     }
 }
@@ -411,7 +531,11 @@ struct ManagedLocationHelperSession: Codable, Equatable {
     let deviceIDSHA256: String
     let requestID: String
     let sessionGeneration: UInt64
+    /// What the helper measured (`USB`/`Network`/`unknown`). Records from
+    /// builds before measurement held the requested echo here instead.
     let physicalTransport: String
+    /// The requested connection key; absent in records from older builds.
+    var requestedTransport: String? = nil
     let actualChannel: String
     let endpointClass: String
     let coordinate: ManagedLocationHelperCoordinate
@@ -422,6 +546,7 @@ struct ManagedLocationHelperSession: Codable, Equatable {
         case requestID = "request_id"
         case sessionGeneration = "session_generation"
         case physicalTransport = "physical_transport"
+        case requestedTransport = "requested_transport"
         case actualChannel = "actual_channel"
         case endpointClass = "endpoint_class"
         case coordinate
@@ -438,9 +563,42 @@ struct ManagedLocationHelperSession: Codable, Equatable {
         deviceIDSHA256 == Self.deviceIDHash(deviceID)
     }
 
+    /// The connection key a record was made under: `requested_transport`, or
+    /// for records from older builds the echoed `physical_transport`.
+    static func connectionKey(
+        physicalTransport: String,
+        requestedTransport: String?
+    ) -> LocationTransport? {
+        if let requestedTransport {
+            return LocationTransport(helperWireValue: requestedTransport)
+        }
+        return LocationTransport(helperWireValue: physicalTransport)
+    }
+
+    /// The measured transport a record proves. An older record (no
+    /// `requested_transport`) holds only the requested echo, which is not a
+    /// measurement, so it proves nothing.
+    static func measuredWireValue(
+        physicalTransport: String,
+        requestedTransport: String?
+    ) -> String? {
+        requestedTransport == nil ? nil : physicalTransport
+    }
+
+    var connectionKey: LocationTransport? {
+        Self.connectionKey(physicalTransport: physicalTransport, requestedTransport: requestedTransport)
+    }
+
+    var measuredTransport: MeasuredTransport {
+        MeasuredTransport(helperWireValue: Self.measuredWireValue(
+            physicalTransport: physicalTransport,
+            requestedTransport: requestedTransport
+        ))
+    }
+
     func locationReceipt(helperID: UUID) -> LocationInjectionReceipt? {
         guard let parsedRequestID = UUID(uuidString: requestID),
-              let parsedTransport = LocationTransport(helperWireValue: physicalTransport),
+              let parsedTransport = connectionKey,
               let parsedEndpoint = LocationEndpointClass(rawValue: endpointClass),
               coordinate.latitude.isFinite,
               coordinate.longitude.isFinite,
@@ -456,6 +614,7 @@ struct ManagedLocationHelperSession: Codable, Equatable {
             requestID: parsedRequestID,
             sessionGeneration: sessionGeneration,
             physicalTransport: parsedTransport,
+            measuredTransport: measuredTransport,
             channel: channel,
             endpointClass: parsedEndpoint
         ) else {
@@ -477,11 +636,22 @@ struct ManagedLocationHelperSession: Codable, Equatable {
 
 struct ManagedLocationHelperExpectation: Equatable {
     var socketPath: String
+    /// Older socket locations a record may still legitimately name: the pre-short-path
+    /// build kept the socket beside the record under Application Support. Adoption
+    /// connects to `record.socketPath`, so these stay reachable until the helper is
+    /// replaced; they are never used as this build's own socket path.
+    var adoptedSocketPaths: Set<String> = []
     var pythonPath: String
     var pythonSHA256: String
     var bridgePath: String
     var bridgeSHA256: String
     var tokenSHA256: String
+
+    /// Whether a recorded socket path belongs to this app's helper family: the current
+    /// short path or a legacy location an older build could have bound.
+    func acceptsSocketPath(_ path: String) -> Bool {
+        path == socketPath || adoptedSocketPaths.contains(path)
+    }
 }
 
 struct ManagedLocationHelperRecord: Codable, Equatable {
@@ -539,7 +709,7 @@ struct ManagedLocationHelperRecord: Codable, Equatable {
     /// The record's owner and permissions are checked when it is loaded.
     func buildDifferences(from expectation: ManagedLocationHelperExpectation) -> [String]? {
         guard pid > 1,
-              socketPath == expectation.socketPath,
+              expectation.acceptsSocketPath(socketPath),
               tokenSHA256 == expectation.tokenSHA256 else {
             return nil
         }
@@ -561,8 +731,10 @@ struct ManagedLocationHelperRecord: Codable, Equatable {
         }
         guard pid > 0 else { throw AdoptionError.invalidPID }
         // The identity fields first: an untrusted record is reported for what makes it so.
+        guard expectation.acceptsSocketPath(socketPath) else {
+            throw AdoptionError.evidenceMismatch("socket_path")
+        }
         let evidence: [(String, String, String)] = [
-            ("socket_path", socketPath, expectation.socketPath),
             ("token_sha256", tokenSHA256, expectation.tokenSHA256),
             ("python_path", pythonPath, expectation.pythonPath),
             ("python_sha256", pythonSHA256, expectation.pythonSHA256),
@@ -708,6 +880,11 @@ struct ManagedLocationHelperConnection: Sendable {
 
 @MainActor
 final class ManagedLocationHelperController {
+#if DEBUG
+    /// G5 Risk 1: set only on the shared bridge's controller under the test host; checked first
+    /// by `connectOrLaunch` and `replaceForeignHelper`.
+    var refusesLaunchUnderTestHost = false
+#endif
     enum ControllerError: LocalizedError {
         case invalidRecord
         case unsafeRecord
@@ -866,6 +1043,12 @@ final class ManagedLocationHelperController {
     /// Only an orphan is stopped: another PathChanger still running holds its location
     /// through the helper, so it is refused (review 2026-11-04 round 2 issue 3).
     func replaceForeignHelper() async throws -> ManagedLocationHelperConnection {
+#if DEBUG
+        if refusesLaunchUnderTestHost {
+            Logger.info("[PersistentBridge] Refused: the test host never launches the shared location helper", category: .device)
+            throw PersistentLocationBridge.PersistentBridgeError.sharedHelperLaunchRefusedUnderTestHost
+        }
+#endif
         if let foreign = activeConnection, isForeign(foreign.record) {
             if let owner = otherLiveParent(of: foreign.record) {
                 throw ControllerError.helperInUseByAnotherPathChanger(owner)
@@ -894,51 +1077,65 @@ final class ManagedLocationHelperController {
             return
         }
         let pid = adopted.pid
-        // Every managed helper is launched with this socket path; a reused PID is not.
+        // Every managed helper is launched with its recorded --socket argument; a
+        // reused PID or an older build's longer socket path is not this pattern.
         let outcome = await TunnelProcessTerminator.stop(
             pid: pid,
-            requiredCommandPattern: Self.helperCommandPattern(socketPath: paths.socketURL.path),
+            requiredCommandPattern: Self.helperCommandPattern(socketPath: adopted.socketPath),
             isAlive: { TunnelProcessTerminator.isAlive(pid: pid) }
         )
         Logger.info("[PersistentBridge] Earlier helper PID \(pid): \(outcome)", category: .device)
         if !TunnelProcessTerminator.isAlive(pid: pid) {
-            try? removeStaleArtifacts()
+            try? removeArtifacts(ifRecordStillNames: adopted)
         }
     }
 
     /// Cap the running helper's stderr log in place, at most once per
     /// `periodicCapInterval`. When not due this costs one clock read, so it may sit on
-    /// the location update path.
-    func capStderrLogIfDue() {
+    /// the location update path. Awaited so callers observe the finished rotation.
+    func capStderrLogIfDue() async {
         guard stderrLogURL != nil,
               ManagedLocationHelperStderrLog.isPeriodicCapDue(lastCap: lastStderrCap, now: now()) else {
             return
         }
-        capStderrLogInPlace(of: "running")
+        await capStderrLogInPlace(of: "running")
     }
 
     /// The helper holds the log open, so it is capped in place (an adopted helper never
-    /// gets the launch-time rotation). Failure only loses log history.
-    private func capStderrLogInPlace(of helperDescription: String) {
+    /// gets the launch-time rotation). Failure only loses log history. The cap reads and
+    /// rewrites up to `maxBytes`, so the file work runs off the main actor; awaiting the
+    /// detached task keeps the rotation deterministic for callers without blocking them.
+    private func capStderrLogInPlace(of helperDescription: String) async {
         guard let stderrLogURL else { return }
         // Recorded before the attempt: a failing cap is retried once per interval, not
         // on every call.
         lastStderrCap = now()
-        do {
-            try ManagedLocationHelperStderrLog.capInPlace(
-                at: stderrLogURL,
-                maxBytes: stderrLogMaxBytes,
-                fileManager: fileManager
-            )
-        } catch {
-            Logger.error(
-                "[PersistentBridge] Could not cap the \(helperDescription) helper's stderr log: \(error.localizedDescription)",
-                category: .device
-            )
-        }
+        let url = stderrLogURL
+        let maxBytes = stderrLogMaxBytes
+        let fileManager = fileManager
+        await Task.detached(priority: .utility) {
+            do {
+                try ManagedLocationHelperStderrLog.capInPlace(
+                    at: url,
+                    maxBytes: maxBytes,
+                    fileManager: fileManager
+                )
+            } catch {
+                Logger.error(
+                    "[PersistentBridge] Could not cap the \(helperDescription) helper's stderr log: \(error.localizedDescription)",
+                    category: .device
+                )
+            }
+        }.value
     }
 
     func connectOrLaunch(replacingHelperFromAnotherBuild: Bool = true) async throws -> ManagedLocationHelperConnection {
+#if DEBUG
+        if refusesLaunchUnderTestHost {
+            Logger.info("[PersistentBridge] Refused: the test host never launches the shared location helper", category: .device)
+            throw PersistentLocationBridge.PersistentBridgeError.sharedHelperLaunchRefusedUnderTestHost
+        }
+#endif
         if let activeConnection {
             if await activeHelperIsAlive(activeConnection) {
                 return activeConnection
@@ -954,8 +1151,18 @@ final class ManagedLocationHelperController {
             launchedProcess = nil
         }
 
-        let token = try paths.prepare(fileManager: fileManager)
-        let expectation = try makeExpectation(token: token)
+        // The token file and the SHA-256 of the managed Python and bridge files
+        // (tens of MB) are read off the main actor: connectOrLaunch runs on it.
+        let paths = paths
+        let pythonPath = pythonPath
+        let bridgePath = bridgePath
+        let fileManager = fileManager
+        let (token, expectation) = try await Task.detached(priority: .userInitiated) {
+            try Self.prepareLaunchEvidence(
+                paths: paths, pythonPath: pythonPath, bridgePath: bridgePath,
+                fileManager: fileManager
+            )
+        }.value
 
         if fileManager.fileExists(atPath: paths.recordURL.path) {
             let record = try loadRecord()
@@ -980,19 +1187,44 @@ final class ManagedLocationHelperController {
                     }
                 } else {
                     try record.validateForAdoption(expectation: expectation)
-                    let connection = try await authenticate(
-                        record: record,
-                        token: token,
-                        launchedNewHelper: false
-                    )
-                    capStderrLogInPlace(of: "adopted")
-                    activeConnection = connection
-                    return connection
+                    do {
+                        let connection = try await authenticate(
+                            record: record,
+                            token: token,
+                            launchedNewHelper: false
+                        )
+                        await capStderrLogInPlace(of: "adopted")
+                        activeConnection = connection
+                        return connection
+                    } catch {
+                        // A helper launched before the socket moved to its short path can
+                        // be unreachable: its recorded path may exceed sockaddr_un's
+                        // 104-byte sun_path for long account names. Same build, legacy
+                        // socket — stop it and launch this build's helper at the short
+                        // path instead of failing every start forever.
+                        guard let clientError = error as? ManagedLocationHelperClient.ClientError,
+                              case .invalidSocketPath = clientError,
+                              record.socketPath != paths.socketURL.path else {
+                            throw error
+                        }
+                        Logger.info(
+                            "[PersistentBridge] The adopted helper's recorded socket path cannot be dialed "
+                                + "(\(record.socketPath)); replacing it with this build's helper",
+                            category: .device
+                        )
+                        await terminate(record)
+                        guard !processIsAlive(record.pid) else {
+                            throw ControllerError.helperFromAnotherBuildStillRunning(record.pid)
+                        }
+                        try removeArtifacts(ifRecordStillNames: record)
+                        replacedHelperRecordAwaitingLaunch = record
+                    }
                 }
             } else {
-                try removeStaleArtifacts()
+                try removeArtifacts(ifRecordStillNames: record)
             }
-        } else if fileManager.fileExists(atPath: paths.socketURL.path) {
+        } else if fileManager.fileExists(atPath: paths.socketURL.path)
+                    || fileManager.fileExists(atPath: paths.legacySocketURL.path) {
             throw ControllerError.unsafeExistingSocket
         }
 
@@ -1064,12 +1296,30 @@ final class ManagedLocationHelperController {
             throw ControllerError.startupTimedOut
         } catch {
             if process.isRunning {
-                process.terminate()
-                process.waitUntilExit()
+                // SIGTERM, a bounded wait, then SIGKILL — never an unbounded
+                // waitUntilExit parked on the main actor.
+                await stopLaunchedProcess(process)
             }
             launchedProcess = nil
-            try? removeOwnedArtifacts()
+            try? removeOwnedArtifacts(ownedBy: process.processIdentifier)
             throw error
+        }
+    }
+
+    /// Terminate a just-launched helper that failed to come up, off the caller's
+    /// executor: the waits are async sleeps so the main actor stays responsive.
+    private func stopLaunchedProcess(_ process: Process) async {
+        process.terminate()
+        let deadline = Date().addingTimeInterval(2)
+        while process.isRunning, Date() < deadline {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        if process.isRunning {
+            kill(process.processIdentifier, SIGKILL)
+            let killDeadline = Date().addingTimeInterval(1)
+            while process.isRunning, Date() < killDeadline {
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
         }
     }
 
@@ -1120,7 +1370,7 @@ final class ManagedLocationHelperController {
             throw ControllerError.helperIdentityMismatch
         }
         activeConnection = connection
-        capStderrLogIfDue()
+        await capStderrLogIfDue()
         return connection
     }
 
@@ -1130,11 +1380,19 @@ final class ManagedLocationHelperController {
             connection = activeConnection
         } else {
             guard fileManager.fileExists(atPath: paths.recordURL.path) else { return }
-            let token = try paths.prepare(fileManager: fileManager)
-            let expectation = try makeExpectation(token: token)
+            let paths = paths
+            let pythonPath = pythonPath
+            let bridgePath = bridgePath
+            let fileManager = fileManager
+            let (token, expectation) = try await Task.detached(priority: .userInitiated) {
+                try Self.prepareLaunchEvidence(
+                    paths: paths, pythonPath: pythonPath, bridgePath: bridgePath,
+                    fileManager: fileManager
+                )
+            }.value
             let record = try loadRecord()
             guard processIsAlive(record.pid) else {
-                try removeStaleArtifacts()
+                try removeArtifacts(ifRecordStillNames: record)
                 return
             }
             if let differences = record.buildDifferences(from: expectation), !differences.isEmpty {
@@ -1169,7 +1427,9 @@ final class ManagedLocationHelperController {
 
         for _ in 0..<250 {
             let recordExists = fileManager.fileExists(atPath: paths.recordURL.path)
-            let socketExists = fileManager.fileExists(atPath: paths.socketURL.path)
+            // The helper removes the socket it actually bound (its recorded path),
+            // which may be the legacy location for a pre-move helper.
+            let socketExists = fileManager.fileExists(atPath: connection.record.socketPath)
             if !recordExists, !socketExists {
                 return
             }
@@ -1193,9 +1453,12 @@ final class ManagedLocationHelperController {
         token: String
     ) async throws -> Bool {
         let pid = record.pid
-        guard let commandLine = TunnelProcessTerminator.commandLine(of: pid) else {
+        // /bin/ps is a synchronous process spawn: run it off the main actor.
+        guard let commandLine = await Task.detached(priority: .userInitiated, operation: {
+            TunnelProcessTerminator.commandLine(of: pid)
+        }).value else {
             if !processIsAlive(pid) {
-                try removeStaleArtifacts()
+                try removeArtifacts(ifRecordStillNames: record)
                 return false
             }
             Logger.error(
@@ -1205,7 +1468,7 @@ final class ManagedLocationHelperController {
             )
             throw ControllerError.unverifiedHelperProcess(pid)
         }
-        guard commandLine.contains(Self.helperCommandPattern(socketPath: paths.socketURL.path)) else {
+        guard commandLine.contains(Self.helperCommandPattern(socketPath: record.socketPath)) else {
             // The recorded helper is gone and its PID is in use again by another process:
             // the record is stale (review 2026-11-04 issue 8). It blocked every Start and
             // Clear until that process exited. Unless a helper with the recorded ID still
@@ -1223,7 +1486,7 @@ final class ManagedLocationHelperController {
                     + "helper; removing the stale record and socket and signalling nothing",
                 category: .device
             )
-            try removeStaleArtifacts()
+            try removeArtifacts(ifRecordStillNames: record)
             return false
         }
         // Replaced only when its PathChanger is gone (an orphan, the live 2026-11-03 case).
@@ -1262,7 +1525,7 @@ final class ManagedLocationHelperController {
         guard !processIsAlive(pid) else {
             throw ControllerError.helperFromAnotherBuildStillRunning(pid)
         }
-        try removeStaleArtifacts()
+        try removeArtifacts(ifRecordStillNames: record)
         return true
     }
 
@@ -1294,7 +1557,11 @@ final class ManagedLocationHelperController {
         token: String,
         launchedNewHelper: Bool
     ) async throws -> ManagedLocationHelperConnection {
-        let client = ManagedLocationHelperClient(socketPath: paths.socketURL.path, token: token)
+        // The record names the socket this helper actually bound: helpers launched
+        // before the short-path move still listen at the legacy Application Support
+        // location, and adoption must dial what the record says, not what this build
+        // would choose today.
+        let client = ManagedLocationHelperClient(socketPath: record.socketPath, token: token)
         let ping: ManagedLocationHelperPingResponse = try await client.send(
             ManagedLocationHelperCommand(cmd: "ping"),
             responseType: ManagedLocationHelperPingResponse.self
@@ -1342,11 +1609,28 @@ final class ManagedLocationHelperController {
         try Self.makeExpectation(token: token, paths: paths, pythonPath: pythonPath, bridgePath: bridgePath)
     }
 
+    /// The launch evidence, prepared off the caller's executor: the token file and the
+    /// SHA-256 of the managed Python and bridge files must not stall the main actor.
+    private nonisolated static func prepareLaunchEvidence(
+        paths: ManagedLocationHelperPaths,
+        pythonPath: String,
+        bridgePath: String,
+        fileManager: FileManager
+    ) throws -> (token: String, expectation: ManagedLocationHelperExpectation) {
+        let token = try paths.prepare(fileManager: fileManager)
+        let expectation = try makeExpectation(
+            token: token, paths: paths, pythonPath: pythonPath, bridgePath: bridgePath,
+            freshDigests: true
+        )
+        return (token, expectation)
+    }
+
     private nonisolated static func makeExpectation(
         token: String,
         paths: ManagedLocationHelperPaths,
         pythonPath: String,
-        bridgePath: String
+        bridgePath: String,
+        freshDigests: Bool = false
     ) throws -> ManagedLocationHelperExpectation {
         let canonicalPythonPath = URL(fileURLWithPath: pythonPath)
             .resolvingSymlinksInPath().standardizedFileURL.path
@@ -1354,10 +1638,11 @@ final class ManagedLocationHelperController {
             .resolvingSymlinksInPath().standardizedFileURL.path
         return ManagedLocationHelperExpectation(
             socketPath: paths.socketURL.path,
+            adoptedSocketPaths: [paths.legacySocketURL.path],
             pythonPath: canonicalPythonPath,
-            pythonSHA256: try sha256(fileAtPath: canonicalPythonPath),
+            pythonSHA256: try LaunchEvidenceDigestCache.shared.digest(ofFileAtPath: canonicalPythonPath, fresh: freshDigests),
             bridgePath: canonicalBridgePath,
-            bridgeSHA256: try sha256(fileAtPath: canonicalBridgePath),
+            bridgeSHA256: try LaunchEvidenceDigestCache.shared.digest(ofFileAtPath: canonicalBridgePath, fresh: freshDigests),
             tokenSHA256: sha256(data: Data(token.utf8))
         )
     }
@@ -1396,37 +1681,63 @@ final class ManagedLocationHelperController {
         Darwin.kill(pid, 0) == 0 || errno == EPERM
     }
 
-    private func removeStaleArtifacts() throws {
-        try Self.removeStaleArtifacts(paths: paths, fileManager: fileManager)
+    /// Remove the socket and record only while the record on disk still names `stale`.
+    /// The awaits above each unlink site let a successor helper publish its own record
+    /// first; deleting the files then would orphan a live helper (F-20). The check runs
+    /// under the record lock, so the publish cannot land between it and the delete.
+    private func removeArtifacts(ifRecordStillNames stale: ManagedLocationHelperRecord) throws {
+        try Self.removeArtifactsUnderRecordLock(paths: paths, fileManager: fileManager) { current in
+            current.helperID == stale.helperID && current.pid == stale.pid
+        }
     }
 
     /// Remove the socket and record of the dead helper `stale` names, on the main actor,
     /// and only while the record on disk still names it: a launch may have written a new
     /// helper's files since `stale` was read (review 2026-11-04 issue 5).
     func removeStaleArtifacts(ifRecordStillNames stale: ManagedLocationHelperRecord) throws {
-        guard let current = try? currentRecord(),
-              current.helperID == stale.helperID,
-              current.pid == stale.pid,
-              !processIsAlive(stale.pid) else {
-            return
+        try Self.removeArtifactsUnderRecordLock(paths: paths, fileManager: fileManager) { current in
+            current.helperID == stale.helperID && current.pid == stale.pid && !Self.processIsAlive(stale.pid)
         }
-        try removeStaleArtifacts()
     }
 
-    private nonisolated static func removeStaleArtifacts(
+    /// The only code that deletes the helper's socket and record: under `HelperRecordLock`
+    /// it re-reads the record and deletes only while `shouldRemove` still accepts it. With
+    /// no readable record nothing is deleted: the helper holds the same lock from clearing
+    /// its socket path until its record is written, so a socket with no record is never a
+    /// helper this cleanup may judge (P2-1c).
+    nonisolated static func removeArtifactsUnderRecordLock(
         paths: ManagedLocationHelperPaths,
-        fileManager: FileManager
+        fileManager: FileManager,
+        onlyIf shouldRemove: (ManagedLocationHelperRecord) -> Bool
     ) throws {
-        if fileManager.fileExists(atPath: paths.socketURL.path) {
-            try fileManager.removeItem(at: paths.socketURL)
-        }
-        if fileManager.fileExists(atPath: paths.recordURL.path) {
-            try fileManager.removeItem(at: paths.recordURL)
+        try HelperRecordLock.withLock(recordURL: paths.recordURL) {
+            let current = fileManager.fileExists(atPath: paths.recordURL.path)
+                ? try? loadRecord(paths: paths, fileManager: fileManager)
+                : nil
+            guard let current, shouldRemove(current) else { return }
+            // Both socket locations: a helper from before the short-path move left its
+            // socket beside the record, and a dead one's file must not block the next
+            // launch as an "unsafe existing socket".
+            var socketPaths = [paths.socketURL]
+            if paths.legacySocketURL != paths.socketURL {
+                socketPaths.append(paths.legacySocketURL)
+            }
+            for socketURL in socketPaths where fileManager.fileExists(atPath: socketURL.path) {
+                try fileManager.removeItem(at: socketURL)
+            }
+            if fileManager.fileExists(atPath: paths.recordURL.path) {
+                try fileManager.removeItem(at: paths.recordURL)
+            }
         }
     }
 
-    private func removeOwnedArtifacts() throws {
-        try removeStaleArtifacts()
+    /// Remove the artifacts of a launch that failed to come up. Only while the record
+    /// still names that process: a successor helper may have published its own record
+    /// and socket during the startup polling, and those are not ours to delete.
+    private func removeOwnedArtifacts(ownedBy pid: Int32) throws {
+        try Self.removeArtifactsUnderRecordLock(paths: paths, fileManager: fileManager) { current in
+            current.pid == pid
+        }
     }
 
     private nonisolated static func sha256(fileAtPath path: String) throws -> String {
@@ -1435,6 +1746,69 @@ final class ManagedLocationHelperController {
 
     private nonisolated static func sha256(data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+/// P0-4 (audit #12, R-15): the SHA-256 of an immutable launch input (the managed Python
+/// and the bridge script), cached by the file's identity and change stamps so the
+/// refresh after every acknowledged point does not re-hash them.
+final class LaunchEvidenceDigestCache: @unchecked Sendable {
+    static let shared = LaunchEvidenceDigestCache()
+    private let lock = NSLock()
+    private var computed = 0
+    /// How many digests were computed from file contents (not served from the cache).
+    var computations: Int { lock.withLock { computed } }
+
+    /// The file's identity and change stamps. A rebuild, a replacement or an in-place
+    /// rewrite (same size included) changes at least one of them.
+    private struct Stamp: Equatable {
+        let device: Int64
+        let inode: UInt64
+        let size: Int64
+        let modifiedSeconds: Int
+        let modifiedNanoseconds: Int
+        let changedSeconds: Int
+        let changedNanoseconds: Int
+    }
+
+    private var entries: [String: (stamp: Stamp, digest: String)] = [:]
+
+    /// `fresh` hashes the contents whatever the cache holds (a helper launch records
+    /// evidence from the bytes it is about to run) and refreshes the cache entry.
+    func digest(ofFileAtPath path: String, fresh: Bool = false) throws -> String {
+        let before = Self.stamp(ofFileAtPath: path)
+        if !fresh, let before,
+           let entry = lock.withLock({ entries[path] }), entry.stamp == before {
+            return entry.digest
+        }
+        // A missing or unreadable file throws the same error as before the cache.
+        let data = try Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe)
+        let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        let after = Self.stamp(ofFileAtPath: path)
+        lock.withLock {
+            computed += 1
+            // Cached only when nothing changed while it was read.
+            if let before, before == after {
+                entries[path] = (before, digest)
+            } else {
+                entries[path] = nil
+            }
+        }
+        return digest
+    }
+
+    private static func stamp(ofFileAtPath path: String) -> Stamp? {
+        var info = stat()
+        guard stat(path, &info) == 0 else { return nil }
+        return Stamp(
+            device: Int64(info.st_dev),
+            inode: UInt64(info.st_ino),
+            size: Int64(info.st_size),
+            modifiedSeconds: Int(info.st_mtimespec.tv_sec),
+            modifiedNanoseconds: Int(info.st_mtimespec.tv_nsec),
+            changedSeconds: Int(info.st_ctimespec.tv_sec),
+            changedNanoseconds: Int(info.st_ctimespec.tv_nsec)
+        )
     }
 }
 
@@ -1502,41 +1876,6 @@ struct PersistentBridgeRequestGate {
         guard accepts(requestID: requestID, generation: generation) else { return }
         pending = nil
     }
-
-    mutating func cancel() {
-        pending = nil
-    }
-}
-
-struct PersistentBridgeReadinessGate {
-    private(set) var isReady = false
-
-    mutating func consume(ready: Bool) -> Bool {
-        guard ready, !isReady else { return false }
-        isReady = true
-        return true
-    }
-}
-
-struct PersistentBridgeTerminationEvents {
-    private var consumed = false
-
-    mutating func consume(
-        exitCode: Int32,
-        intentional: Bool,
-        session: LocationSessionIdentity?
-    ) -> [LocationBridgeEvent] {
-        guard !consumed else { return [] }
-        consumed = true
-        var events: [LocationBridgeEvent] = [.processTerminated(exitCode: exitCode)]
-        if let session {
-            events.append(.sessionLost(
-                session,
-                reason: intentional ? "intentional stop" : "unexpected process exit"
-            ))
-        }
-        return events
-    }
 }
 
 struct PersistentBridgeWireRequest: Codable {
@@ -1567,6 +1906,9 @@ struct PersistentBridgeWireResponse: Codable, Sendable {
     var replaced: Bool?
     /// Developer Disk Image commands (ddi_status / ddi_mount).
     var mounted: Bool?
+    /// What the helper measured for the connection that carried the command:
+    /// `USB`, `Network`, or `unknown`. Parsed only by `MeasuredTransport`.
+    var physical_transport: String?
 
     /// The Python helper emits `actual_channel` on socket responses
     /// (scripts/location_bridge.py set_location/clear_location success
@@ -1586,12 +1928,15 @@ struct PersistentBridgeWireResponse: Codable, Sendable {
         case reason
         case replaced
         case mounted
+        case physical_transport
     }
 
     var invalidatesManagedHelperState: Bool {
         code == "UNAUTHORIZED"
     }
 
+    /// `physicalTransport` is the requested connection key; the measured
+    /// transport comes only from this reply's `physical_transport`.
     func acknowledgement(
         physicalTransport: LocationTransport
     ) throws -> LocationProviderAcknowledgement {
@@ -1605,6 +1950,7 @@ struct PersistentBridgeWireResponse: Codable, Sendable {
                   requestID: requestID,
                   sessionGeneration: generation,
                   physicalTransport: physicalTransport,
+                  measuredTransport: MeasuredTransport(helperWireValue: physical_transport),
                   channel: LocationDVTChannel(rawValue: channel),
                   endpointClass: endpointClass
               ) else {
@@ -1650,6 +1996,16 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
         /// macOS refused every mDNS query the helper sent (Local Network privacy), so its
         /// Wi-Fi lanes could not see the phone; waiting cannot help. The helper's detail.
         case localNetworkBlocked(String)
+        /// The request named the other transport, and the helper could not confirm its
+        /// connection over the old one closed (P0-2): nothing was sent and no new
+        /// connection opened; a location held over the old one may still be on the
+        /// phone. The helper's detail.
+        case transportSwitchCloseUnconfirmed(String)
+        /// P0-4: the helper acknowledged the command (the provider applied or cleared
+        /// it), but refreshing the helper record or confirming it durably failed
+        /// afterwards. The acknowledgement is kept; the outcome is uncertain, never a
+        /// command that did not happen. Carries why the confirmation failed.
+        case acknowledgedButUnconfirmed(LocationProviderAcknowledgement, String)
         case pythonNotFound
         /// The location helper belongs to another PathChanger that is still running (its PID).
         case helperInUseByAnotherPathChanger(Int32)
@@ -1660,6 +2016,8 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
         /// A helper another build started is running and this start may not replace it
         /// (Refresh Devices): nothing was adopted or stopped.
         case helperFromAnotherBuildAwaitingStart(holdsLocation: Bool)
+        /// The test host never launches the shared (real) location helper (G5 Risk 1).
+        case sharedHelperLaunchRefusedUnderTestHost
 
         var errorDescription: String? {
             switch self {
@@ -1681,6 +2039,13 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
                 return "The iPhone is not visible to this Mac right now (\(detail))"
             case .localNetworkBlocked(let detail):
                 return "macOS is blocking PathChanger from the local network (\(detail))"
+            case .transportSwitchCloseUnconfirmed(let detail):
+                return "PathChanger could not confirm that the old connection to the iPhone closed before "
+                    + "switching between USB and Wi-Fi, so it did not connect again. A location held over the "
+                    + "old connection may still be on the iPhone (\(detail))"
+            case .acknowledgedButUnconfirmed(_, let detail):
+                return "The iPhone acknowledged the command, but PathChanger could not confirm it "
+                    + "afterwards (\(detail))"
             case .pythonNotFound:
                 return "Python3 not found in PATH"
             case .helperInUseByAnotherPathChanger(let pid):
@@ -1693,9 +2058,19 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
                 return holdsLocation
                     ? "A helper from an earlier PathChanger build holds a location; press Start to take over"
                     : "A helper from an earlier PathChanger build is running; press Start to take over"
+            case .sharedHelperLaunchRefusedUnderTestHost:
+                return "The test host never launches the shared location helper"
             }
         }
     }
+
+#if DEBUG
+    /// G5 Risk 1: whether a helper launch must be refused - only the shared bridge under the
+    /// test host.
+    static func refusesSharedHelperLaunch(isShared: Bool, isHostingTests: Bool) -> Bool {
+        isShared && isHostingTests
+    }
+#endif
 
     /// What to do with the adopted helper before opening a device connection through it.
     enum ForeignHelperDecision: Equatable {
@@ -1718,11 +2093,23 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
     static func connectFailure(error: String?, reason: String?, code: String? = nil) -> PersistentBridgeError {
         let detail = error ?? "Device connection failed"
         if code == localNetworkBlockedCode { return .localNetworkBlocked(detail) }
+        if code == transportSwitchCloseUnconfirmedCode { return .transportSwitchCloseUnconfirmed(detail) }
         return reason == "device_not_visible" ? .deviceNotVisible(detail) : .bridgeError(detail)
     }
 
     /// The helper's `connect_device` code for a Local Network block (scripts/location_bridge.py).
     nonisolated static let localNetworkBlockedCode = "local_network_blocked"
+
+    /// The helper's code when a transport change could not confirm the old connection
+    /// closed (`connect_device`, `set_location`, `clear_location`; scripts/location_bridge.py).
+    nonisolated static let transportSwitchCloseUnconfirmedCode = "transport_switch_close_unconfirmed"
+
+    /// Maps a failed `set_location` / `clear_location` reply to the error the app acts on.
+    static func commandFailure(error: String?, code: String?) -> PersistentBridgeError {
+        let detail = error ?? "Unknown error"
+        if code == transportSwitchCloseUnconfirmedCode { return .transportSwitchCloseUnconfirmed(detail) }
+        return .bridgeError(detail)
+    }
 
     // MARK: - Properties
 
@@ -1747,26 +2134,9 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
     var onReplacedHelperLocationEnded: (@MainActor (String) -> Void)?
 
     // Private properties
-    private var process: Process?
-    private var stdinPipe: Pipe?
-    private var stdoutPipe: Pipe?
-    private var stderrPipe: Pipe?
-
-    // This type is `@MainActor`, so `responseBuffer`, `pendingContinuation` and
-    // `timeoutTask` are already serialized by actor isolation. An explicit lock would be
-    // redundant here and cannot be held safely across an `await`.
-    private var responseBuffer: String = ""
-    private var pendingContinuation: CheckedContinuation<BridgeResponse, Error>?
-    private var timeoutTask: Task<Void, Never>?
-    private var readyContinuation: CheckedContinuation<Bool, Never>?
-    private var readyTimeoutTask: Task<Void, Never>?
     private var requestGate = PersistentBridgeRequestGate()
     private let requestSerializer = PersistentBridgeRequestSerializer()
-    private var readinessGate = PersistentBridgeReadinessGate()
-    private var terminationEvents = PersistentBridgeTerminationEvents()
-    private let eventHub = PersistentBridgeEventHub()
     private var currentSession: LocationSessionIdentity?
-    private var isIntentionalStop = false
     private var isStarting = false
     private var processGeneration: UInt64 = 0
     private var helperController: ManagedLocationHelperController?
@@ -1870,6 +2240,12 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
 
     /// See `ManagedLocationSessionSource.start(replacingHelperFromAnotherBuild:)`.
     func start(replacingHelperFromAnotherBuild: Bool) async throws {
+#if DEBUG
+        if Self.refusesSharedHelperLaunch(isShared: self === Self.shared, isHostingTests: AppRuntimeEnvironment.isHostingTests) {
+            Logger.info("[PersistentBridge] Refused: the test host never launches the shared location helper", category: .device)
+            throw PersistentBridgeError.sharedHelperLaunchRefusedUnderTestHost
+        }
+#endif
         guard !isRunning else {
             Logger.debug("[PersistentBridge] Already running", category: .device)
             return
@@ -1903,7 +2279,6 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
                 .map(\.sessionGeneration)
                 .max() ?? 0
             processGeneration = max(processGeneration &+ 1, adoptedGeneration &+ 1)
-            isIntentionalStop = false
             isRunning = true
             lastError = nil
             Logger.info(
@@ -1957,6 +2332,22 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
         )
         onReplacedHelperLocationEnded?(ended.localizedDescription)
         return ended
+    }
+
+    /// P0-4: runs the post-acknowledgement refresh and durable confirmation. Once the
+    /// provider acknowledged, a failure here must not read as a command that never ran.
+    static func confirmingAfterAcknowledgement(
+        _ acknowledgement: LocationProviderAcknowledgement,
+        _ confirm: () async throws -> Void
+    ) async throws -> LocationProviderAcknowledgement {
+        do {
+            try await confirm()
+        } catch {
+            // Every failure here, a cancellation too, comes after the provider applied
+            // the command: the acknowledgement travels with it (audit #12, R-14).
+            throw PersistentBridgeError.acknowledgedButUnconfirmed(acknowledgement, error.localizedDescription)
+        }
+        return acknowledgement
     }
 
     func refreshAdoptedHelperSessions() async throws {
@@ -2013,10 +2404,20 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
         ).first else {
             throw PersistentBridgeError.processStartFailed("Application Support is unavailable")
         }
+        let baseDirectory = applicationSupport
+            .appendingPathComponent("PathChanger", isDirectory: true)
+            .appendingPathComponent("location-helper", isDirectory: true)
+        // The socket lives under the per-user temporary directory: sockaddr_un's
+        // sun_path is 104 bytes and the Application Support path overflowed it for
+        // long account names. NSTemporaryDirectory contains no user name, so its
+        // length never depends on one; the token and record stay under
+        // Application Support, and helpers launched by older builds remain
+        // adoptable through the record's socket_path.
+        let socketDirectory = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("PathChanger", isDirectory: true)
         let paths = ManagedLocationHelperPaths(
-            baseDirectory: applicationSupport
-                .appendingPathComponent("PathChanger", isDirectory: true)
-                .appendingPathComponent("location-helper", isDirectory: true)
+            baseDirectory: baseDirectory,
+            socketDirectory: socketDirectory
         )
         let controller = ManagedLocationHelperController(
             paths: paths,
@@ -2024,6 +2425,10 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
             bridgePath: scriptPath,
             stderrLogURL: ManagedLocationHelperStderrLog.defaultURL
         )
+#if DEBUG
+        controller.refusesLaunchUnderTestHost = Self.refusesSharedHelperLaunch(
+            isShared: self === Self.shared, isHostingTests: AppRuntimeEnvironment.isHostingTests)
+#endif
         helperController = controller
         return controller
     }
@@ -2031,6 +2436,19 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
     var hasRecordedHeldSessions: Bool {
         guard let controller = try? resolveHelperController() else { return false }
         return !controller.liveRecordedSessions().isEmpty
+    }
+
+    /// `DeviceConnectionOpening` (G5): the attached helper's adopted session hashes,
+    /// otherwise a live helper's recorded ones. Never attaches.
+    var heldSessionDeviceHashes: [String] {
+        if isRunning { return adoptedHelperSessions.map(\.deviceIDSHA256) }
+        return (try? resolveHelperController())?.liveRecordedSessions().map(\.deviceIDSHA256) ?? []
+    }
+
+    /// `DeviceConnectionOpening` (G5 H4): attach to or launch the unprivileged helper.
+    func attachHelperIfNeeded() async -> Bool {
+        do { try await startIfNeeded() } catch { return false }
+        return isRunning
     }
 
     func shutdownHelper() async throws {
@@ -2041,7 +2459,6 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
             // This session never relied on it, so a failure here (for example a record
             // written by a different build) is logged and must not block quit.
             guard let controller = try? resolveHelperController() else { return }
-            isIntentionalStop = true
             do {
                 try await controller.shutdown()
                 Logger.info("[PersistentBridge] Managed helper from an earlier session stopped", category: .device)
@@ -2056,7 +2473,6 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
         guard let helperController else {
             throw PersistentBridgeError.processNotRunning
         }
-        isIntentionalStop = true
         try await helperController.shutdown()
         helperConnection = nil
         isRunning = false
@@ -2066,7 +2482,6 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
         adoptedHelperID = nil
         adoptedHelperSessions = []
         requestGate = PersistentBridgeRequestGate()
-        readinessGate = PersistentBridgeReadinessGate()
         Logger.info("[PersistentBridge] Managed helper stopped", category: .device)
     }
 
@@ -2116,6 +2531,13 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
         }
         cachedTunnelPID = liveTunnelPID
 
+        // The whole transaction — session mutation, socket exchange, helper-session
+        // refresh and the durable confirmation — is one serialized unit: a concurrent
+        // command must never observe or overwrite a half-applied state (F-10).
+        try await requestSerializer.acquire()
+        defer { requestSerializer.release() }
+        try Task.checkCancellation()
+
         var request = BridgeRequest(cmd: "set_location")
         request.lat = coordinate.latitude
         request.lng = coordinate.longitude
@@ -2136,7 +2558,7 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
         let startTime = CFAbsoluteTimeGetCurrent()
         let response: BridgeResponse
         do {
-            response = try await sendCommand(request)
+            response = try await sendCommandSerialized(request)
         } catch {
             currentSession = nil
             throw error
@@ -2157,7 +2579,7 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
                 category: .device,
                 repeatKey: "PersistentBridge.set_location"
             )
-            throw PersistentBridgeError.bridgeError(response.error ?? "Unknown error")
+            throw Self.commandFailure(error: response.error, code: response.code)
         }
         // The command reached the device: end the failure run under this key (shared by
         // the transport-failure line in `logCommandFailure` and the line above).
@@ -2172,12 +2594,26 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
             generation: acknowledgement.sessionGeneration
         )
 
-        try await refreshAdoptedHelperSessions()
-        try confirmDurableApplication(
-            acknowledgement,
-            coordinate: coordinate,
-            deviceID: device.id
-        )
+        // P0-4: the provider applied the location. A refresh or durable-confirmation
+        // failure from here on is reported with the acknowledgement, never as a
+        // command that did not run.
+        do {
+            _ = try await Self.confirmingAfterAcknowledgement(acknowledgement) {
+                try await self.refreshAdoptedHelperSessions()
+                try self.confirmDurableApplication(
+                    acknowledgement,
+                    coordinate: coordinate,
+                    deviceID: device.id
+                )
+            }
+        } catch {
+            Logger.error(
+                "[PersistentBridge] The helper acknowledged the location, but confirming it failed: " +
+                LogRedaction.redactingDeviceIdentifiers(error.localizedDescription),
+                category: .device
+            )
+            throw error
+        }
 
         Logger.debug("[PersistentBridge] Location set in \(String(format: "%.1f", duration * 1000))ms", category: .device)
         return acknowledgement
@@ -2217,6 +2653,13 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
         }
         cachedTunnelPID = liveTunnelPID
 
+        // Same serialized transaction as setLocation: the Clear's session mutation,
+        // socket exchange, helper-session refresh and durable confirmation must not
+        // interleave with another command (F-10).
+        try await requestSerializer.acquire()
+        defer { requestSerializer.release() }
+        try Task.checkCancellation()
+
         var request = BridgeRequest(cmd: "clear_location")
         request.udid = device.id
         request.connection_type = physicalTransport.helperWireValue
@@ -2225,7 +2668,7 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
         request.request_id = requestID
         request.session_generation = sessionGeneration ?? processGeneration
 
-        let response = try await sendCommand(request)
+        let response = try await sendCommandSerialized(request)
 
         if !response.success {
             Logger.error(
@@ -2233,20 +2676,24 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
                 LogRedaction.redactingDeviceIdentifiers(response.error ?? "Unknown error"),
                 category: .device
             )
-            throw PersistentBridgeError.bridgeError(response.error ?? "Unknown error")
+            throw Self.commandFailure(error: response.error, code: response.code)
         }
 
         let acknowledgement = try response.acknowledgement(physicalTransport: physicalTransport)
         usesTunnelTransport = acknowledgement.endpointClass == .remoteServiceDiscovery
         do {
-            try await refreshAdoptedHelperSessions()
-            try confirmDurableClear(for: device.id)
+            _ = try await Self.confirmingAfterAcknowledgement(acknowledgement) {
+                try await self.refreshAdoptedHelperSessions()
+                try self.confirmDurableClear(for: device.id)
+            }
         } catch {
             Logger.error(
                 "[PersistentBridge] The helper reported the Clear done, but confirming it failed: " +
                 LogRedaction.redactingDeviceIdentifiers(error.localizedDescription),
                 category: .device
             )
+            // The provider ended the session: nothing may build on it.
+            currentSession = nil
             throw error
         }
         currentSession = nil
@@ -2372,6 +2819,12 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
     }
 
     private func replaceForeignHelper(because reason: String) async throws {
+#if DEBUG
+        if Self.refusesSharedHelperLaunch(isShared: self === Self.shared, isHostingTests: AppRuntimeEnvironment.isHostingTests) {
+            Logger.info("[PersistentBridge] Refused: the test host never launches the shared location helper", category: .device)
+            throw PersistentBridgeError.sharedHelperLaunchRefusedUnderTestHost
+        }
+#endif
         if let helperReplacement {
             try await helperReplacement.value
             return
@@ -2410,7 +2863,6 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
             usesTunnelTransport = false
             cachedTunnelPID = nil
             requestGate = PersistentBridgeRequestGate()
-            readinessGate = PersistentBridgeReadinessGate()
             let inheritedGeneration = record.activeSessions.map(\.sessionGeneration).max() ?? 0
             processGeneration = max(processGeneration &+ 1, inheritedGeneration &+ 1)
             if !record.activeSessions.isEmpty {
@@ -2555,7 +3007,7 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
         guard isRunning else { return .notConnected("location helper is not running") }
         // The probe runs every few seconds even while a held location is not moving, so
         // a long-running helper's stderr log stays capped (rate-limited inside).
-        helperController?.capStderrLogIfDue()
+        await helperController?.capStderrLogIfDue()
         var request = BridgeRequest(cmd: "connection_status")
         request.udid = deviceId
         request.connection_type = transport.helperWireValue
@@ -2743,8 +3195,10 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
     var connectTransportProvider: (@MainActor (Device) -> LocationTransport?)?
 
     /// The hint `connect_device` sends. Location commands keep sending the session's
-    /// transport, so each receipt's `physical_transport` is what that request asked;
-    /// the helper keeps one connection per device whatever the hint.
+    /// transport as the connection key (`requested_transport` in the helper record);
+    /// each receipt's `physical_transport` is what the helper MEASURED for the
+    /// connection that carried it (`MeasuredTransport`), never this hint. The
+    /// helper keeps one connection per device whatever the hint.
     func connectTransport(for device: Device) -> LocationTransport {
         connectTransportProvider?(device) ?? (device.connectionType == .wifi ? .wifi : .usb)
     }
@@ -2818,6 +3272,7 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
               persisted.requestID == acknowledgement.requestID,
               persisted.sessionGeneration == acknowledgement.sessionGeneration,
               persisted.transport == acknowledgement.physicalTransport,
+              persisted.measuredTransport == acknowledgement.measuredTransport,
               persisted.actualChannel == acknowledgement.channel,
               persisted.endpointClass == acknowledgement.endpointClass,
               persisted.coordinate == coordinate else {
@@ -2825,6 +3280,8 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
                 "[PersistentBridge] Durable-application check failed after provider success: " +
                 "matchingSessions=\(matches.count) " +
                 "recordTransport=\(matches.first?.physicalTransport ?? "nil") " +
+                "recordRequested=\(matches.first?.requestedTransport ?? "nil") " +
+                "ackMeasured=\(acknowledgement.measuredTransport.rawValue) " +
                 "recordChannel=\(matches.first?.actualChannel ?? "nil") " +
                 "receiptParsed=\(matches.first?.locationReceipt(helperID: helperID) != nil) " +
                 "ackChannel=\(acknowledgement.channel.rawValue)",
@@ -2855,30 +3312,6 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
         }
     }
 
-    func events() -> AsyncStream<LocationBridgeEvent> {
-        eventHub.stream()
-    }
-
-    private func emit(_ event: LocationBridgeEvent) {
-        eventHub.publish([event])
-    }
-
-    /// Wait for ready signal from Python process
-    private func waitForReady() async throws -> Bool {
-        if readinessGate.isReady { return true }
-        return await withCheckedContinuation { continuation in
-            readyContinuation = continuation
-            readyTimeoutTask?.cancel()
-            readyTimeoutTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
-                guard !Task.isCancelled, let self, let pending = self.readyContinuation else { return }
-                self.readyContinuation = nil
-                self.readyTimeoutTask = nil
-                pending.resume(returning: false)
-            }
-        }
-    }
-
     /// A request failed in a way that means the helper it was sent to is gone or not ours.
     /// `failedOn` is the connection that request used (nil: no connection was held).
     func invalidateManagedHelperState(after error: Error, failedOn connection: ManagedLocationHelperConnection?) {
@@ -2903,7 +3336,6 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
         adoptedHelperID = nil
         adoptedHelperSessions = []
         requestGate = PersistentBridgeRequestGate()
-        readinessGate = PersistentBridgeReadinessGate()
         lastError = error
     }
 
@@ -2911,6 +3343,14 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
     private func sendCommand(_ request: BridgeRequest) async throws -> BridgeResponse {
         try await requestSerializer.acquire()
         defer { requestSerializer.release() }
+        return try await sendCommandSerialized(request)
+    }
+
+    /// The socket exchange itself. Callers that already hold `requestSerializer`
+    /// (the set/clear transaction: state mutation, send, session refresh and the
+    /// durable confirmation must not interleave with another command) use this
+    /// directly so the whole sequence stays one serialized unit.
+    private func sendCommandSerialized(_ request: BridgeRequest) async throws -> BridgeResponse {
         // Handed the slot just as it was cancelled: still never send.
         try Task.checkCancellation()
         guard let helperConnection else {
@@ -3028,135 +3468,5 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
         let error = lastReconciliationError ?? PersistentBridgeError.timeout
         invalidateManagedHelperState(after: error, failedOn: sentOn)
         throw PersistentBridgeError.timeout
-    }
-
-    /// Handle output from Python process
-    private func handleOutput(_ output: String) {
-        responseBuffer += output
-
-        // Check for complete JSON lines
-        let lines = responseBuffer.components(separatedBy: "\n")
-        responseBuffer = lines.last ?? ""
-
-        for line in lines.dropLast() {
-            guard !line.isEmpty else { continue }
-
-            // Try to parse as JSON response
-            if let data = line.data(using: .utf8),
-               let response = try? JSONDecoder().decode(BridgeResponse.self, from: data) {
-
-                // Check for ready signal
-                if response.ready == true {
-                    Logger.debug("[PersistentBridge] Received ready signal", category: .device)
-                    if readinessGate.consume(ready: true), let pending = readyContinuation {
-                        readyContinuation = nil
-                        readyTimeoutTask?.cancel()
-                        readyTimeoutTask = nil
-                        pending.resume(returning: true)
-                    }
-                    continue
-                }
-
-                guard let responseID = response.request_id,
-                      let responseGeneration = response.session_generation else {
-                    Logger.info("[PersistentBridge] Ignoring response without request identity", category: .device)
-                    continue
-                }
-                guard requestGate.accepts(requestID: responseID, generation: responseGeneration) else {
-                    Logger.info("[PersistentBridge] Ignoring stale or mismatched response \(responseID)", category: .device)
-                    continue
-                }
-
-                if let continuation = pendingContinuation {
-                    pendingContinuation = nil
-                    timeoutTask?.cancel()
-                    timeoutTask = nil
-                    requestGate.finish(requestID: responseID, generation: responseGeneration)
-                    continuation.resume(returning: response)
-                    return
-                }
-            }
-        }
-    }
-
-    /// Handle process termination
-    private func handleTermination(exitCode: Int32) {
-        Logger.info("[PersistentBridge] Process terminated with exit code \(exitCode)", category: .device)
-
-        isRunning = false
-
-        if let pending = readyContinuation {
-            readyContinuation = nil
-            readyTimeoutTask?.cancel()
-            readyTimeoutTask = nil
-            pending.resume(returning: false)
-        }
-        if let continuation = pendingContinuation {
-            pendingContinuation = nil
-            timeoutTask?.cancel()
-            timeoutTask = nil
-            requestGate.cancel()
-            continuation.resume(throwing: PersistentBridgeError.processNotRunning)
-        }
-        eventHub.publish(terminationEvents.consume(
-            exitCode: exitCode,
-            intentional: isIntentionalStop,
-            session: currentSession
-        ))
-        cleanup()
-    }
-
-    /// Cleanup resources and reset gates for next generation
-    private func cleanup() {
-        timeoutTask?.cancel()
-        timeoutTask = nil
-        readyTimeoutTask?.cancel()
-        readyTimeoutTask = nil
-
-        stdinPipe?.fileHandleForWriting.closeFile()
-        stdinPipe?.fileHandleForReading.closeFile()
-        stdoutPipe?.fileHandleForReading.readabilityHandler = nil
-        stdoutPipe?.fileHandleForReading.closeFile()
-        stderrPipe?.fileHandleForReading.readabilityHandler = nil
-        stderrPipe?.fileHandleForReading.closeFile()
-
-        process = nil
-        stdinPipe = nil
-        stdoutPipe = nil
-        stderrPipe = nil
-        isRunning = false
-        responseBuffer = ""
-
-        // Reset gates for next process generation while preserving semantics
-        readinessGate = PersistentBridgeReadinessGate()
-        terminationEvents = PersistentBridgeTerminationEvents()
-
-        // Reset stats
-        requestCount = 0
-        averageResponseTime = 0
-        responseTimeAccumulator = 0
-        usesTunnelTransport = false
-        cachedTunnelPID = nil
-    }
-}
-
-@MainActor
-final class PersistentBridgeEventHub {
-    private var continuations: [UUID: AsyncStream<LocationBridgeEvent>.Continuation] = [:]
-
-    func stream() -> AsyncStream<LocationBridgeEvent> {
-        let id = UUID()
-        let pair = AsyncStream<LocationBridgeEvent>.makeStream()
-        pair.continuation.onTermination = { [weak self] _ in
-            Task { @MainActor in self?.continuations.removeValue(forKey: id) }
-        }
-        continuations[id] = pair.continuation
-        return pair.stream
-    }
-
-    func publish(_ events: [LocationBridgeEvent]) {
-        for event in events {
-            continuations.values.forEach { $0.yield(event) }
-        }
     }
 }

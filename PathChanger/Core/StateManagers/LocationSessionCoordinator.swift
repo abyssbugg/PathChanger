@@ -11,6 +11,9 @@ enum LocationSessionTransitionError: Error, Equatable {
   case staleGeneration
   case clearUnavailable
   case clearFailed
+  /// P0-4: the provider acknowledged the Clear but it could not be confirmed durably:
+  /// the location is uncertain with nothing held; a retry reaches the helper again.
+  case clearUnconfirmed
   /// The injector refused the Clear before sending anything: it holds no session for
   /// the identity. The application phase stays `.clearing` for the caller to commit.
   case noHeldSession
@@ -20,12 +23,17 @@ enum LocationSessionTransitionError: Error, Equatable {
   case coordinateMismatch
   case recoveryExhausted
   case recoveryCancelled
+  /// A transport change could not confirm the old helper connection closed (P0-2): the
+  /// burst ends at once, with no further attempt over either transport.
+  case transportCloseUnconfirmed
   case stableDeviceMismatch
+  /// A receipt or rejection arrived while a Clear owns the location dimension.
+  /// Refused without mutating state: the Clear's outcome decides the phase.
+  case clearingInProgress
 }
 
 enum LocationSessionLossEvent: Equatable, Sendable {
   case bridgeTerminated(exitCode: Int32)
-  case heldProcessExited
   case tunnelHealthLost
   case tunnelStoppedByUser
   case selectedDeviceLost(stableDeviceID: String)
@@ -35,7 +43,6 @@ enum LocationSessionLossEvent: Equatable, Sendable {
   var reason: String {
     switch self {
     case .bridgeTerminated(let exitCode): return "Location bridge terminated (exit \(exitCode))"
-    case .heldProcessExited: return "Held location process exited"
     case .tunnelHealthLost: return "Tunnel health lost"
     case .tunnelStoppedByUser: return "Tunnel stopped"
     case .selectedDeviceLost: return "Selected device lost"
@@ -51,7 +58,7 @@ enum LocationSessionLossEvent: Equatable, Sendable {
     switch self {
     case .tunnelStoppedByUser, .appCancelled:
       return false
-    case .bridgeTerminated, .heldProcessExited, .tunnelHealthLost, .selectedDeviceLost, .endpointReplaced:
+    case .bridgeTerminated, .tunnelHealthLost, .selectedDeviceLost, .endpointReplaced:
       return true
     }
   }
@@ -63,6 +70,11 @@ enum LocationSessionLossEvent: Equatable, Sendable {
 @MainActor
 final class LocationSessionCoordinator: ObservableObject {
   @Published private(set) var state: LocationSessionState = LocationSessionState()
+  /// A transport change could not confirm the old helper connection closed (P0-2), so
+  /// that connection may still hold the last location. Ends only with device truth: a
+  /// new applied receipt, a helper-confirmed restore, a confirmed Clear or a user Stop
+  /// (`setApplicationPhase` to `.active` or `.idle`). The GUI never reads Ready meanwhile.
+  @Published private(set) var previousConnectionMayHoldLocation = false
   /// Advances on every connection failure (a loss or a failed recovery), even one with
   /// the same reason text, so a caller that awaited can tell a newer failure from the one
   /// it started with.
@@ -85,8 +97,34 @@ final class LocationSessionCoordinator: ObservableObject {
   /// application restores it.
   private var phaseBeforeApplying: LocationApplicationPhase?
 
+  /// Location-state generation. Bumped by every transition that supersedes an
+  /// in-flight `recover` burst (Clear, Stop's `locationEndedByStop`, a fresh apply or
+  /// receipt, a newer ready session, a loss, an adopted held session). The burst
+  /// captures it and drops completions that land after a newer generation — a
+  /// cancelled recovery must not overwrite `.clearing`, `.idle`, a fresh `.ready` or
+  /// a new `.applying` with `.failed`/`.uncertain`.
+  private var locationEpoch: UInt64 = 0
+  /// Serial identifying the burst that published the current `.reconnecting`, so a
+  /// stale finish can repair only its own leftover without touching a newer burst's.
+  private var recoverySerial: UInt64 = 0
+  private var reconnectingRecoveryID: UInt64?
+
   init(injector: any LocationInjecting) {
     self.injector = injector
+  }
+
+  /// The only writer of the application phase: leaving `.applying` for any other
+  /// phase ends "held while applying" — the receipt it described is no longer in
+  /// flight, so a stale copy must not reach SystemDiagnostics or a later Clear.
+  private func setApplicationPhase(_ phase: LocationApplicationPhase) {
+    state.application = phase
+    switch phase {
+    case .active, .idle: previousConnectionMayHoldLocation = false
+    case .applying, .uncertain, .lost, .clearing, .failed: break
+    }
+    if case .applying = phase {} else {
+      state.heldWhileApplying = nil
+    }
   }
 
   /// The stable device of the session the last loss ended (the one `recover` reconnects).
@@ -111,6 +149,12 @@ final class LocationSessionCoordinator: ObservableObject {
   /// Throws typed errors if no ready session, desired location, or selected mode.
   /// Throws beginApplicationDuringClearing if application state is clearing.
   func beginApplication() throws -> LocationApplicationRequest {
+    try beginApplication(advancingEpoch: true)
+  }
+
+  /// `advancingEpoch` is false only for the reapply inside `recover`: that apply is
+  /// part of the burst the epoch already belongs to, not a newer generation.
+  private func beginApplication(advancingEpoch: Bool) throws -> LocationApplicationRequest {
     if case .clearing = state.application {
       throw LocationSessionTransitionError.beginApplicationDuringClearing
     }
@@ -151,8 +195,9 @@ final class LocationSessionCoordinator: ObservableObject {
       self.state.heldWhileApplying = nil
       self.phaseBeforeApplying = self.state.application
     }
+    if advancingEpoch { locationEpoch &+= 1 }
     self.pendingRequest = request
-    self.state.application = .applying(requestID: request.id, coordinate: desiredLocation)
+    setApplicationPhase(.applying(requestID: request.id, coordinate: desiredLocation))
 
     return request
   }
@@ -164,8 +209,23 @@ final class LocationSessionCoordinator: ObservableObject {
   /// Returns typed errors for mismatches.
   @discardableResult
   func accept(_ receipt: LocationInjectionReceipt) -> LocationSessionTransitionError? {
+    accept(receipt, advancingEpoch: true)
+  }
+
+  /// `advancingEpoch` is false only for the reapply receipt inside `recover`.
+  @discardableResult
+  private func accept(
+    _ receipt: LocationInjectionReceipt,
+    advancingEpoch: Bool
+  ) -> LocationSessionTransitionError? {
     guard let pendingRequest else {
       return .noPendingRequest
+    }
+
+    // A Clear owns the location dimension until it commits: a receipt that lands
+    // mid-await must not overwrite `.clearing` with `.active` or `.failed`.
+    if case .clearing = state.application {
+      return .clearingInProgress
     }
 
     guard receipt.requestID == pendingRequest.id else {
@@ -221,17 +281,19 @@ final class LocationSessionCoordinator: ObservableObject {
           generation: currentReadySession.generation
         ))
       }
-      self.state.application = .active(receipt: receipt)
+      setApplicationPhase(.active(receipt: receipt))
       self.state.lastAcknowledgedReceipt = receipt
       self.pendingRequest = nil
+      if advancingEpoch { locationEpoch &+= 1 }
       return nil
     case .queued:
       // .queued must not activate or acknowledge; leave applying/pending and return error
       return .receiptNotApplied
     case .failed(let code):
       // .failed must not activate; set application failed, consume pending
-      self.state.application = .failed(code)
+      setApplicationPhase(.failed(code))
       self.pendingRequest = nil
+      if advancingEpoch { locationEpoch &+= 1 }
       return .applicationFailed
     }
   }
@@ -245,9 +307,12 @@ final class LocationSessionCoordinator: ObservableObject {
     // Restore what was true before this application: the active location it began
     // over, or the earlier phase. Restoring the last receipt as active after a failure
     // claimed a location the helper had already ended (review 2026-11-01).
-    state.application = phaseBeforeApplying
-      ?? state.lastAcknowledgedReceipt.map(LocationApplicationPhase.active)
-      ?? .idle
+    setApplicationPhase(
+      phaseBeforeApplying
+        ?? state.lastAcknowledgedReceipt.map(LocationApplicationPhase.active)
+        ?? .idle
+    )
+    locationEpoch &+= 1
     return nil
   }
 
@@ -259,11 +324,25 @@ final class LocationSessionCoordinator: ObservableObject {
       return .noPendingRequest
     }
 
+    // A Clear owns the location dimension until it commits: a rejection landing
+    // mid-await must not overwrite `.clearing` with `.failed`.
+    if case .clearing = state.application {
+      return .clearingInProgress
+    }
+
     guard requestID == pendingRequest.id else {
       return .requestMismatch
     }
 
     let errorText = error.localizedDescription
+    // P0-4 (audit #12, R-14): the provider applied it; only the durable confirmation
+    // failed. The new receipt is kept and the location reads uncertain until a
+    // reconciliation confirms it, never failed and never rolled back to the old receipt.
+    if case .appliedButUnconfirmed(let receipt, _)? = error as? LocationInjectionError {
+      adoptUnconfirmedReceipt(receipt)
+      connectionLost(reason: errorText)
+      return nil
+    }
     // Connection-class rejections are not one-off failures: the channel to the
     // device is gone, so the connection becomes failed and the application
     // becomes uncertain while the last receipt is preserved (PRODUCT_REQUIREMENTS §4.2, §7.3).
@@ -278,9 +357,14 @@ final class LocationSessionCoordinator: ObservableObject {
     }
     // The phone dropped out of usbmux: connection loss by definition.
     switch error as? PersistentLocationBridge.PersistentBridgeError {
-    case .deviceNotVisible?, .localNetworkBlocked?:
+    case .deviceNotVisible?, .localNetworkBlocked?, .transportSwitchCloseUnconfirmed?:
       // Not visible, or macOS blocks the helper's local network: no path to the phone.
+      // Or a transport change could not confirm the old connection closed (P0-2): no
+      // new connection opened, and the old one may still hold the last receipt.
       connectionLost(reason: errorText)
+      if case .transportSwitchCloseUnconfirmed? = error as? PersistentLocationBridge.PersistentBridgeError {
+        previousConnectionMayHoldLocation = true
+      }
       return nil
     default:
       break
@@ -296,8 +380,9 @@ final class LocationSessionCoordinator: ObservableObject {
       connectionLost(reason: errorText)
       return nil
     }
-    self.state.application = .failed(errorText)
+    setApplicationPhase(.failed(errorText))
     self.pendingRequest = nil
+    locationEpoch &+= 1
     return nil
   }
 
@@ -342,6 +427,23 @@ final class LocationSessionCoordinator: ObservableObject {
 
   /// Signal connection ready, storing the session identity for later use.
   func connectionReady(_ session: LocationSessionIdentity) {
+    connectionReady(session, advancingEpoch: true)
+  }
+
+  /// `advancingEpoch` is false only for the session a `recover` burst rebuilds.
+  private func connectionReady(_ session: LocationSessionIdentity, advancingEpoch: Bool) {
+    if advancingEpoch {
+      // A provisional (.unresolved) ready session for the device being recovered is
+      // ordinary session establishment, not a newer generation: the burst's own
+      // establishSession re-selects the phone and the selection observer publishes
+      // exactly this. It carries no location truth, so it must not supersede the
+      // burst. Any other ready session (another device, a resolved endpoint, a held
+      // session's device) does.
+      let isProvisionalForRecoverable = session.endpointClass == .unresolved
+        && session.stableDeviceID == recoverableDeviceID
+      if !isProvisionalForRecoverable { locationEpoch &+= 1 }
+    }
+    reconnectingRecoveryID = nil
     self.currentReadySession = session
     self.state.connection = .ready(identity: session)
   }
@@ -353,8 +455,9 @@ final class LocationSessionCoordinator: ObservableObject {
   func locationEndedByStop() {
     self.pendingRequest = nil
     self.state.lastAcknowledgedReceipt = nil
-    self.state.application = .idle
+    setApplicationPhase(.idle)
     self.state.movement = .idle
+    locationEpoch &+= 1
   }
 
   /// Signal connection lost, preserving desired state.
@@ -364,6 +467,14 @@ final class LocationSessionCoordinator: ObservableObject {
   /// otherwise). A loss that moved the phase off `.clearing` mid-await wedged a Clear the
   /// helper had confirmed and let `beginApplication` past its Clear guard (live 2026-11-01).
   func connectionLost(reason: String) {
+    connectionLost(reason: reason, advancingEpoch: true)
+  }
+
+  /// `advancingEpoch` is false only for the failure a `recover` burst reports for its
+  /// own failed attempt: the burst already owns that generation.
+  private func connectionLost(reason: String, advancingEpoch: Bool) {
+    if advancingEpoch { locationEpoch &+= 1 }
+    reconnectingRecoveryID = nil
     self.previousSession = self.currentReadySession ?? self.previousSession
     self.currentReadySession = nil
     self.pendingRequest = nil
@@ -375,10 +486,10 @@ final class LocationSessionCoordinator: ObservableObject {
     }
 
     if case .clearing = self.state.application { return }
-    self.state.application = .uncertain(
+    setApplicationPhase(.uncertain(
       lastReceipt: self.state.lastAcknowledgedReceipt,
       reason: reason
-    )
+    ))
   }
 
   /// Reconnects the same stable device and reapplies the desired coordinate.
@@ -400,18 +511,28 @@ final class LocationSessionCoordinator: ObservableObject {
   ) async -> LocationSessionTransitionError? {
     guard state.desiredLocation != nil else { return .noDesiredLocation }
     guard let originalSession = previousSession else { return .noReadySession }
+    // The generation this burst owns. Every Clear, Stop, fresh apply or receipt, newer
+    // ready session, loss or adopted session bumps `locationEpoch`; a completion that
+    // lands after that belongs to the newer generation and must not be overwritten by
+    // this burst's failure finish. The burst claims a fresh generation itself so a
+    // second recover supersedes the first even with no transition between them.
+    locationEpoch &+= 1
+    let epoch = locationEpoch
+    recoverySerial &+= 1
+    let burstID = recoverySerial
     guard strategy.maxAttempts > 0 else {
-      finishRecoveryFailure(reason: "Recovery exhausted")
+      finishRecoveryFailure(reason: "Recovery exhausted", epoch: epoch, burstID: burstID)
       return .recoveryExhausted
     }
 
     for attempt in 1...strategy.maxAttempts {
-      if Task.isCancelled {
-        finishRecoveryFailure(reason: "Recovery cancelled")
+      if Task.isCancelled || epoch != locationEpoch {
+        finishRecoveryFailure(reason: "Recovery cancelled", epoch: epoch, burstID: burstID)
         return .recoveryCancelled
       }
 
       beginRecovery(attempt: attempt)
+      reconnectingRecoveryID = burstID
 
       do {
         let previous = previousSession ?? originalSession
@@ -419,6 +540,7 @@ final class LocationSessionCoordinator: ObservableObject {
         // A burst cancelled while it was rebuilding the session (Clear, Stop, Reconnect,
         // Move) must not send the location afterwards.
         try Task.checkCancellation()
+        guard epoch == locationEpoch else { throw CancellationError() }
         guard candidate.stableDeviceID == originalSession.stableDeviceID else {
           throw LocationSessionTransitionError.stableDeviceMismatch
         }
@@ -429,12 +551,15 @@ final class LocationSessionCoordinator: ObservableObject {
           try await prepareSession(candidate)
           // Clear, Stop, Reconnect or Move during the preparation: send nothing.
           try Task.checkCancellation()
+          guard epoch == locationEpoch else { throw CancellationError() }
         }
 
-        connectionReady(candidate)
-        let request = try beginApplication()
+        connectionReady(candidate, advancingEpoch: false)
+        let request = try beginApplication(advancingEpoch: false)
         let receipt = try await injector.apply(request)
-        if let transitionError = accept(receipt) {
+        try Task.checkCancellation()
+        guard epoch == locationEpoch else { throw CancellationError() }
+        if let transitionError = accept(receipt, advancingEpoch: false) {
           throw transitionError
         }
 
@@ -446,16 +571,35 @@ final class LocationSessionCoordinator: ObservableObject {
         }
         return nil
       } catch is CancellationError {
-        finishRecoveryFailure(reason: "Recovery cancelled")
+        finishRecoveryFailure(reason: "Recovery cancelled", epoch: epoch, burstID: burstID)
         return .recoveryCancelled
       } catch {
+        guard epoch == locationEpoch else {
+          // Superseded while this attempt was out: whoever bumped the generation owns
+          // what happens next. finishRecoveryFailure repairs only a `.reconnecting`
+          // this burst published, then drops the stale completion.
+          finishRecoveryFailure(reason: "Recovery cancelled", epoch: epoch, burstID: burstID)
+          return .recoveryCancelled
+        }
+        if case .appliedButUnconfirmed(let receipt, _)? = error as? LocationInjectionError {
+          adoptUnconfirmedReceipt(receipt)
+        }
         if currentReadySession != nil {
-          connectionLost(reason: error.localizedDescription)
+          connectionLost(reason: error.localizedDescription, advancingEpoch: false)
         } else {
-          state.application = .uncertain(
+          setApplicationPhase(.uncertain(
             lastReceipt: state.lastAcknowledgedReceipt,
             reason: error.localizedDescription
-          )
+          ))
+        }
+        // P0-3: the helper could not confirm the old connection closed before a
+        // transport change (P0-2). Any further attempt, over either transport, could open
+        // a replacement next to a connection that may still hold the location: end the
+        // burst now. The last receipt stays; the location reads uncertain.
+        if case .transportSwitchCloseUnconfirmed? = error as? PersistentLocationBridge.PersistentBridgeError {
+          finishRecoveryFailure(reason: error.localizedDescription, epoch: epoch, burstID: burstID)
+          previousConnectionMayHoldLocation = true
+          return .transportCloseUnconfirmed
         }
       }
 
@@ -463,7 +607,7 @@ final class LocationSessionCoordinator: ObservableObject {
       do {
         try await sleeper.sleep(seconds: strategy.delayForAttempt(attempt))
       } catch {
-        finishRecoveryFailure(reason: "Recovery cancelled")
+        finishRecoveryFailure(reason: "Recovery cancelled", epoch: epoch, burstID: burstID)
         return .recoveryCancelled
       }
     }
@@ -471,23 +615,38 @@ final class LocationSessionCoordinator: ObservableObject {
     // A burst cancelled while its last helper command was out (Move, Reconnect, Clear,
     // Quit) did not run out of attempts: whoever cancelled it owns what happens next, so
     // it must not re-arm automatic reconnect behind them.
-    if Task.isCancelled {
-      finishRecoveryFailure(reason: "Recovery cancelled")
+    if Task.isCancelled || epoch != locationEpoch {
+      finishRecoveryFailure(reason: "Recovery cancelled", epoch: epoch, burstID: burstID)
       return .recoveryCancelled
     }
-    finishRecoveryFailure(reason: "Recovery exhausted")
+    finishRecoveryFailure(reason: "Recovery exhausted", epoch: epoch, burstID: burstID)
     return .recoveryExhausted
   }
 
-  private func finishRecoveryFailure(reason: String) {
+  /// Reports a burst's terminal failure — but only while the burst still owns the
+  /// location dimension (`epoch == locationEpoch`). A Clear, Stop, fresh apply or newer
+  /// session published meanwhile keeps its state. The one exception is a `.reconnecting`
+  /// this same burst published: nothing else is reconnecting, so it is failed honestly
+  /// rather than left claiming a live retry loop.
+  private func finishRecoveryFailure(reason: String, epoch: UInt64, burstID: UInt64) {
+    guard epoch == locationEpoch else {
+      if reconnectingRecoveryID == burstID, case .reconnecting = state.connection {
+        state.connection = .failed(reason)
+        connectionFailureEpoch &+= 1
+        reconnectingRecoveryID = nil
+      }
+      return
+    }
+    reconnectingRecoveryID = nil
     currentReadySession = nil
     pendingRequest = nil
     state.connection = .failed(reason)
     connectionFailureEpoch &+= 1
-    state.application = .uncertain(
+    setApplicationPhase(.uncertain(
       lastReceipt: state.lastAcknowledgedReceipt,
       reason: reason
-    )
+    ))
+    locationEpoch &+= 1
   }
 
   /// Begin recovery with exact attempt number.
@@ -526,11 +685,13 @@ final class LocationSessionCoordinator: ObservableObject {
     previousSession = nil
     pendingRequest = nil
     selectedMode = .teleport
+    reconnectingRecoveryID = nil
     state.connection = .ready(identity: identity)
     state.desiredLocation = receipt.coordinate
     state.lastAcknowledgedReceipt = receipt
-    state.application = .active(receipt: receipt)
+    setApplicationPhase(.active(receipt: receipt))
     state.movement = .idle
+    locationEpoch &+= 1
     return nil
   }
 
@@ -557,7 +718,12 @@ final class LocationSessionCoordinator: ObservableObject {
       return .clearUnavailable
     }
 
-    self.state.application = .clearing
+    // The pending application is superseded by the Clear: its receipt must not
+    // activate afterwards, and a later `accept`/`reject` finds nothing to consume.
+    self.pendingRequest = nil
+    self.phaseBeforeApplying = nil
+    setApplicationPhase(.clearing)
+    locationEpoch &+= 1
 
     do {
       let target = LocationInjectionTarget(
@@ -572,10 +738,23 @@ final class LocationSessionCoordinator: ObservableObject {
       // stays `.clearing` for the caller, which asks the helper and commits with
       // `commitConfirmedClear`, `commitClearWithoutHeldSession` or `failClear`.
       return .noHeldSession
+    } catch LocationInjectionError.clearedButUnconfirmed(let reason) {
+      // P0-4: the provider ended the session; only the durable confirmation failed.
+      // Nothing is held or desired; the location is uncertain, and Move is not blocked.
+      commitClearWithoutHeldSession(reason: reason)
+      return .clearUnconfirmed
     } catch {
       failClear(reason: error.localizedDescription)
       return .clearFailed
     }
+  }
+
+  /// P0-4: a receipt the provider acknowledged whose durable confirmation failed is the
+  /// last thing the phone was told: it replaces the older receipt.
+  private func adoptUnconfirmedReceipt(_ receipt: LocationInjectionReceipt?) {
+    guard let receipt else { return }
+    state.lastAcknowledgedReceipt = receipt
+    state.desiredLocation = receipt.coordinate
   }
 
   /// The device holds no simulated location (a Clear the injector or the helper
@@ -584,9 +763,10 @@ final class LocationSessionCoordinator: ObservableObject {
     self.state.desiredLocation = nil
     self.state.lastAcknowledgedReceipt = nil
     self.state.heldWhileApplying = nil
-    self.state.application = .idle
+    setApplicationPhase(.idle)
     self.pendingRequest = nil
     self.phaseBeforeApplying = nil
+    locationEpoch &+= 1
   }
 
   /// A Clear of a session this Mac never held, after the helper confirmed it holds no
@@ -598,13 +778,15 @@ final class LocationSessionCoordinator: ObservableObject {
     self.state.desiredLocation = nil
     self.state.lastAcknowledgedReceipt = nil
     self.state.heldWhileApplying = nil
-    self.state.application = .uncertain(lastReceipt: nil, reason: reason)
+    setApplicationPhase(.uncertain(lastReceipt: nil, reason: reason))
     self.pendingRequest = nil
     self.phaseBeforeApplying = nil
+    locationEpoch &+= 1
   }
 
   /// A Clear that did not complete: desired, receipt, connection and movement stay.
   func failClear(reason: String) {
-    self.state.application = .failed(reason)
+    setApplicationPhase(.failed(reason))
+    locationEpoch &+= 1
   }
 }

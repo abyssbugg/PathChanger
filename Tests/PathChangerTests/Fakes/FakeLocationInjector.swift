@@ -23,6 +23,7 @@ actor FakeLocationInjector: LocationInjecting {
     private var eventContinuations: [AsyncStream<LocationBridgeEvent>.Continuation] = []
     private var callLog: [Call] = []
     private var shouldFailClear = false
+    private var clearError: Error?
     private var shouldBlockClear = false
     private var clearEntered = false
     private var clearEnteredWaiters: [CheckedContinuation<Void, Never>] = []
@@ -55,6 +56,7 @@ actor FakeLocationInjector: LocationInjecting {
             await withCheckedContinuation { clearReleaseContinuation = $0 }
         }
         if shouldFailClear { throw FakeError.clearFailed }
+        if let clearError { throw clearError }
     }
 
     func events() async -> AsyncStream<LocationBridgeEvent> {
@@ -107,6 +109,11 @@ actor FakeLocationInjector: LocationInjecting {
         ))
     }
 
+    /// A provider failure that is not a connection loss: the coordinator records it as a
+    /// one-off `.failed` (P2-5). Model a lost connection with `failNextApplication(with:)`
+    /// and a connection-class `LocationInjectionError` instead.
+    static let genericFailureCode = "generic provider failure"
+
     func failNextApplication(code: String) {
         guard !pendingApplications.isEmpty else { return }
         let pending = pendingApplications.removeFirst()
@@ -139,6 +146,8 @@ actor FakeLocationInjector: LocationInjecting {
 
     func setShouldFailClear(_ value: Bool) { shouldFailClear = value }
     func setShouldBlockClear(_ value: Bool) { shouldBlockClear = value }
+    /// Clear throws this error (after the call is logged), until set to nil.
+    func setClearError(_ error: Error?) { clearError = error }
     func setApplicationCancellationObserver(_ observer: (@Sendable () -> Void)?) {
         applicationCancellationObserver = observer
     }

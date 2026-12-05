@@ -79,6 +79,25 @@ final class MoveDisabledReasonTests: XCTestCase {
         XCTAssertFalse(jaLine.contains("クリア"), jaLine)
         XCTAssertFalse(jaLine.contains("完了しませんでした"), jaLine)
     }
+
+    // FixA-d/e: Quit Without Clearing only on the first button; Cancel / Escape keep the app open.
+    func testQuitNotSentChoiceKeepsTheAppOpenUnlessQuitWithoutClearingIsChosen() {
+        XCTAssertEqual(QuitNotSentChoice.resolve(.alertFirstButtonReturn), .quitWithoutClearing)
+        XCTAssertEqual(QuitNotSentChoice.resolve(.alertSecondButtonReturn), .cancel)
+        XCTAssertEqual(QuitNotSentChoice.resolve(.abort), .cancel)
+        XCTAssertEqual(QuitNotSentChoice.resolve(.stop), .cancel)
+    }
+
+    // F3-T9: the owner-approved C1 text, exact (en + ja).
+    func testTheClearConnectionNotLiveTextIsTheApprovedWording() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let english = try String(contentsOf: root.appendingPathComponent("PathChanger/Resources/en.lproj/Localizable.strings"), encoding: .utf8)
+        let japanese = try String(contentsOf: root.appendingPathComponent("PathChanger/Resources/ja.lproj/Localizable.strings"), encoding: .utf8)
+        XCTAssertTrue(english.contains("\"clear.connectionNotLive.status\" = \"PathChanger could not confirm that the phone ended the spoofed location. Reconnect and press Clear again.\";"))
+        XCTAssertTrue(japanese.contains("\"clear.connectionNotLive.status\" = \"PathChanger は iPhone で模擬位置情報が終了したことを確認できませんでした。再接続してから、もう一度「Clear」を押してください。\";"))
+    }
+
 }
 
 // MARK: - Device Chrome Reachability Text Tests
@@ -581,28 +600,17 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertLessThanOrEqual(timeout, 60.0)
     }
 
-    func testDefaultTunnelTimeout() {
-        let settings = AppSettings.shared
-        let timeout = settings.tunnelTimeout
-
-        // Should be within valid range
-        XCTAssertGreaterThan(timeout, 0)
-        XCTAssertLessThanOrEqual(timeout, 120.0)
-    }
-
     func testResetToDefaults() {
         let settings = AppSettings.shared
 
         // Modify values
         settings.commandTimeout = 5.0
-        settings.tunnelTimeout = 10.0
 
         // Reset
         settings.resetToDefaults()
 
         // Should be reset to defaults
         XCTAssertEqual(settings.commandTimeout, AppConstants.Timeout.defaultCommandTimeout)
-        XCTAssertEqual(settings.tunnelTimeout, AppConstants.Timeout.defaultTunnelTimeout)
     }
 }
 
@@ -637,16 +645,6 @@ final class LegacyLocationSemanticsPresentationTests: XCTestCase {
         XCTAssertFalse(action.contains("stageLocation"))
     }
 
-    func testQuietBackpressureStatusIsGuarded() throws {
-        let source = try sourceFile("PathChanger/Core/StateManagers/SimulationStateManager.swift")
-        let start = try XCTUnwrap(source.range(of: "if case .rateLimited = error"))
-        let suffix = source[start.lowerBound...]
-        let end = try XCTUnwrap(suffix.range(of: "errorHandler.handle(error"))
-        let rateLimitedBlock = String(suffix[..<end.lowerBound])
-
-        XCTAssertTrue(rateLimitedBlock.contains("if !quiet {\n                    onStatusMessage?(\"Location update rejected by adapter backpressure\")"))
-    }
-
     func testLiveStatusMetricsExposeLocalizedLabelsAndValues() throws {
         let source = try sourceFile("PathChanger/UI/ContentView.swift")
         let metrics = ["connection", "application", "movement", "coordinate"]
@@ -672,7 +670,7 @@ final class LegacyLocationSemanticsPresentationTests: XCTestCase {
         XCTAssertTrue(content.contains(".init(titleKey: \"location.status.domain.application\""), "a separate application cell")
         XCTAssertTrue(content.contains(".init(titleKey: \"location.status.domain.movement\""), "a separate movement cell")
         XCTAssertFalse(chrome.contains("Circle().fill(Color(hex: 0xE8695E))"))
-        XCTAssertTrue(chrome.contains(".frame(height: 56)"))
+        XCTAssertTrue(chrome.contains(".frame(height: WindowChrome.titleBarHeight)"))
     }
 
     func testNoDeviceChromeDisablesUnavailableActions() throws {
@@ -720,7 +718,7 @@ final class LegacyLocationSemanticsPresentationTests: XCTestCase {
         XCTAssertTrue(source.contains("location.teleport.targetHint"))
         XCTAssertTrue(source.contains("ContentHuggingLayout {"), "the card's content scrolls inside a height ceiling")
         XCTAssertFalse(Self.cardBodyReintroducesFixedSize(source), "fixedSize pushed the footer out of the window")
-        XCTAssertTrue(try sourceFile("PathChanger/UI/ContentView.swift").contains(".padding(ModeContextCard.placementInsets)"))
+        XCTAssertTrue(try sourceFile("PathChanger/UI/ContentView.swift").contains(".modeCardPlacement()") && sourceFile("PathChanger/UI/DesignSystem.swift").contains(".padding(ModeContextCard.placementInsets)"), "the card is placed with placementInsets (UI-005)")
         XCTAssertFalse(source.contains(".frame(maxHeight: 560)"))
     }
 
@@ -815,7 +813,6 @@ final class LegacyLocationSemanticsPresentationTests: XCTestCase {
         XCTAssertTrue(selector.contains("minHeight: 44"))
         XCTAssertTrue(selector.contains("accessibilityLabel(mode.localizedLabel)"))
         XCTAssertTrue(selector.contains("accessibilityValue"))
-        XCTAssertTrue(selector.contains("location.savedHistory"))
         XCTAssertTrue(design.contains("static let accentInk"))
         XCTAssertTrue(card.contains("foregroundStyle(canMove ? Organic.accentInk : Organic.neutral700)"))
     }
@@ -1287,8 +1284,8 @@ final class MapPreferenceSharingTests: XCTestCase {
         let settings = try Self.source("OrganicSettingsSheet.swift")
         XCTAssertFalse(settings.contains("\"Basemap\""))
         XCTAssertFalse(settings.contains("showStreetLabels"))
-        let oldWindow = try Self.source("SettingsView.swift")
-        XCTAssertFalse(oldWindow.contains("defaultMapStyle"))
+        let movedSections = try Self.source("SettingsPanelSections.swift")
+        XCTAssertFalse(movedSections.contains("defaultMapStyle"))
     }
 
     /// Satellite imagery has no traffic or place layers: Settings says why the switch is off.
@@ -1361,5 +1358,87 @@ final class SettingsPresentationTests: XCTestCase {
         XCTAssertEqual(tall.height, OrganicSettingsSheet.panelMaxHeight, "a tall window does not stretch the panel")
         let narrow = OrganicSettingsSheet.panelMaxSize(in: CGSize(width: 560, height: 500))
         XCTAssertEqual(narrow.width, 560 - 2 * OrganicSettingsSheet.windowMargin, "a narrow window keeps the margin")
+    }
+}
+
+/// G5 U3: the Stop latch's Move reason (C3/W1/W2), the pill's unconfirmed Stop and bounded Retry
+/// (H6/W3), and Stop Reconnecting asking first (H5). English is the spec of record.
+final class LatchPresentationTests: XCTestCase {
+    private let w1 = "Stop requested — disconnection not confirmed. Start the tunnel again before moving."
+    private let w2 = "Move is unavailable while the tunnel is stopped by request."
+
+    func testTheStopLatchIsTheMoveReasonWithItsSubtitle() {
+        let reason = MoveDisabledReason.select(
+            canMove: false, hasDevice: true, clearBlock: nil, canStartSimulation: true, mode: .teleport, stopLatch: true)
+        XCTAssertEqual(reason, .stopLatch)
+        XCTAssertEqual(reason?.text, w1)
+        XCTAssertEqual(reason?.subtitle, w2)
+        XCTAssertEqual(MoveDisabledReason.select(
+            canMove: false, hasDevice: false, clearBlock: .clearInProgress, canStartSimulation: false, mode: .route,
+            stopLatch: true), .stopLatch, "the latch is named before any other reason")
+        XCTAssertNil(MoveDisabledReason.select(
+            canMove: true, hasDevice: true, clearBlock: nil, canStartSimulation: true, mode: .teleport, stopLatch: true))
+        XCTAssertNil(MoveDisabledReason.selectLocation.subtitle)
+    }
+
+    // GUI finding 1: W1 only when the disconnect is genuinely unconfirmed; otherwise the neutral W1n, with W2 either way.
+    func testALatchedStopWithoutAnUnconfirmedOutcomeUsesTheNeutralReason() {
+        let neutral = MoveDisabledReason.select(
+            canMove: false, hasDevice: true, clearBlock: nil, canStartSimulation: true, mode: .teleport,
+            stopLatch: true, stopLatchUnconfirmed: false)
+        XCTAssertEqual(neutral, .stopLatchNeutral)
+        XCTAssertEqual(neutral?.text, "Tunnel stopped by request. Start the tunnel again before moving.")
+        XCTAssertEqual(neutral?.subtitle, w2)
+        let unconfirmed = MoveDisabledReason.select(
+            canMove: false, hasDevice: true, clearBlock: nil, canStartSimulation: true, mode: .teleport,
+            stopLatch: true, stopLatchUnconfirmed: true)
+        XCTAssertEqual(unconfirmed, .stopLatch)
+        XCTAssertEqual(unconfirmed?.text, w1)
+        XCTAssertEqual(unconfirmed?.subtitle, w2)
+    }
+
+    func testTheJapaneseNeutralLatchReasonIsTheApprovedText() throws {
+        let path = try XCTUnwrap(Bundle(for: AppState.self).path(forResource: "ja", ofType: "lproj"))
+        let ja = try XCTUnwrap(Bundle(path: path))
+        XCTAssertEqual(ja.localizedString(forKey: "location.action.disabled.stopLatchNeutral", value: nil, table: nil),
+                       "トンネルは要求により停止しています。移動する前にトンネルを再度開始してください。")
+    }
+
+    func testThePillReportsAnUnconfirmedStopAndOffersABoundedRetry() {
+        func pill(unconfirmed: Bool, remaining: Int) -> TunnelPillModel {
+            TunnelPillModel.resolve(
+                isRunning: false, requiresLocationQuitDecision: false, isWaitingForDevice: false, isStarting: false,
+                isError: false, isAutoReconnecting: false, hasSelectedDevice: true,
+                stopUnconfirmed: unconfirmed, retryRemaining: remaining, retryBudget: 3)
+        }
+        XCTAssertEqual(pill(unconfirmed: true, remaining: 2).statusText, "Stop requested — disconnection not confirmed.")
+        XCTAssertTrue(pill(unconfirmed: true, remaining: 2).showsRetryDisconnect)
+        XCTAssertEqual(pill(unconfirmed: true, remaining: 2).retryDisconnectTitle, "Retry disconnect (2 of 3 remaining)")
+        XCTAssertEqual(pill(unconfirmed: true, remaining: 0).statusText, "Stop requested — disconnection not confirmed.",
+                       "at zero the text stays")
+        XCTAssertFalse(pill(unconfirmed: true, remaining: 0).showsRetryDisconnect, "at zero Retry is hidden")
+        XCTAssertNil(pill(unconfirmed: true, remaining: 0).retryDisconnectTitle)
+        XCTAssertEqual(pill(unconfirmed: false, remaining: 3).statusText, "Tunnel off")
+        XCTAssertFalse(pill(unconfirmed: false, remaining: 3).showsRetryDisconnect)
+    }
+
+    func testStopReconnectingAsksFirstOnlyWhenItWouldEndAHeldLocation() {
+        XCTAssertEqual(TunnelPillAction.resolve(
+            isRunning: false, requiresLocationQuitDecision: true, isWaitingForDevice: false, isStarting: false,
+            isAutoReconnecting: true), .confirmStopReconnecting)
+        XCTAssertEqual(TunnelPillAction.resolve(
+            isRunning: false, requiresLocationQuitDecision: false, isWaitingForDevice: false, isStarting: false,
+            isAutoReconnecting: true), .stopReconnecting)
+    }
+
+    func testTheJapaneseWordingIsTheApprovedText() throws {
+        let path = try XCTUnwrap(Bundle(for: AppState.self).path(forResource: "ja", ofType: "lproj"))
+        let ja = try XCTUnwrap(Bundle(path: path))
+        XCTAssertEqual(ja.localizedString(forKey: "location.action.disabled.stopLatch", value: nil, table: nil),
+                       "停止が要求されました — 切断は未確認です。移動する前にトンネルを再度開始してください。")
+        XCTAssertEqual(ja.localizedString(forKey: "location.action.disabled.stopLatch.subtitle", value: nil, table: nil),
+                       "トンネルが要求により停止している間、移動は利用できません。")
+        XCTAssertEqual(String(format: ja.localizedString(forKey: "tunnel.retryDisconnect.remaining", value: nil, table: nil), 2, 3),
+                       "切断を再試行（残り 2/3）")
     }
 }

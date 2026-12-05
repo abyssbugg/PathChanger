@@ -5,171 +5,399 @@ on:
     types: [published]
 
 env:
+  # CI-1: GitHub retired macos-14 on 2026-11-02 (jobs were cancelled before start).
+  # Pin one GA Xcode on the xcode-27 Apple Silicon image so an image default change
+  # can never silently change the toolchain.
+  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
   APP_NAME: PathChanger
+  SPARKLE_VERSION: "2.8.1"
+  # SHA-256 of the official Sparkle-2.8.1.tar.xz release asset
+  # (https://github.com/sparkle-project/Sparkle/releases/download/2.8.1/Sparkle-2.8.1.tar.xz).
+  # Verified 2026-11-23 against the published archive; the download step fails
+  # closed on any mismatch (F-04).
+  SPARKLE_SHA256: "5cddb7695674ef7704268f38eccaee80e3accbf19e61c1689efff5b6116d85be"
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
   build-and-release:
     name: Build, Package & Release
-    runs-on: macos-14
-    
+    runs-on: xcode-27
+
     permissions:
       contents: write
-    
+
     steps:
     - name: Checkout
       env:
         GITHUB_TOKEN: ${{ github.token }}
       run: |
+        set -euo pipefail
         git init "$GITHUB_WORKSPACE"
         git -C "$GITHUB_WORKSPACE" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
         git -C "$GITHUB_WORKSPACE" config gc.auto 0
         git -C "$GITHUB_WORKSPACE" config advice.detachedHead false
         git config --global --add safe.directory "$GITHUB_WORKSPACE"
+        # F-04: credentials travel via GIT_CONFIG_* environment, never -c argv
+        # (argv is visible in `ps` to any process on the runner).
         AUTH_HEADER=$(printf "x-access-token:%s" "$GITHUB_TOKEN" | base64 | tr -d '\n')
-        git -C "$GITHUB_WORKSPACE" -c http.https://github.com/.extraheader="AUTHORIZATION: basic ${AUTH_HEADER}" fetch --no-tags --prune --depth=1 origin "$GITHUB_SHA"
+        export GIT_CONFIG_COUNT=1
+        export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+        export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${AUTH_HEADER}"
+        git -C "$GITHUB_WORKSPACE" fetch --no-tags --prune --depth=1 origin "$GITHUB_SHA"
         git -C "$GITHUB_WORKSPACE" checkout --force FETCH_HEAD
+        unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 AUTH_HEADER
 
     - name: Toolchain Diagnostics
       run: |
+        set -euo pipefail
         xcodebuild -version
         xcode-select -p
         swift --version
-        
-    - name: Install Dependencies
+        xcrun notarytool --version
+
+    - name: Validate Release Configuration
       run: |
-        brew install create-dmg
-        
+        set -euo pipefail
+        chmod +x scripts/validate-release-config.sh scripts/validate-w1-convergence-lock.sh
+        scripts/validate-release-config.sh
+        scripts/validate-w1-convergence-lock.sh
+        python3 scripts/validate-xcode-wrapper.py
+
+    - name: Validate Release Inputs
+      id: version
+      env:
+        RELEASE_TAG: ${{ github.ref_name }}
+      run: |
+        set -euo pipefail
+        [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+          echo "Release tag must use vMAJOR.MINOR.PATCH format: $RELEASE_TAG" >&2
+          exit 1
+        }
+
+        VERSION="${RELEASE_TAG#v}"
+        PLIST_VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Resources/Info.plist)
+        BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" Resources/Info.plist)
+
+        [ "$VERSION" = "$PLIST_VERSION" ] || {
+          echo "Release tag version ($VERSION) does not match Info.plist ($PLIST_VERSION)" >&2
+          exit 1
+        }
+        [[ "$BUILD" =~ ^[0-9]+$ ]] || {
+          echo "CFBundleVersion must be numeric: $BUILD" >&2
+          exit 1
+        }
+
+        echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+        echo "build=$BUILD" >> "$GITHUB_OUTPUT"
+        echo "Version: $VERSION, Build: $BUILD"
+
+    # P1-1: Sparkle offers an update only when its build number is greater than
+    # the installed one. Refuse a build number that is not greater than every
+    # build already published in a release appcast, before anything is signed
+    # or built. The new release is already "latest" here, so the check reads
+    # each earlier release's appcast.xml asset, not the feed URL.
+    - name: Check Build Against Published Appcasts
+      env:
+        GH_TOKEN: ${{ github.token }}
+        BUILD: ${{ steps.version.outputs.build }}
+        # The owner sets this repository variable to "true" for the first
+        # release only; the check refuses it once any appcast is published.
+        ALLOW_FIRST_RELEASE: ${{ vars.SPARKLE_ALLOW_FIRST_RELEASE }}
+      run: |
+        set -euo pipefail
+        first_release=()
+        if [ "${ALLOW_FIRST_RELEASE:-}" = "true" ]; then
+          first_release=(--allow-first-release)
+        fi
+        python3 scripts/check_sparkle_build.py \
+          --repo "$GITHUB_REPOSITORY" \
+          --current-tag "$GITHUB_REF_NAME" \
+          --build "$BUILD" \
+          --info-plist Resources/Info.plist \
+          ${first_release[@]+"${first_release[@]}"}
+
+    - name: Validate Release Secrets
+      env:
+        MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+        MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        MACOS_DEVELOPER_ID_APPLICATION: ${{ secrets.MACOS_DEVELOPER_ID_APPLICATION }}
+        APPLE_ID: ${{ secrets.APPLE_ID }}
+        APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+      run: |
+        set -euo pipefail
+        # F-02: fail closed. A release must never publish unsigned/ad-hoc —
+        # every credential required for a signed, notarized, Sparkle-signed
+        # artifact is mandatory before any build work starts.
+        required=(
+          MACOS_CERTIFICATE_P12_BASE64
+          MACOS_CERTIFICATE_PASSWORD
+          MACOS_DEVELOPER_ID_APPLICATION
+          APPLE_ID
+          APPLE_TEAM_ID
+          APPLE_APP_SPECIFIC_PASSWORD
+          SPARKLE_PRIVATE_KEY
+        )
+        for name in "${required[@]}"; do
+          if [ -z "${!name}" ]; then
+            echo "Required release secret is missing: $name" >&2
+            exit 1
+          fi
+        done
+
+    - name: Import Developer ID Certificate
+      env:
+        MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+        MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+      run: |
+        set -euo pipefail
+        KEYCHAIN_PATH="$RUNNER_TEMP/pathchanger-signing.keychain-db"
+        CERTIFICATE_PATH="$RUNNER_TEMP/developer-id-application.p12"
+        trap 'rm -f "$CERTIFICATE_PATH"' EXIT
+
+        # F-04: keychain password is randomly generated per run — never the
+        # predictable run_id-run_attempt pair.
+        KEYCHAIN_PASSWORD="$(openssl rand -hex 16)"
+
+        printf "%s" "$MACOS_CERTIFICATE_P12_BASE64" | base64 --decode > "$CERTIFICATE_PATH"
+        security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+        security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+        security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+        # F-04: no -A (any-application) ACL — access is granted only through the
+        # specific partition list below.
+        security import "$CERTIFICATE_PATH" -P "$MACOS_CERTIFICATE_PASSWORD" -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+        security list-keychains -d user -s "$KEYCHAIN_PATH"
+        security default-keychain -d user -s "$KEYCHAIN_PATH"
+        security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+        security find-identity -v -p codesigning "$KEYCHAIN_PATH"
+
+        echo "SIGNING_KEYCHAIN_PATH=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
+        rm -f "$CERTIFICATE_PATH"
+        trap - EXIT
+
     - name: Setup Sparkle
       run: |
-        # Download Sparkle tools matching the SwiftPM dependency family
-        SPARKLE_VERSION="2.8.1"
-        curl --fail --location --retry 3 -o sparkle.tar.xz "https://github.com/sparkle-project/Sparkle/releases/download/${SPARKLE_VERSION}/Sparkle-${SPARKLE_VERSION}.tar.xz"
+        set -euo pipefail
+        # F-04: pinned SHA-256 verified before extraction — the tools that sign
+        # the update payload must themselves be authenticated.
+        curl --fail --location --retry 3 -o sparkle.tar.xz \
+          "https://github.com/sparkle-project/Sparkle/releases/download/${SPARKLE_VERSION}/Sparkle-${SPARKLE_VERSION}.tar.xz"
+        echo "${SPARKLE_SHA256}  sparkle.tar.xz" | shasum -a 256 -c -
         mkdir -p sparkle-tools
         tar -xf sparkle.tar.xz -C sparkle-tools
-        echo "$(pwd)/sparkle-tools/bin" >> $GITHUB_PATH
-        
-    - name: Get Version Info
-      id: version
-      run: |
-        VERSION="${GITHUB_REF_NAME#v}"
-        echo "version=$VERSION" >> $GITHUB_OUTPUT
-        
-        # Extract build number from Info.plist
-        BUILD=$(/usr/libexec/PlistBuddy -c "Print CFBundleVersion" Resources/Info.plist)
-        echo "build=$BUILD" >> $GITHUB_OUTPUT
-        
-        echo "Version: $VERSION, Build: $BUILD"
-        
+        test -x "sparkle-tools/bin/sign_update"
+
     - name: Resolve Dependencies
-      run: swift package resolve
+      run: |
+        set -euo pipefail
+        swift package resolve
 
     - name: Build Release
-      run: swift build -c release
-      
-    - name: Create App Bundle
       run: |
-        # Use existing build script with ad-hoc signing
+        set -euo pipefail
+        swift build -c release
+
+    - name: Verify Release Architecture
+      # D9 (owner, 2026-11-30): v1 ships for Apple Silicon only. Fail before
+      # anything is signed unless the built executable is exactly arm64.
+      run: |
+        set -euo pipefail
+        EXE="$(swift build -c release --show-bin-path)/PathChanger"
+        if [ ! -f "$EXE" ]; then
+          echo "::error::Built executable not found at $EXE"
+          exit 1
+        fi
+        archs="$(lipo -archs "$EXE")"
+        if [ "$archs" != "arm64" ]; then
+          echo "::error::Release executable architectures are '$archs'; v1 ships for Apple Silicon only (arm64)"
+          exit 1
+        fi
+        echo "Release executable architecture: $archs"
+
+    - name: Create Signed App Bundle
+      env:
+        MACOS_DEVELOPER_ID_APPLICATION: ${{ secrets.MACOS_DEVELOPER_ID_APPLICATION }}
+      run: |
+        set -euo pipefail
         chmod +x build-app-bundle.sh
-        ./build-app-bundle.sh
-        
+        APP_BUNDLE_BUILD_ROOT="${RUNNER_TEMP}/pathchanger-app-build"
+        # F-03/F-02: production signing is mandatory — REQUIRE_PRODUCTION_SIGNING=1
+        # makes build-app-bundle.sh reject ad-hoc/empty identities and unsuppressed
+        # signing failures.
+        REQUIRE_PRODUCTION_SIGNING=1 BUILD_CONFIGURATION=release \
+          APP_BUNDLE_BUILD_ROOT="$APP_BUNDLE_BUILD_ROOT" \
+          ./build-app-bundle.sh "$MACOS_DEVELOPER_ID_APPLICATION"
+        echo "APP_BUNDLE_BUILD_ROOT=$APP_BUNDLE_BUILD_ROOT" >> "$GITHUB_ENV"
+
+    - name: Verify App Bundle Hygiene
+      run: |
+        set -euo pipefail
+        APP="${APP_BUNDLE_BUILD_ROOT}/PathChanger.app"
+        SPARKLE="${APP}/Contents/Frameworks/Sparkle.framework"
+        EXECUTABLE="${APP}/Contents/MacOS/PathChanger"
+
+        test -d "$APP"
+        test -d "$SPARKLE"
+        test -x "$EXECUTABLE"
+        codesign --verify --deep --strict --verbose=2 "$APP"
+        codesign --verify --deep --strict --verbose=2 "$SPARKLE"
+        codesign -dv "$APP" 2>&1 | grep -q "runtime"
+        otool -L "$EXECUTABLE" | grep -q "@rpath/Sparkle.framework"
+
+        if xattr -lr "$APP" 2>/dev/null | grep -E 'com\.apple\.(FinderInfo|ResourceFork|provenance|fileprovider\.fpfs#P)'; then
+          echo "Forbidden extended attributes remain in CI app bundle" >&2
+          exit 1
+        fi
+
     - name: Create DMG
       run: |
+        set -euo pipefail
         VERSION="${{ steps.version.outputs.version }}"
-        
-        # Create DMG with create-dmg (may fail if icon missing, fallback below)
-        create-dmg \
-          --volname "PathChanger" \
-          --window-pos 200 120 \
-          --window-size 600 400 \
-          --icon-size 100 \
-          --icon "PathChanger.app" 150 185 \
-          --hide-extension "PathChanger.app" \
-          --app-drop-link 450 185 \
-          --no-internet-enable \
-          "build/PathChanger-${VERSION}.dmg" \
-          "build/PathChanger.app" || true
-          
-        # Fallback to simple DMG if create-dmg fails
-        if [ ! -f "build/PathChanger-${VERSION}.dmg" ]; then
-          hdiutil create -volname "PathChanger" \
-            -srcfolder "build/PathChanger.app" \
-            -ov -format UDZO \
-            "build/PathChanger-${VERSION}.dmg"
+        DMG_PATH="build/PathChanger-${VERSION}.dmg"
+
+        mkdir -p build
+        rm -f "$DMG_PATH"
+        # F-04: hdiutil is used directly (as release-validation.yml does);
+        # the unpinned `brew install create-dmg` dependency is gone.
+        hdiutil create \
+          -volname "PathChanger" \
+          -srcfolder "${APP_BUNDLE_BUILD_ROOT}/PathChanger.app" \
+          -ov \
+          -format UDZO \
+          "$DMG_PATH"
+
+        test -s "$DMG_PATH"
+        xattr -c "$DMG_PATH"
+        hdiutil verify "$DMG_PATH"
+        if xattr -l "$DMG_PATH" 2>/dev/null | grep -E 'com\.apple\.(FinderInfo|ResourceFork|provenance|fileprovider\.fpfs#P)'; then
+          echo "Forbidden extended attributes remain on CI DMG" >&2
+          exit 1
         fi
-        
-        echo "DMG created: build/PathChanger-${VERSION}.dmg"
-        ls -la build/*.dmg
+
+    - name: Notarize and Staple DMG
+      env:
+        APPLE_ID: ${{ secrets.APPLE_ID }}
+        APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+      run: |
+        set -euo pipefail
+        VERSION="${{ steps.version.outputs.version }}"
+        DMG_PATH="build/PathChanger-${VERSION}.dmg"
+
+        xcrun notarytool submit "$DMG_PATH" \
+          --apple-id "$APPLE_ID" \
+          --team-id "$APPLE_TEAM_ID" \
+          --password "$APPLE_APP_SPECIFIC_PASSWORD" \
+          --wait
+
+        xcrun stapler staple "$DMG_PATH"
+        xcrun stapler validate "$DMG_PATH"
+        hdiutil verify "$DMG_PATH"
+
+    - name: Validate Gatekeeper and Stapled Contents
+      run: |
+        set -euo pipefail
+        VERSION="${{ steps.version.outputs.version }}"
+        DMG_PATH="build/PathChanger-${VERSION}.dmg"
+        MOUNT_DIR="$RUNNER_TEMP/pathchanger-dmg-mount"
+        APP_IN_DMG="$MOUNT_DIR/PathChanger.app"
+
+        mkdir -p "$MOUNT_DIR"
+        hdiutil attach -readonly -nobrowse "$DMG_PATH" -mountpoint "$MOUNT_DIR"
+        trap 'hdiutil detach "$MOUNT_DIR"' EXIT
+
+        test -d "$APP_IN_DMG"
+        codesign --verify --deep --strict --verbose=2 "$APP_IN_DMG"
+        codesign --verify --deep --strict --verbose=2 "$APP_IN_DMG/Contents/Frameworks/Sparkle.framework"
+        spctl --assess --type open --context context:primary-signature --verbose=4 "$DMG_PATH"
+        spctl --assess --type execute --verbose=4 "$APP_IN_DMG"
+        xcrun stapler validate "$DMG_PATH"
+
+        if xattr -lr "$APP_IN_DMG" 2>/dev/null | grep -E 'com\.apple\.(FinderInfo|ResourceFork|provenance|fileprovider\.fpfs#P)'; then
+          echo "Forbidden extended attributes remain inside stapled CI DMG" >&2
+          exit 1
+        fi
 
     - name: Sign DMG with Sparkle
       id: sign
       env:
         SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
       run: |
+        set -euo pipefail
         VERSION="${{ steps.version.outputs.version }}"
         DMG_PATH="build/PathChanger-${VERSION}.dmg"
+        # F-02: mirror release-validation.yml — key in $RUNNER_TEMP under umask
+        # 077 with a cleanup trap, and the edSignature extracted as a single
+        # base64 value. Secrets were already proven present; empty output fails.
+        KEY_PATH="$RUNNER_TEMP/sparkle_private_key"
+        trap 'rm -f "$KEY_PATH"' EXIT
 
-        if [ -n "$SPARKLE_PRIVATE_KEY" ]; then
-          # Sign the DMG and capture the signature
-          echo "$SPARKLE_PRIVATE_KEY" > /tmp/sparkle_private_key
-          SIGNATURE=$(./sparkle-tools/bin/sign_update "$DMG_PATH" -f /tmp/sparkle_private_key)
-          rm /tmp/sparkle_private_key
+        umask 077
+        printf "%s" "$SPARKLE_PRIVATE_KEY" > "$KEY_PATH"
+        SIGN_UPDATE_OUTPUT="$(sparkle-tools/bin/sign_update "$DMG_PATH" -f "$KEY_PATH")"
+        rm -f "$KEY_PATH"
+        SIGNATURE="$(SIGN_UPDATE_OUTPUT="$SIGN_UPDATE_OUTPUT" python3 - <<'PY'
+        import os
+        import re
 
-          echo "signature=$SIGNATURE" >> $GITHUB_OUTPUT
-          echo "Sparkle signature generated"
-        else
-          echo "No SPARKLE_PRIVATE_KEY secret found, skipping signing"
-          echo "signature=" >> $GITHUB_OUTPUT
-        fi
+        output = os.environ["SIGN_UPDATE_OUTPUT"].strip()
+        match = re.search(r'sparkle:edSignature="([^"]+)"', output)
+        if not match:
+            raise SystemExit("sign_update output lacks sparkle:edSignature")
+        print(match.group(1))
+        PY
+        )"
+        trap - EXIT
+
+        [ -n "$SIGNATURE" ] || {
+          echo "Sparkle signature generation returned an empty signature" >&2
+          exit 1
+        }
+        echo "signature=$SIGNATURE" >> "$GITHUB_OUTPUT"
 
     - name: Generate Appcast
+      env:
+        # F-01: ALL GitHub event text reaches the generator via env — never
+        # interpolated into run: source or XML. gen_appcast.py validates every
+        # field fail-closed and emits well-formed XML via ElementTree.
+        RELEASE_NOTES: ${{ github.event.release.body }}
+        SIGNATURE: ${{ steps.sign.outputs.signature }}
       run: |
+        set -euo pipefail
         VERSION="${{ steps.version.outputs.version }}"
         BUILD="${{ steps.version.outputs.build }}"
-        DMG_PATH="build/PathChanger-${VERSION}.dmg"
-        DMG_SIZE=$(stat -f%z "$DMG_PATH")
-        SIGNATURE="${{ steps.sign.outputs.signature }}"
+        python3 scripts/gen_appcast.py \
+          --version "$VERSION" \
+          --build "$BUILD" \
+          --dmg-path "build/PathChanger-${VERSION}.dmg" \
+          --repo "${GITHUB_REPOSITORY}" \
+          --tag "${GITHUB_REF_NAME}" \
+          --output "build/appcast.xml"
+        # Defense in depth: prove the artifact parses and carries exactly one
+        # base64 edSignature before it is uploaded.
+        python3 - <<'PY'
+        import re
+        import xml.etree.ElementTree as ET
 
-        # Get release notes from GitHub release body
-        RELEASE_NOTES='${{ github.event.release.body }}'
-
-        # Build enclosure attributes
-        if [ -n "$SIGNATURE" ]; then
-          ENCLOSURE="url=\"https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/PathChanger-${VERSION}.dmg\" sparkle:version=\"$BUILD\" sparkle:shortVersionString=\"$VERSION\" length=\"$DMG_SIZE\" type=\"application/octet-stream\" sparkle:edSignature=\"$SIGNATURE\""
-        else
-          ENCLOSURE="url=\"https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/PathChanger-${VERSION}.dmg\" sparkle:version=\"$BUILD\" sparkle:shortVersionString=\"$VERSION\" length=\"$DMG_SIZE\" type=\"application/octet-stream\""
-        fi
-
-        # Create appcast.xml
-        cat > build/appcast.xml << EOF
-        <?xml version="1.0" encoding="utf-8"?>
-        <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" xmlns:dc="http://purl.org/dc/elements/1.1/">
-          <channel>
-            <title>PathChanger Updates</title>
-            <link>https://github.com/${{ github.repository }}</link>
-            <description>Most recent updates to PathChanger</description>
-            <language>en</language>
-            <item>
-              <title>Version $VERSION</title>
-              <pubDate>$(date -R)</pubDate>
-              <sparkle:version>$BUILD</sparkle:version>
-              <sparkle:shortVersionString>$VERSION</sparkle:shortVersionString>
-              <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-              <description><![CDATA[
-        $RELEASE_NOTES
-              ]]></description>
-              <enclosure $ENCLOSURE />
-            </item>
-          </channel>
-        </rss>
-        EOF
-
-        echo "Appcast generated:"
-        cat build/appcast.xml
+        tree = ET.parse("build/appcast.xml")
+        root = tree.getroot()
+        assert root.tag == "rss", f"unexpected appcast root {root.tag!r}"
+        enclosure = root.find(".//enclosure")
+        assert enclosure is not None, "appcast has no <enclosure>"
+        sig = enclosure.get("{http://www.andymatuschak.org/xml-namespaces/sparkle}edSignature")
+        assert sig and re.fullmatch(r"[A-Za-z0-9+/]+={0,2}", sig), "edSignature is not a single base64 value"
+        print("appcast.xml verified: well-formed, single base64 edSignature")
+        PY
 
     - name: Upload Release Assets
       env:
         GH_TOKEN: ${{ github.token }}
       run: |
+        set -euo pipefail
         VERSION="${{ steps.version.outputs.version }}"
         gh release upload "$GITHUB_REF_NAME" \
           "build/PathChanger-${VERSION}.dmg" \
@@ -178,16 +406,20 @@ jobs:
 
     - name: Summary
       run: |
+        set -euo pipefail
         VERSION="${{ steps.version.outputs.version }}"
-        echo "## 🚀 Release $VERSION Published!" >> $GITHUB_STEP_SUMMARY
-        echo "" >> $GITHUB_STEP_SUMMARY
-        echo "### Downloads" >> $GITHUB_STEP_SUMMARY
-        echo "- **DMG**: [PathChanger-${VERSION}.dmg](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/PathChanger-${VERSION}.dmg)" >> $GITHUB_STEP_SUMMARY
-        echo "- **Appcast**: [appcast.xml](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/appcast.xml)" >> $GITHUB_STEP_SUMMARY
-        echo "" >> $GITHUB_STEP_SUMMARY
-        echo "### User Instructions" >> $GITHUB_STEP_SUMMARY
-        echo "Since this app is not notarized, users will need to:" >> $GITHUB_STEP_SUMMARY
-        echo "1. Download the DMG" >> $GITHUB_STEP_SUMMARY
-        echo "2. Open it and drag PathChanger to Applications" >> $GITHUB_STEP_SUMMARY
-        echo "3. Right-click the app → Open → Click 'Open' in the dialog" >> $GITHUB_STEP_SUMMARY
+        echo "## Release $VERSION Published" >> "$GITHUB_STEP_SUMMARY"
+        echo "" >> "$GITHUB_STEP_SUMMARY"
+        echo "### Downloads" >> "$GITHUB_STEP_SUMMARY"
+        echo "- **DMG**: [PathChanger-${VERSION}.dmg](https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/PathChanger-${VERSION}.dmg)" >> "$GITHUB_STEP_SUMMARY"
+        echo "- **Appcast**: [appcast.xml](https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/appcast.xml)" >> "$GITHUB_STEP_SUMMARY"
+        echo "" >> "$GITHUB_STEP_SUMMARY"
+        echo "The DMG is Developer ID signed, notarized, stapled, and Sparkle-signed." >> "$GITHUB_STEP_SUMMARY"
 
+    - name: Cleanup Signing Keychain
+      if: always()
+      run: |
+        set -euo pipefail
+        if [ -n "${SIGNING_KEYCHAIN_PATH:-}" ] && [ -f "$SIGNING_KEYCHAIN_PATH" ]; then
+          security delete-keychain "$SIGNING_KEYCHAIN_PATH"
+        fi

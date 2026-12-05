@@ -1,5 +1,13 @@
 #!/bin/bash
-set -e
+#
+# PathChanger local build wrapper (dev convenience only)
+#
+# F-03: not used by any release workflow. Production artifacts are produced by
+# .github/workflows/release.yml / release-validation.yml via
+# build-app-bundle.sh with REQUIRE_PRODUCTION_SIGNING=1. This script builds an
+# ad-hoc-signed bundle into dist/ for local use.
+#
+set -euo pipefail
 
 cd "$(dirname "$0")"
 

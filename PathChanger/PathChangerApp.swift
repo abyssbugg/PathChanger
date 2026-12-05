@@ -39,7 +39,9 @@ struct LocationStatusPresentation: Equatable {
         state: LocationSessionState,
         deviceVisible: Bool,
         hasUnresolvedClear: Bool = false,
-        isAwaitingAutomaticReconnect: Bool = false
+        isAwaitingAutomaticReconnect: Bool = false,
+        isAutomaticReconnectExhausted: Bool = false,
+        connectionUnconfirmed: Bool = false
     ) {
 #if DEBUG
         Self.debugBuildCount += 1
@@ -79,10 +81,26 @@ struct LocationStatusPresentation: Equatable {
         switch state.connection {
         case .unavailable:
             connectionLabel = Self.localizedStatus("location.status.connection.unavailable", comment: "Connection unavailable")
-        case .ready(let identity):
-            let transport = identity.transport == .usb ? "usb" : "wifi"
+        case .ready:
+            // The transport is what the helper MEASURED for the connection that
+            // carried the current applied receipt (P0-1). The session's
+            // `transport` is only the requested connection key, so without a
+            // current receipt the transport is not proven and reads unknown.
+            let measured = current?.measuredTransport ?? .unknown
+            let transport: String = {
+                switch measured {
+                case .usb: return "usb"
+                case .network: return "wifi"
+                case .unknown: return "unknown"
+                }
+            }()
             let key = "location.status.connection.ready.\(transport)"
-            connectionLabel = Self.localizedStatus(key, comment: "Connection ready")
+            // P0-5b: a provisional session is not a probe. While the helper cannot
+            // confirm the connection it reads Not confirmed, never Ready; gating still
+            // follows `ready`.
+            connectionLabel = connectionUnconfirmed
+                ? Self.localizedStatus("location.status.connection.unconfirmed", comment: "Connection not confirmed")
+                : Self.localizedStatus(key, comment: "Connection ready")
         case .reconnecting:
             connectionLabel = Self.localizedStatus("location.status.connection.reconnecting", comment: "Connection reconnecting")
         case .failed:
@@ -133,12 +151,16 @@ struct LocationStatusPresentation: Equatable {
                 if case .idle = state.application { return state.lastAcknowledgedReceipt != nil }
                 return true
             }()
-            canClear = hasUnresolvedClear || isAwaitingAutomaticReconnect || (ready != nil && deviceMayHoldLocation)
+            // P0-4: after automatic recovery gave up, Clear is how the user ends it.
+            canClear = hasUnresolvedClear || isAwaitingAutomaticReconnect
+                || (isAutomaticReconnectExhausted && deviceMayHoldLocation)
+                || (ready != nil && deviceMayHoldLocation)
         }
         let source = ready?.stableDeviceID ?? "unknown"
         let checksum = source.utf8.reduce(UInt32(5381)) { (($0 << 5) &+ $0) &+ UInt32($1) } & 0xFFFF
         let alias = String(format: "Device-%04X", checksum)
-        let transport = ready.map { Self.transportName($0.transport) } ?? "Unavailable"
+        let measuredName = Self.measuredTransportName(current?.measuredTransport ?? .unknown)
+        let transport = ready.map { "\(Self.transportName($0.transport)) requested, measured \(measuredName)" } ?? "Unavailable"
         let endpoint = ready.map { $0.endpointClass == .direct ? "Direct" : "RSD" } ?? "Unavailable"
         let generation = ready?.generation ?? state.lastAcknowledgedReceipt?.sessionGeneration ?? 0
         let request = state.lastAcknowledgedReceipt.map { String($0.requestID.uuidString.suffix(4)) } ?? "—"
@@ -154,6 +176,7 @@ struct LocationStatusPresentation: Equatable {
         "location.status.connection.unavailable": "Unavailable",
         "location.status.connection.ready.usb": "Ready over USB",
         "location.status.connection.ready.wifi": "Ready over Wi-Fi",
+        "location.status.connection.ready.unknown": "Ready · transport unknown",
         "location.status.connection.reconnecting": "Reconnecting",
         "location.status.connection.failed": "Lost",
         "location.status.application.idle": "Idle",
@@ -179,6 +202,13 @@ struct LocationStatusPresentation: Equatable {
         if case .applying = phase { return true }; if case .clearing = phase { return true }; return false
     }
     private static func transportName(_ value: LocationTransport) -> String { value == .usb ? "USB" : "Wi-Fi" }
+    private static func measuredTransportName(_ value: MeasuredTransport) -> String {
+        switch value {
+        case .usb: return "USB"
+        case .network: return "Wi-Fi"
+        case .unknown: return "unknown"
+        }
+    }
 }
 
 /// How the map marks the location (PRODUCT_REQUIREMENTS 5.2): spoofed when the device
@@ -248,7 +278,7 @@ struct PathChangerApp: App {
                     .environmentObject(appState)
                     .environmentObject(tunneldManager)
                     .defaultAppStorage(AppPreferences.store)
-                    .frame(minWidth: 1100, minHeight: 740)
+                    .frame(minWidth: WindowLayout.minimumContentSize.width, minHeight: WindowLayout.minimumContentSize.height)
                     .onAppear {
                         appDelegate.terminationHandler = appState
                         guard AppRuntimeEnvironment.allowsAutomaticStartup else {
@@ -264,6 +294,11 @@ struct PathChangerApp: App {
         .windowStyle(.hiddenTitleBar)
         .commands {
             CommandGroup(replacing: .newItem) {}
+            // The app menu's Settings… shows the in-window panel (UX-4); there is no Settings window.
+            CommandGroup(replacing: .appSettings) {
+                Button(L10n.SettingsPanel.menuItem) { appState.isSettingsPanelShown = true }
+                    .appShortcut(.openSettings)
+            }
 
             // Check for Updates menu item (in App menu after About)
             CommandGroup(after: .appInfo) {
@@ -276,7 +311,7 @@ struct PathChangerApp: App {
                 Button("Set Location...") {
                     appState.showLocationInput = true
                 }
-                .keyboardShortcut("l", modifiers: .command)
+                .appShortcut(.setLocation)
                 .disabled(!appState.acceptsWindowShortcuts)
 
                 Button("Clear Location") {
@@ -284,7 +319,7 @@ struct PathChangerApp: App {
                         await appState.clearLocation()
                     }
                 }
-                .keyboardShortcut("k", modifiers: .command)
+                .appShortcut(.clearLocation)
                 .disabled(!appState.acceptsWindowShortcuts)
 
                 Divider()
@@ -294,7 +329,7 @@ struct PathChangerApp: App {
                         await appState.refreshDevices()
                     }
                 }
-                .keyboardShortcut("r", modifiers: .command)
+                .appShortcut(.refreshDevices)
                 .disabled(!appState.acceptsWindowShortcuts)
             }
 
@@ -302,19 +337,19 @@ struct PathChangerApp: App {
                 Button("Start Simulation") {
                     Task { await appState.startSimulation() }
                 }
-                .keyboardShortcut(.space, modifiers: .command)
+                .appShortcut(.startSimulation)
                 .disabled(!appState.canStartSimulation || !appState.acceptsWindowShortcuts)
 
                 Button("Pause Simulation") {
                     appState.pauseSimulation()
                 }
-                .keyboardShortcut("p", modifiers: .command)
+                .appShortcut(.pauseSimulation)
                 .disabled(!appState.isSimulating || !appState.acceptsWindowShortcuts)
 
                 Button("Stop Simulation") {
                     Task { await appState.stopSimulation() }
                 }
-                .keyboardShortcut(.escape, modifiers: .command)
+                .appShortcut(.stopSimulation)
                 .disabled(!appState.isSimulating || !appState.acceptsWindowShortcuts)
 
                 Divider()
@@ -327,12 +362,6 @@ struct PathChangerApp: App {
                     }
                 }
             }
-        }
-
-        Settings {
-            SettingsView()
-                .environmentObject(appState)
-                .defaultAppStorage(AppPreferences.store)
         }
     }
 
@@ -350,6 +379,8 @@ enum LocationQuitPreparationResult: Equatable, Sendable {
     case terminate
     case cancel
     case failed(String)
+    /// Fix A: Clear and Quit's Clear was not sent (no connection); the phone may keep the spoofed location.
+    case clearNotSent(String)
 }
 
 @MainActor
@@ -384,8 +415,24 @@ protocol TunnelQuitControlling: AnyObject {
     func retainTunnelForPreservedLocation()
     /// The close Stop Tunnel started for `deviceId`; true once the helper confirmed it.
     func pendingHelperStop(for deviceId: String) -> Task<Bool, Never>?
-    /// An explicit user action (Move, Reconnect) lifts a previous Stop's block.
+    /// An explicit user action (Reconnect, or a Move while Stop's latch is not set) lifts a previous Stop's block.
     func resumeLocationCommands(for deviceId: String)
+    /// G5 H6/D5: one user Retry Disconnect for Stop's held connection; the outcome after it, or nil
+    /// when this controller has no Stop outcome to retry. Never clears Stop's latch.
+    func retryStopDisconnectForHeldLocation() async -> StopDisconnectStatus?
+}
+
+extension TunnelQuitControlling {
+    func retryStopDisconnectForHeldLocation() async -> StopDisconnectStatus? { nil }
+}
+
+extension TunneldManager {
+    var isStopDisconnectUnconfirmed: Bool { stopDisconnect?.isUnconfirmed ?? false }
+
+    func retryStopDisconnectForHeldLocation() async -> StopDisconnectStatus? {
+        await retryStopDisconnect()
+        return stopDisconnect
+    }
 }
 
 // MARK: - App State
@@ -427,11 +474,21 @@ class AppState: ObservableObject, LocationTerminationHandling {
             presentationState.application = .clearing
             presentationState.movement = .idle
         }
+        // P0-5/P0-5b: a held location the helper recorded before this launch and this
+        // launch has not adopted (its connection unconfirmed, or the record ambiguous)
+        // may still be on the phone: Uncertain, never Idle. Presentation only; the
+        // coordinator is untouched.
+        let unadopted = unadoptedRecordedLocation.flatMap { $0.deviceID == selectedDevice?.id ? $0 : nil }
+        if presentationState.application == .idle, unadopted != nil {
+            presentationState.application = .uncertain(lastReceipt: nil, reason: Self.unadoptedRecordedLocationReason)
+        }
         let inputs = LocationPresentationInputs(
             state: presentationState,
             deviceVisible: selectedDevice != nil,
             hasUnresolvedClear: unresolvedClearSession != nil,
-            isAwaitingAutomaticReconnect: isAwaitingAutomaticReconnect
+            isAwaitingAutomaticReconnect: isAwaitingAutomaticReconnect,
+            isAutomaticReconnectExhausted: automaticReconnectExhaustion != nil,
+            connectionUnconfirmed: unadopted?.reason == .connectionUnconfirmed
         )
         // Views read this many times per render (every chip, button and the map); build
         // it once per change of what it shows (GUI lag, 2026-11-03).
@@ -440,7 +497,9 @@ class AppState: ObservableObject, LocationTerminationHandling {
             state: inputs.state,
             deviceVisible: inputs.deviceVisible,
             hasUnresolvedClear: inputs.hasUnresolvedClear,
-            isAwaitingAutomaticReconnect: inputs.isAwaitingAutomaticReconnect
+            isAwaitingAutomaticReconnect: inputs.isAwaitingAutomaticReconnect,
+            isAutomaticReconnectExhausted: inputs.isAutomaticReconnectExhausted,
+            connectionUnconfirmed: inputs.connectionUnconfirmed
         )
         locationPresentationCache = (inputs, presentation)
         return presentation
@@ -452,8 +511,44 @@ class AppState: ObservableObject, LocationTerminationHandling {
         let deviceVisible: Bool
         let hasUnresolvedClear: Bool
         let isAwaitingAutomaticReconnect: Bool
+        let isAutomaticReconnectExhausted: Bool
+        let connectionUnconfirmed: Bool
     }
     private var locationPresentationCache: (inputs: LocationPresentationInputs, presentation: LocationStatusPresentation)?
+
+    /// P0-5/P0-5b: a held location the helper's record lists for a phone that this
+    /// launch has not adopted, and why: the helper could not confirm its connection, or
+    /// the record lists more than one session for the phone (ambiguous: never adopted,
+    /// whatever the connection). Set by the record restore; ended by a restore that
+    /// adopts it, a record with nothing for the phone, no helper, or any Clear.
+    struct UnadoptedRecordedLocation: Equatable {
+        enum Reason: Equatable { case connectionUnconfirmed, ambiguous }
+        let deviceID: String
+        let reason: Reason
+    }
+    @Published private(set) var unadoptedRecordedLocation: UnadoptedRecordedLocation?
+    /// The last acknowledged receipt the coordinator subscription has judged.
+    private var judgedAcknowledgedRequestID: UUID?
+
+    /// P0-5c: only a receipt this session's provider acknowledged for the same phone
+    /// proves the connection and replaces the recorded location. A receipt is judged
+    /// once, in the state that commits it (so its ready session is the phone it was
+    /// acknowledged for); a receipt still held later, including one held before the
+    /// record was refused, proves nothing new. Another phone's receipt, a failed or a
+    /// pending Move change nothing.
+    private func endUnadoptedRecordOnAcknowledgedReceipt(in newState: LocationSessionState) {
+        let receiptID = newState.lastAcknowledgedReceipt?.requestID
+        guard receiptID != judgedAcknowledgedRequestID else { return }
+        judgedAcknowledgedRequestID = receiptID
+        guard let unadopted = unadoptedRecordedLocation,
+              let receipt = newState.lastAcknowledgedReceipt, receipt.outcome == .applied,
+              case .ready(let identity) = newState.connection,
+              identity.stableDeviceID == unadopted.deviceID
+        else { return }
+        unadoptedRecordedLocation = nil
+    }
+    static let unadoptedRecordedLocationReason =
+        "The helper recorded a location before this launch and cannot confirm the phone still holds it"
 
     /// The Connection chip's words. With no device selected and nothing applied it reads
     /// Unavailable, except while PathChanger waits for the lost phone: discovery has
@@ -483,6 +578,9 @@ class AppState: ObservableObject, LocationTerminationHandling {
         "The phone is not connected, so it could not be cleared. It may keep the spoofed location until it reconnects or restarts. To clear it, wait until the phone is back (press Reconnect tunnel on the tunnel button if the tunnel failed), then press Clear."
     /// A Clear of a session this Mac never held, after the helper confirmed it holds no
     /// connection to the phone: the held session ended with that connection.
+    /// Finding 3 (owner-approved C1 text): a Clear over a connection that was not live.
+    static let clearConnectionNotLiveText = NSLocalizedString(
+        "clear.connectionNotLive.status", comment: "Clear could not confirm the phone ended the spoofed location")
     static let clearAfterConnectionEndedText =
         "The connection to the phone had ended, which ends the spoofed location. If the phone still shows it, reconnect and press Clear again."
     /// A Clear of a session this Mac never held when this app session could not start or
@@ -792,10 +890,6 @@ class AppState: ObservableObject, LocationTerminationHandling {
     private var shownIOS18WarningDeviceIds: Set<String> = []
 
     // MARK: Reliability State (forwarded to `device`)
-    var recoveryState: ConnectionRecoveryState {
-        get { device.recoveryState }
-        set { device.recoveryState = newValue }
-    }
     var isUSBConnected: Bool {
         get { device.isUSBConnected }
         set { device.isUSBConnected = newValue }
@@ -805,7 +899,6 @@ class AppState: ObservableObject, LocationTerminationHandling {
         set { device.isWiFiTransportAvailable = newValue }
     }
     // MARK: Shared Managers
-    let simulationEngine: SimulationEngine
     let errorHandler: ErrorHandler
     let locationSessionCoordinator: LocationSessionCoordinator
 
@@ -813,8 +906,6 @@ class AppState: ObservableObject, LocationTerminationHandling {
 
     // Forwarded so existing call sites keep resolving.
     var deviceManager: DeviceManager { device.deviceManager }
-    var reliabilityManager: ReliabilityManager { device.reliabilityManager }
-    var usbFallbackManager: USBFallbackManager { device.usbFallbackManager }
 
     // MARK: Private
     private let locationBridge: DevLocationBridge
@@ -936,6 +1027,11 @@ class AppState: ObservableObject, LocationTerminationHandling {
     /// True from the moment PathChanger waits for the lost phone until its held location
     /// is reapplied (or the wait is cancelled), bursts included.
     @Published private(set) var isAwaitingAutomaticReconnect = false
+    /// P0-4: automatic recovery stopped at its budget's limit; the location reads
+    /// Uncertain until an explicit Start, Reconnect tunnel, Reapply location or Move.
+    @Published private(set) var automaticReconnectExhaustion: AutoReconnectBudget.Limit?
+    /// P0-4: the bursts and time automatic recovery has used since the loss.
+    private var automaticReconnectBudget: AutoReconnectBudget?
     /// Stop Tunnel or Clear since the last explicit Start, Move, Reconnect tunnel or
     /// Reapply location: the user ended the connection or the location, so nothing
     /// reconnects behind their back.
@@ -970,6 +1066,9 @@ class AppState: ObservableObject, LocationTerminationHandling {
         canBeginLocationOperation && simulation.canStartSimulation
     }
 
+    /// Fix A: set only by Clear's no-connection branch; reset by quit before its Clear.
+    private var lastClearNotSent = false
+
     private var canBeginLocationOperation: Bool {
         locationClearTask == nil && unresolvedClearSession == nil
     }
@@ -980,6 +1079,24 @@ class AppState: ObservableObject, LocationTerminationHandling {
         if locationClearTask != nil { return .clearInProgress }
         if unresolvedClearSession != nil { return .clearUnresolved }
         return nil
+    }
+
+    /// Whether Stop Tunnel's latch refuses Move (G5 H1(a)). Read only when the tunnel reconnect
+    /// is enabled: under test hosts and previews the tunnel is the shared live manager.
+    var moveBlockedByStopLatch: Bool {
+        tunnelAutoReconnect.isEnabled && tunnelAutoReconnect.tunnel.isStoppedByUser
+    }
+
+    /// G5 U3 W1: the latch holds and Stop's disconnect is not confirmed (only then does W1 claim it).
+    var moveBlockedByStopLatchUnconfirmed: Bool {
+        moveBlockedByStopLatch && tunnelAutoReconnect.tunnel.isStopDisconnectUnconfirmed
+    }
+
+    /// The device IDs Stop and Retry Disconnect may match a held session's hash against (G5 U2):
+    /// listed, selected and pairing-record devices, each once, in that order.
+    static func tunnelCandidateDeviceIDs(listed: [String], selected: String?, pairingRecords: [String]) -> [String] {
+        var seen = Set<String>()
+        return (listed + [selected].compactMap { $0 } + pairingRecords).filter { seen.insert($0).inserted }
     }
 
     var simulationStatusText: String {
@@ -1063,7 +1180,6 @@ class AppState: ObservableObject, LocationTerminationHandling {
             errorHandler: sharedErrorHandler,
             settingsDefaults: stopTravelSettingsDefaults
         )
-        self.simulationEngine = SimulationEngine(locationBridge: sharedBridge)
         if usesScriptedInjector {
 #if DEBUG
             sessionCoordinator.connectionReady(ScriptedLocationInjector.sessionIdentity)
@@ -1080,6 +1196,9 @@ class AppState: ObservableObject, LocationTerminationHandling {
                 .sink { [weak self] in self?.objectWillChange.send() }
                 .store(in: &cancellables)
         }
+        sessionCoordinator.$state
+            .sink { [weak self] newState in self?.endUnadoptedRecordOnAcknowledgedReceipt(in: newState) }
+            .store(in: &cancellables)
 
         simulation.onStatusMessage = { [weak self] message in
             self?.statusMessage = message
@@ -1127,13 +1246,15 @@ class AppState: ObservableObject, LocationTerminationHandling {
 
         device.onDeviceSelected = { [weak self] selected in
             guard let self else { return }
-            simulationEngine.setDevice(selected)
             self.stopTunnelReconnectIfAnotherPhoneIsSelected(selected)
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 if await self.restorePublishedManagedLocationSession(for: selected) {
                     return
                 }
+                // The selection may have moved on during the restore probe: only the
+                // phone still selected may publish a ready session.
+                guard self.selectedDevice?.id == selected.id else { return }
 
                 let transport: LocationTransport = selected.connectionType == .usb ? .usb : .wifi
                 let endpointClass: LocationEndpointClass = .unresolved
@@ -1186,14 +1307,6 @@ class AppState: ObservableObject, LocationTerminationHandling {
             device.selectDevice(scriptedDevice)
         }
 #endif
-
-        device.onConnectionLost = { [weak self] in
-            self?.statusMessage = "Connection lost, attempting to reconnect..."
-        }
-
-        device.onReconnectionFailed = { [weak self] reason in
-            self?.lastError = reason
-        }
 
         device.onTunnelActiveChanged = { [weak self] isActive in
             guard let self else { return }
@@ -1249,12 +1362,28 @@ class AppState: ObservableObject, LocationTerminationHandling {
             self?.helperConnectionReplaced(deviceId: deviceId)
         }
 
+        // A held helper connection is live evidence the phone is there, so discovery
+        // keeps its row through a successful poll that saw nothing else.
+        device.deviceManager.heldConnectionDeviceIdProvider = {
+            TunneldManager.shared.heldConnectionDeviceId
+        }
+
+        // Stop and Retry Disconnect match a held session's hash against the devices known here.
+        TunneldManager.shared.candidateDeviceIDs = { [weak self] in
+            guard let self else { return [] }
+            return Self.tunnelCandidateDeviceIDs(
+                listed: device.availableDevices.map(\.id),
+                selected: device.selectedDevice?.id,
+                pairingRecords: device.deviceManager.knownPairingRecordDeviceIDs
+            )
+        }
+
         if !usesScriptedInjector {
             bridgeEventTask = Task { [weak self, locationBridge] in
                 let events = await locationBridge.events()
                 for await event in events {
                     guard !Task.isCancelled else { break }
-                    await self?.handleLocationBridgeEvent(event, heldSubprocessSource: true)
+                    await self?.handleLocationBridgeEvent(event)
                 }
             }
         }
@@ -1262,7 +1391,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
             let events = await sessionCoordinator.events()
             for await event in events {
                 guard !Task.isCancelled else { break }
-                await self?.handleLocationBridgeEvent(event, heldSubprocessSource: false)
+                await self?.handleLocationBridgeEvent(event)
             }
         }
 
@@ -1349,7 +1478,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
     func startSelectedTunnel() async {
         // An explicit Start lifts a Stop's hold on automatic reconnect; a wait that is
         // already running keeps waiting (the phone may come back through this Start).
-        isAutomaticReconnectLatchedByUser = false
+        liftAutomaticReconnectHoldByUser()
         await TunneldManager.shared.startTunnel(deviceId: tunnelTargetDeviceId())
     }
 
@@ -1413,7 +1542,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
                 tunnelReconnectTask = nil
                 isReconnectingTunnel = false
             }
-            isAutomaticReconnectLatchedByUser = false
+            liftAutomaticReconnectHoldByUser()
             await device.refreshDevices()
             await tunnelAutoReconnect.tunnel.reconnectTunnel(deviceId: tunnelTargetDeviceId())
         }
@@ -1459,7 +1588,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
     private func runReapplyLocation() async {
         // Reapply is explicit: it lifts a Stop's latch and replaces any automatic wait. A
         // Reapply that does not get the location back waits again (as after a burst).
-        isAutomaticReconnectLatchedByUser = false
+        liftAutomaticReconnectHoldByUser()
         await stopAutomaticReconnect(reason: "Reapply location pressed")
         defer { armAutomaticReconnectIfEligible(afterFailedBurst: true) }
         // It supersedes an in-flight automatic recovery; cancelling first keeps the two
@@ -1485,18 +1614,6 @@ class AppState: ObservableObject, LocationTerminationHandling {
 
     // MARK: Location Control
 
-    func setLocation(
-        _ coordinate: LocationCoordinate,
-        quiet: Bool = false,
-        usePerformanceMode: Bool = false
-    ) async {
-        await simulation.setLocation(
-            coordinate,
-            quiet: quiet,
-            usePerformanceMode: usePerformanceMode
-        )
-    }
-
     /// Clears the simulated location. `reconcilingConnection` runs the post-Clear helper
     /// probe (`reconcileConnectionAfterConfirmedClear`); quit skips it, because it shuts
     /// the probed connection down right after the Clear (review 2026-11-01).
@@ -1514,6 +1631,9 @@ class AppState: ObservableObject, LocationTerminationHandling {
         // Clear is the user's "back to real GPS": even a Clear the phone cannot confirm
         // (no connection) must not be undone by an automatic reapply later.
         isAutomaticReconnectLatchedByUser = true
+        // P0-4: Clear decides about the location now; the exhaustion words no longer apply.
+        automaticReconnectBudget = nil
+        automaticReconnectExhaustion = nil
         let sessionToClear: LocationSessionIdentity?
         if let unresolvedClearSession {
             sessionToClear = unresolvedClearSession
@@ -1546,9 +1666,11 @@ class AppState: ObservableObject, LocationTerminationHandling {
                 // 2026-11-03 issue 1). Dropped at the end: this Clear's own connect may
                 // have replaced that helper.
                 managedLocationSessionSource.discardInheritedHeldSessions()
+                // P0-5: Clear decided about the recorded location, whatever its outcome.
+                unadoptedRecordedLocation = nil
                 locationClearTask = nil
             }
-            let producers = [simulationTask, joystickTask, joystickStartTask, locationRecoveryTask, automaticReconnectTask].compactMap { $0 }
+            let producers = [simulationTask, joystickTask, joystickStartTask, locationRecoveryTask, automaticReconnectTask, locationReapplyTask].compactMap { $0 }
             let applications = Array(applicationTasks.values)
             producers.forEach { $0.cancel() }
             applications.forEach { $0.cancel() }
@@ -1575,6 +1697,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
             joystickTask = nil
             joystickDeliveryID = nil
             locationRecoveryTask = nil
+            locationReapplyTask = nil
             simulation.isSimulating = false
             simulation.isPaused = false
             simulation.resetJoystick()
@@ -1600,11 +1723,12 @@ class AppState: ObservableObject, LocationTerminationHandling {
                 // 2026-11-02). Storing it as an unresolved Clear wedged Move: every retry
                 // was refused the same way. The managed helper is the only holder of a
                 // held DVT session, so it decides.
-                switch await endUnheldLocationSession(attemptedSession) {
+                let unheldOutcome = await endUnheldLocationSession(attemptedSession)
+                switch unheldOutcome {
                 case .clearedOverConnection:
                     locationSessionCoordinator.commitConfirmedClear()
                     clearError = nil
-                case .connectionEnded:
+                case .connectionEnded, .connectionNotLive:
                     locationSessionCoordinator.commitClearWithoutHeldSession(
                         reason: "The connection to the phone had ended"
                     )
@@ -1613,7 +1737,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
                     routeProgress = 0
                     lastJoystickHeadingDegrees = nil
                     statusMessage = (wasAwaitingReconnect ? "Stopped reconnecting. " : "")
-                        + Self.clearAfterConnectionEndedText
+                        + (unheldOutcome == .connectionNotLive ? Self.clearConnectionNotLiveText : Self.clearAfterConnectionEndedText)
                     return
                 case .failed(let reason, let status):
                     locationSessionCoordinator.failClear(reason: reason)
@@ -1622,6 +1746,19 @@ class AppState: ObservableObject, LocationTerminationHandling {
                 }
             }
             if let error = clearError {
+                if error == .clearUnconfirmed {
+                    // P0-4: the phone acknowledged the Clear; only confirming it failed. The
+                    // session ended, so nothing is held and Move is not blocked; the location
+                    // reads uncertain and a retried Clear reaches the helper.
+                    Logger.error("[Clear] Acknowledged but unconfirmed; the location is uncertain", category: .session)
+                    unresolvedClearSession = nil
+                    simulation.currentLocation = nil
+                    routeProgress = 0
+                    lastJoystickHeadingDegrees = nil
+                    statusMessage = (wasAwaitingReconnect ? "Stopped reconnecting. " : "")
+                        + Self.clearUnconfirmedText
+                    return
+                }
                 if error == .clearUnavailable, sessionToClear == nil {
                     // No connection to the phone, so nothing could reach it. The location
                     // stays Uncertain (the phone may still hold it) and Move is not blocked:
@@ -1631,6 +1768,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
                             + (wasAwaitingReconnect ? "; stopped waiting for it to come back" : ""),
                         category: .session
                     )
+                    lastClearNotSent = true
                     statusMessage = (wasAwaitingReconnect ? "Stopped reconnecting. " : "")
                         + Self.clearWithoutConnectionText
                     return
@@ -1691,12 +1829,14 @@ class AppState: ObservableObject, LocationTerminationHandling {
         statusMessage = "Location cleared. The last spot is staged for the next mode."
     }
 
-    private enum UnheldClearOutcome {
+    private enum UnheldClearOutcome: Equatable {
         /// The helper cleared the phone over its open connection (device truth).
         case clearedOverConnection
         /// The helper holds no connection to the phone (or confirmed it closed one that
         /// no longer answered): the held session ended with it; unconfirmed on the phone.
         case connectionEnded
+        /// Finding 3: the helper's connection was not live when it was closed (not used until the fix).
+        case connectionNotLive
         /// The helper did not confirm either: a real Clear failure, retried by Clear.
         /// `status` replaces the generic "Press Clear again" message when a retry is not
         /// the advice.
@@ -1775,10 +1915,10 @@ class AppState: ObservableObject, LocationTerminationHandling {
         Logger.info(
             "[Clear] No session on this Mac and the helper holds no connection to the phone (" +
             LogRedaction.redactingDeviceIdentifiers(String(describing: status)) +
-            "); the held session ended with the connection",
+            "); the phone's location is not confirmed ended",
             category: .session
         )
-        return .connectionEnded
+        return .connectionNotLive
     }
 
     /// A loss reported while a Clear was out (a replaced helper connection, a transport
@@ -1854,6 +1994,11 @@ class AppState: ObservableObject, LocationTerminationHandling {
             Logger.info("[Move] Not started (\(activeMode)): a one-shot Move is still applying", category: .session)
             return
         }
+        // Stop Tunnel's latch refuses Move before it changes anything: only a Start lifts it (G5 H1(a)).
+        guard !moveBlockedByStopLatch else {
+            Logger.info("[Location] Move refused: Stop latch active", category: .session)
+            return
+        }
         // Move is an explicit user action: it lifts a previous Stop Tunnel's block.
         if let selectedDevice {
             tunnelQuitController.resumeLocationCommands(for: selectedDevice.id)
@@ -1862,17 +2007,12 @@ class AppState: ObservableObject, LocationTerminationHandling {
         if activeMode != .joystick { lastJoystickHeadingDegrees = nil }
         // It also lifts Stop's or Clear's hold on automatic reconnect and replaces a wait
         // still running (its burst is awaited, so the two never drive the coordinator).
-        isAutomaticReconnectLatchedByUser = false
+        liftAutomaticReconnectHoldByUser()
         // Lifting the latch must not let a location a replaced helper held through: the
         // Move supersedes it even if it is refused below before any apply ran (review
         // 2026-11-03 reconnect-audit-fixes issue 2).
         locationSupersedeGeneration &+= 1
         managedLocationSessionSource.discardInheritedHeldSessions()
-        // And Stop Tunnel's latch on the tunnel reconnect (review 2026-11-03 issue 7). Not
-        // under test hosts and previews, where the tunnel is the shared live manager.
-        if tunnelAutoReconnect.isEnabled {
-            tunnelAutoReconnect.tunnel.liftStopLatch()
-        }
         await stopAutomaticReconnect(reason: "Move pressed")
         // That await can last as long as a helper command already sent (up to its own
         // timeout): the phone, a Clear or the device may have changed meanwhile.
@@ -2065,6 +2205,13 @@ class AppState: ObservableObject, LocationTerminationHandling {
                 statusMessage = "Location update queued; awaiting acknowledgement"
                 return nil
             }
+            if result == .clearingInProgress {
+                // A Clear owns the location dimension: this receipt changes nothing and
+                // the Clear's own outcome decides what the GUI shows. No rejection text.
+                Logger.info("[Apply] Receipt arrived while Clear was in progress (\(mode)); ignored", category: .session)
+                pendingApplications.removeValue(forKey: request.id)
+                return nil
+            }
 
             Logger.error(
                 "[Apply] Receipt rejected (\(mode)): \(String(describing: result)); " +
@@ -2167,12 +2314,17 @@ class AppState: ObservableObject, LocationTerminationHandling {
         // adopting it showed a held location the phone no longer had.
         let clearEpoch = locationOperationGeneration
         guard let helperID = managedLocationSessionSource.adoptedHelperID else {
+            unadoptedRecordedLocation = nil
             return false
         }
         let matches = managedLocationSessionSource.adoptedHelperSessions.filter {
             $0.matches(deviceID: device.id)
         }
         guard matches.count == 1, let session = matches.first else {
+            // P0-5b: an ambiguous record is never adopted and always shown Uncertain.
+            unadoptedRecordedLocation = matches.count > 1
+                ? UnadoptedRecordedLocation(deviceID: device.id, reason: .ambiguous)
+                : nil
             if matches.count > 1 {
                 Logger.error(
                     "[AppState] Refusing ambiguous managed helper sessions for selected device",
@@ -2187,17 +2339,24 @@ class AppState: ObservableObject, LocationTerminationHandling {
         let status = await managedLocationSessionSource.deviceConnectionStatus(device.id, transport: transport)
         guard status == .connected else {
             Logger.info("[AppState] Not restoring a recorded location: \(status)", category: .device)
+            // P0-5: shown Uncertain, unless this session started its own operation or a
+            // Clear ran during the probe (both supersede the record).
+            if !ownsLocationOperation, clearEpoch == locationOperationGeneration {
+                unadoptedRecordedLocation = UnadoptedRecordedLocation(deviceID: device.id, reason: .connectionUnconfirmed)
+            }
             return false
         }
         // The probe awaited; this session may have started its own operation meanwhile,
         // or run a whole Clear (which leaves it owning nothing again).
         guard !ownsLocationOperation, clearEpoch == locationOperationGeneration else { return false }
-        return await restoreManagedHelperSession(
+        let restored = await restoreManagedHelperSession(
             session,
             helperID: helperID,
             for: device,
             expectedClearEpoch: clearEpoch
         )
+        if restored { unadoptedRecordedLocation = nil }
+        return restored
     }
 
     /// This app session is applying, holding, clearing, moving or recovering a location
@@ -2351,7 +2510,6 @@ class AppState: ObservableObject, LocationTerminationHandling {
     func prepareForQuitWithoutLocation() async -> LocationQuitPreparationResult {
         await stopAutomaticReconnectForQuit()
         await stopSimulation()
-        await locationBridge.stopHeldSimulation()
         do {
             try await managedLocationSessionSource.shutdownHelper()
         } catch {
@@ -2420,7 +2578,9 @@ class AppState: ObservableObject, LocationTerminationHandling {
         case .clearAndQuit:
             if hasCoordinatorHeldLocation {
                 // No post-Clear connection probe: the helper is shut down next.
+                lastClearNotSent = false
                 await clearLocation(reconcilingConnection: false)
+                if lastClearNotSent { return .clearNotSent(Self.clearWithoutConnectionText) }
                 guard locationSessionCoordinator.state.lastAcknowledgedReceipt == nil,
                       !locationSessionCoordinator.state.application.isActive,
                       canBeginLocationOperation else {
@@ -2462,14 +2622,24 @@ class AppState: ObservableObject, LocationTerminationHandling {
     func stopSimulation() async {
         simulationTask?.cancel()
         joystickTask?.cancel()
+        // A joystick start still in flight must not apply its start point after Stop.
+        joystickStartTask?.cancel()
         simulationTask = nil
         routePlaybackID = nil
         joystickTask = nil
+        joystickStartTask = nil
 
         isPaused = false
         isSimulating = false
         joystickDirection = .zero
-        locationSessionCoordinator.completeMovement()
+        // Only a movement that was actually running may complete: completing from
+        // .idle fabricated a finished run the GUI then showed as done.
+        switch locationSessionCoordinator.state.movement {
+        case .moving, .paused:
+            locationSessionCoordinator.completeMovement()
+        case .idle, .completed:
+            break
+        }
         if route.playbackState.isActive {
             route.pausePlayback()
         }
@@ -2509,6 +2679,27 @@ class AppState: ObservableObject, LocationTerminationHandling {
     /// `startSimulation`, which is invoked by the explicit Move action.
     func stageLocation(_ coordinate: LocationCoordinate, for mode: AppMode) {
         guard coordinate.isValid else { return }
+        // Mode and capacity guards run before any planning state mutates: a rejected
+        // click must not retarget the staged point or the coordinator's desired
+        // location (a stale desired location is what Move would apply).
+        switch mode {
+        case .jump:
+            guard !isRouteMovementActive else { return }
+            guard currentRoute.count < mode.maxStops else {
+                statusMessage = "Jump holds 12 stops"
+                return
+            }
+        case .twospot:
+            guard !isRouteMovementActive else { return }
+        case .route:
+            guard !isRouteMovementActive else { return }
+            guard currentRoute.count < mode.maxStops else {
+                statusMessage = "Multi-spot holds 24 stops"
+                return
+            }
+        case .teleport, .settings, .joystick:
+            break
+        }
         targetLocation = coordinate
         if let locationMode = mode.locationMode {
             locationSessionCoordinator.select(coordinate, mode: locationMode)
@@ -2523,18 +2714,11 @@ class AppState: ObservableObject, LocationTerminationHandling {
         case .jump:
             // Adding a stop never interrupts a Jump: each Move applies one hop.
             // (`isSimulating` is true after ANY applied location, so the old guard
-            // silently dropped every stop clicked after a Teleport.) A route that
-            // another mode is playing must not change under it.
-            guard !isRouteMovementActive else { return }
-            guard currentRoute.count < mode.maxStops else {
-                statusMessage = "Jump holds 12 stops"
-                return
-            }
+            // silently dropped every stop clicked after a Teleport.)
             addRouteWaypoint(coordinate)
         case .twospot:
             // Two endpoints (PRODUCT_REQUIREMENTS 3.3): the first click is the start,
             // the second the destination; later clicks move the destination.
-            guard !isRouteMovementActive else { return }
             if currentRoute.count >= 2 {
                 route.removeLastWaypoint()
             }
@@ -2550,11 +2734,6 @@ class AppState: ObservableObject, LocationTerminationHandling {
                 statusMessage = "Start spot set: click the destination"
             }
         case .route:
-            guard !isRouteMovementActive else { return }
-            guard currentRoute.count < mode.maxStops else {
-                statusMessage = "Multi-spot holds 24 stops"
-                return
-            }
             addRouteWaypoint(coordinate)
         case .joystick:
             routeProgress = 0
@@ -3206,20 +3385,28 @@ class AppState: ObservableObject, LocationTerminationHandling {
         joystickTask = Task { @MainActor [weak self] in
             guard let self else { return }
             while !Task.isCancelled, self.joystickDeliveryID == deliveryID {
+                // Ticks are scheduled against a monotonic deadline, not a full sleep
+                // after each round trip: an apply taking 30 ms of a 100 ms interval
+                // sleeps only the remaining 70 ms, so the delivered rate stays ~interval
+                // regardless of helper latency (the Stop travel loop's pattern).
+                let tickBegan = Date()
+                func sleepRemainder() async {
+                    await self.routeDelay(max(0, interval - Date().timeIntervalSince(tickBegan)))
+                }
                 guard !self.isPaused else {
-                    await self.routeDelay(interval)
+                    await sleepRemainder()
                     continue
                 }
                 var direction = self.joystickDirection
                 guard hypot(direction.x, direction.y) >= JoystickMovement.deadZone else {
-                    await self.routeDelay(interval)
+                    await sleepRemainder()
                     continue
                 }
                 if self.smoothTurns {
                     direction = self.smoothedDirection(direction)
                 }
                 guard let acknowledged = self.locationSessionCoordinator.state.lastAcknowledgedReceipt?.coordinate else {
-                    await self.routeDelay(interval)
+                    await sleepRemainder()
                     continue
                 }
                 let next = JoystickMovement.nextCoordinate(
@@ -3235,12 +3422,12 @@ class AppState: ObservableObject, LocationTerminationHandling {
                     }
                     if receipt == nil,
                        case .ready = self.locationSessionCoordinator.state.connection {
-                        await self.routeDelay(interval)
+                        await sleepRemainder()
                         continue
                     }
                     guard self.locationSessionCoordinator.state.connection.isReady else { break }
                 }
-                await self.routeDelay(interval)
+                await sleepRemainder()
             }
             if self.joystickDeliveryID == deliveryID {
                 self.joystickTask = nil
@@ -3310,24 +3497,17 @@ class AppState: ObservableObject, LocationTerminationHandling {
     }
 
     func submitLocationBridgeEvent(_ event: LocationBridgeEvent) {
-        handleLocationBridgeEvent(event, heldSubprocessSource: false)
+        handleLocationBridgeEvent(event)
     }
 
-    private func handleLocationBridgeEvent(
-        _ event: LocationBridgeEvent,
-        heldSubprocessSource: Bool
-    ) {
+    private func handleLocationBridgeEvent(_ event: LocationBridgeEvent) {
         switch event {
         case .sessionReady(let identity):
             locationSessionCoordinator.connectionReady(identity)
         case .sessionLost(_, let reason):
             handleLocationSessionLoss(.bridgeTerminated(exitCode: -1), reason: reason)
         case .processTerminated(let exitCode):
-            if heldSubprocessSource {
-                handleLocationSessionLoss(.heldProcessExited)
-            } else {
-                handleLocationSessionLoss(.bridgeTerminated(exitCode: exitCode))
-            }
+            handleLocationSessionLoss(.bridgeTerminated(exitCode: exitCode))
         case .receipt(let receipt):
             guard locationClearTask == nil else { return }
             let result = locationSessionCoordinator.accept(receipt)
@@ -3425,11 +3605,11 @@ class AppState: ObservableObject, LocationTerminationHandling {
 
     /// Rebuilds the lost session over a verified transport (the burst then reapplies).
     private var establishRecoverySession: @MainActor (Int, LocationSessionIdentity?) async throws -> LocationSessionIdentity {
-        { [weak self] _, previous in
+        { [weak self] attempt, previous in
             guard let self, let previous else {
                 throw LocationSessionTransitionError.noReadySession
             }
-            return try await self.device.establishRecoverySession(previous: previous)
+            return try await self.device.establishRecoverySession(previous: previous, attempt: attempt)
         }
     }
 
@@ -3444,7 +3624,12 @@ class AppState: ObservableObject, LocationTerminationHandling {
               locationSessionCoordinator.state.desiredLocation != nil,
               locationSessionCoordinator.state.lastAcknowledgedReceipt != nil,
               locationRecoveryTask == nil else { return }
-        let strategy = strategy ?? reliabilityManager.strategy
+        // GUI finding 2: Stop's latch holds - nothing reapplies the location until an explicit Start.
+        guard !moveBlockedByStopLatch else {
+            Logger.info("[Recovery] Not started: Stop latch active", category: .session)
+            return
+        }
+        let strategy = strategy ?? ReconnectionStrategy.default
         // The same Developer Disk Image gate as every Move (`applyPlannedLocation`): a
         // phone that rebooted while away has none mounted, and the reapply would then be
         // acknowledged while the phone stays on its real location.
@@ -3481,6 +3666,13 @@ class AppState: ObservableObject, LocationTerminationHandling {
     private func reportLocationRecoveryResult(_ result: LocationSessionTransitionError?) {
         guard let result, result != .recoveryCancelled else { return }
         Logger.info("[Recovery] Burst ended: \(result)", category: .session)
+        if result == .transportCloseUnconfirmed {
+            // P0-3: nothing reconnects on its own next to a connection that may still hold
+            // the location. Clear or Reapply location is the user's explicit next step.
+            cancelAutomaticReconnect(reason: "previous connection close unconfirmed")
+            lastError = Self.transportCloseUnconfirmedText
+            return
+        }
         if result == .recoveryExhausted {
             armAutomaticReconnectIfEligible(afterFailedBurst: true)
         }
@@ -3493,8 +3685,31 @@ class AppState: ObservableObject, LocationTerminationHandling {
 
     // MARK: Automatic reconnect (PRODUCT_REQUIREMENTS §7.3)
 
+    /// P0-3 (owner-approved 2026-11-29): the wait an explicit Reapply restarts after a
+    /// transport change could not confirm the old connection closed. Never Ready.
+    static let automaticReconnectOldConnectionText =
+        "Location uncertain — PathChanger couldn't confirm the previous connection to the phone closed, so it may still hold the last location. PathChanger reconnects only once that connection is confirmed closed. Press Clear to end it."
     static let automaticReconnectWaitingText =
         "Connection lost — PathChanger reconnects and reapplies the location when the phone is back on Wi‑Fi or USB. Keep it unlocked, or press Reapply location once the tunnel is live."
+    /// P0-3: recovery stopped because the old helper connection could not be confirmed
+    /// closed before a transport change (P0-2).
+    static let transportCloseUnconfirmedText =
+        "PathChanger couldn't confirm the previous connection to the phone closed, so it stopped reconnecting rather than open a second one. The phone may still show the last location. Press Clear to end it, or Reapply location to try again."
+    /// P0-4: the phone acknowledged the Clear, but the helper could not confirm it.
+    static let clearUnconfirmedText = NSLocalizedString(
+        "clear.acknowledgedUnconfirmed.status", comment: "The phone acknowledged Clear but PathChanger could not confirm it")
+
+    /// P0-4: the words after automatic recovery stopped, naming the limit it hit.
+    static func automaticReconnectExhaustedText(_ limit: AutoReconnectBudget.Limit) -> String {
+        switch limit {
+        case .bursts:
+            return NSLocalizedString("autoReconnect.exhausted.bursts",
+                                     comment: "Automatic recovery stopped after its burst limit")
+        case .duration:
+            return NSLocalizedString("autoReconnect.exhausted.duration",
+                                     comment: "Automatic recovery stopped after its time limit")
+        }
+    }
     static let automaticReconnectingText =
         "Reconnecting to the phone and reapplying the location…"
 
@@ -3529,6 +3744,25 @@ class AppState: ObservableObject, LocationTerminationHandling {
     /// same hold on the location reconnect a Stop of a live tunnel sets, whose burst would
     /// otherwise reopen the helper connection behind the Stop. Start, Move or Reconnect
     /// tunnel lifts both; Reapply location lifts only the location hold.
+    /// G5 H6/D5: Retry Disconnect from the pill - one bounded attempt that never clears Stop's latch.
+    /// A confirmed close of the held device's connection ends the location; anything else keeps it.
+    func retryStopDisconnect() async {
+        let heldDevice = selectedDevice?.id
+        guard let outcome = await tunnelQuitController.retryStopDisconnectForHeldLocation() else { return }
+        switch outcome {
+        case .nothingHeld:
+            break
+        case .confirmed(let ids) where heldDevice.map(ids.contains) ?? true:
+            break
+        default:
+            Logger.info("[TunnelStop] Retry Disconnect did not confirm the close: \(outcome)", category: .device)
+            return
+        }
+        locationSessionCoordinator.locationEndedByStop()
+        simulation.currentLocation = nil
+        statusMessage = "Tunnel stopped — the device is back on its real location"
+    }
+
     func stopTunnelReconnect() {
         Logger.info("[TunnelReconnect] Stop pressed while reconnecting", category: .device)
         isAutomaticReconnectLatchedByUser = true
@@ -3561,11 +3795,26 @@ class AppState: ObservableObject, LocationTerminationHandling {
 
     /// Plain words for the GUI while PathChanger waits for (or is reconnecting to) the phone.
     var automaticReconnectNotice: String? {
+        if let limit = automaticReconnectExhaustion { return Self.automaticReconnectExhaustedText(limit) }
         guard isAwaitingAutomaticReconnect else { return nil }
+        // P0-3: an explicit Reapply may restart the wait after an unconfirmed close; the
+        // old connection may still hold the location, so say so (owner, 2026-11-29).
+        if locationSessionCoordinator.previousConnectionMayHoldLocation {
+            return Self.automaticReconnectOldConnectionText
+        }
         let state = locationSessionCoordinator.state
         if case .reconnecting = state.connection { return Self.automaticReconnectingText }
         if case .applying = state.application { return Self.automaticReconnectingText }
         return Self.automaticReconnectWaitingText
+    }
+
+    /// P0-4: the one place an explicit Start, Reconnect tunnel, Reapply location or Move
+    /// lifts a Stop's or Clear's hold on automatic reconnect; it also starts a new
+    /// automatic-recovery budget and ends an exhausted one.
+    private func liftAutomaticReconnectHoldByUser() {
+        isAutomaticReconnectLatchedByUser = false
+        automaticReconnectBudget = nil
+        automaticReconnectExhaustion = nil
     }
 
     private func automaticReconnectDecision() -> AutoReconnectPolicy.Decision {
@@ -3588,6 +3837,20 @@ class AppState: ObservableObject, LocationTerminationHandling {
         guard case .wait(let deviceID) = decision else {
             Logger.debug("[AutoReconnect] Not waiting: \(decision)", category: .session)
             return
+        }
+        // P0-4: recovery that reached its limit stays stopped until an explicit action.
+        if let limit = automaticReconnectExhaustion {
+            Logger.debug("[AutoReconnect] Not waiting: recovery stopped at its \(limit) limit", category: .session)
+            return
+        }
+        // A budget runs from the loss until the location is applied again: a newer
+        // receipt than the one the budget began with is a new episode.
+        let heldReceiptID = locationSessionCoordinator.state.lastAcknowledgedReceipt?.requestID
+        if automaticReconnectBudget?.heldReceiptID != heldReceiptID || automaticReconnectBudget == nil {
+            var budget = AutoReconnectBudget(startedAt: automaticReconnect.now(), heldReceiptID: heldReceiptID)
+            // The burst that just failed (the loss's own, or a Reapply's) counts.
+            if afterFailedBurst { budget.recordBurst() }
+            automaticReconnectBudget = budget
         }
         automaticReconnectID &+= 1
         let id = automaticReconnectID
@@ -3825,11 +4088,16 @@ class AppState: ObservableObject, LocationTerminationHandling {
         var failedBursts = initialFailures
         var lastBurstEnded = initialBurstEnd
         while !Task.isCancelled {
+            if automaticReconnectBudgetExhausted() { return }
             let wake = await automaticReconnectWaiter.wait(
-                timeout: AutoReconnectSchedule.fallbackDelay(afterFailedBursts: failedBursts),
+                timeout: cappedToAutomaticReconnectBudget(
+                    AutoReconnectSchedule.fallbackDelay(afterFailedBursts: failedBursts)
+                ),
                 sleeper: automaticReconnect.sleeper
             )
             guard wake != .cancelled, !Task.isCancelled else { return }
+            // P0-4: a wait the budget cut short ends here, before any spacing wait.
+            if automaticReconnectBudgetExhausted() { return }
             // The spacing between bursts holds unless the tunnel is live again, the
             // strongest sign the phone is back (other signals stay pending meanwhile).
             if wake != .tunnelLive, let lastBurstEnded {
@@ -3839,7 +4107,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
                 let remaining = earliest.timeIntervalSince(automaticReconnect.now())
                 if remaining > 0 {
                     let spacingEnd = await automaticReconnectWaiter.wait(
-                        timeout: remaining,
+                        timeout: cappedToAutomaticReconnectBudget(remaining),
                         sleeper: automaticReconnect.sleeper,
                         endingOn: [.tunnelLive]
                     )
@@ -3847,6 +4115,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
                 }
             }
             guard !Task.isCancelled else { return }
+            if automaticReconnectBudgetExhausted() { return }
             let decision = automaticReconnectDecision()
             guard case .wait(let current) = decision, current == deviceID else {
                 Logger.info(
@@ -3867,6 +4136,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
                 category: .session
             )
             automaticReconnectWaiter.discardPendingSignal()
+            automaticReconnectBudget?.recordBurst()
             if locationRecoveryTask == nil {
                 startLocationRecovery(strategy: automaticReconnect.burstStrategy, establishSession: establishRecoverySession)
             }
@@ -3883,11 +4153,37 @@ class AppState: ObservableObject, LocationTerminationHandling {
             if locationSessionCoordinator.state.application.isActive {
                 Logger.info("[AutoReconnect] Reconnected; the held location is applied again", category: .session)
                 statusMessage = "Reconnected — the location is applied again"
+                automaticReconnectBudget = nil
                 return
             }
             lastBurstEnded = automaticReconnect.now()
             failedBursts += 1
         }
+    }
+
+    /// P0-4: once the budget's limit is reached, automatic recovery stops and says so.
+    /// The coordinator is untouched: the last receipt is kept and the location stays
+    /// uncertain (the phone may still show it); nothing reads ended or Ready.
+    private func automaticReconnectBudgetExhausted() -> Bool {
+        guard let budget = automaticReconnectBudget,
+              let limit = budget.exhaustedLimit(now: automaticReconnect.now()) else { return false }
+        automaticReconnectBudget = nil
+        automaticReconnectExhaustion = limit
+        let text = Self.automaticReconnectExhaustedText(limit)
+        lastError = text
+        statusMessage = text
+        Logger.info(
+            "[AutoReconnect] Stopped waiting: automatic recovery reached its \(limit) limit after "
+                + "\(budget.bursts) bursts; the location stays uncertain",
+            category: .session
+        )
+        return true
+    }
+
+    /// No wait outlasts the budget: the 30 minutes end even with no wake.
+    private func cappedToAutomaticReconnectBudget(_ timeout: TimeInterval) -> TimeInterval {
+        guard let budget = automaticReconnectBudget else { return timeout }
+        return min(timeout, budget.remainingTime(now: automaticReconnect.now()))
     }
 
     private func finishAutomaticReconnect() {

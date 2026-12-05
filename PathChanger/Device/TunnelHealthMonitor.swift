@@ -104,7 +104,10 @@ protocol TunnelEndpointProbing {
 /// so the continuation is resumed exactly once.
 struct NWConnectionEndpointProber: TunnelEndpointProbing {
     func isReachable(host: String, port: Int, timeoutSeconds: Double) async -> Bool {
-        guard let nwPort = NWEndpoint.Port(rawValue: UInt16(port)) else {
+        // UInt16(port) traps on out-of-range input (a corrupt RSD port, a negative
+        // Int); the checked conversion refuses it as unreachable instead.
+        guard let nwPortValue = UInt16(exactly: port),
+              let nwPort = NWEndpoint.Port(rawValue: nwPortValue) else {
             return false
         }
 
@@ -151,7 +154,6 @@ struct NWConnectionEndpointProber: TunnelEndpointProbing {
 class TunnelHealthMonitor: ObservableObject {
     @Published private(set) var healthStatus: TunnelHealthStatus = .disconnected
     @Published private(set) var metrics: ConnectionMetrics = ConnectionMetrics()
-    @Published private(set) var recommendUSBFallback: Bool = false
 
     private var healthCheckTask: Task<Void, Never>?
     private var connectionStartTime: Date?
@@ -315,7 +317,6 @@ class TunnelHealthMonitor: ObservableObject {
         if !pingSuccess {
             if metrics.consecutiveFailures >= maxConsecutiveFailures {
                 healthStatus = .critical(reason: "\(metrics.consecutiveFailures) consecutive ping failures")
-                recommendUSBFallback = true
                 // Immediately notify of critical failure
                 onFailureDetected?()
                 Logger.error("🔴 CRITICAL: Tunnel connectivity lost after \(metrics.consecutiveFailures) failed pings", category: .device)
@@ -326,19 +327,9 @@ class TunnelHealthMonitor: ObservableObject {
             return
         }
 
-        // Reset USB fallback recommendation on success
-        if recommendUSBFallback && metrics.consecutiveFailures == 0 {
-            recommendUSBFallback = false
-        }
-
         // Evaluate latency
         if latencyMs > degradedLatencyThreshold {
             healthStatus = .degraded(reason: String(format: "High latency: %.1fms", latencyMs))
-
-            // Recommend USB fallback for WiFi connections with high latency
-            if TunneldManager.shared.activeMode == .wifi {
-                recommendUSBFallback = true
-            }
         } else if latencyMs > latencyThreshold {
             healthStatus = .degraded(reason: String(format: "Elevated latency: %.1fms", latencyMs))
         } else {
@@ -348,34 +339,7 @@ class TunnelHealthMonitor: ObservableObject {
 
     // MARK: Statistics
 
-    func getHealthReport() -> String {
-        var report = """
-        Tunnel Health Report
-        ====================
-        Status: \(healthStatus)
-        Uptime: \(String(format: "%.1f", metrics.uptime))s
-
-        Latency Stats:
-        - Average: \(String(format: "%.1f", metrics.averageLatencyMs))ms
-        - Min: \(String(format: "%.1f", metrics.minLatencyMs))ms
-        - Max: \(String(format: "%.1f", metrics.maxLatencyMs))ms
-
-        Ping Stats:
-        - Success Rate: \(String(format: "%.1f", metrics.successRate))%
-        - Successful: \(metrics.successfulPings)
-        - Failed: \(metrics.failedPings)
-        - Consecutive Failures: \(metrics.consecutiveFailures)
-        """
-
-        if recommendUSBFallback {
-            report += "\n\n⚠️  USB fallback recommended for better performance"
-        }
-
-        return report
-    }
-
     func resetMetrics() {
         metrics.reset()
-        recommendUSBFallback = false
     }
 }

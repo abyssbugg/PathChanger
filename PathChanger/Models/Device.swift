@@ -121,6 +121,49 @@ struct Device: Identifiable, Hashable, Equatable {
         self.deviceName = displayName
     }
 
+    /// The row name: a generic name ("iPhone", "iPad", "iOS Device") becomes the model name,
+    /// and the iOS version is appended once.
+    static func composedDisplayName(deviceName: String, productType: String?, deviceClass: String?,
+                                    productVersion: String?) -> String {
+        let name: String
+        if deviceName == "iPhone" || deviceName == "iPad" || deviceName == "iOS Device" {
+            name = productType.map { Device.modelNameFrom(productType: $0) } ?? deviceClass ?? deviceName
+        } else {
+            name = deviceName
+        }
+        return productVersion.map { "\(name) (iOS \($0))" } ?? name
+    }
+
+    /// The USB row after `pymobiledevice3 lockdown info --udid` for it; `output` is that command's stdout,
+    /// one JSON object (`print_json`). Without a usable name the row keeps the phone's plain name: never
+    /// the decorated row name, which already carries " (iOS x)" (UI-007).
+    static func enrichedFromLockdownInfo(udid: String, output: String, base: Device) -> Device {
+        let info = lockdownStringValues(output)
+        let deviceName = info["DeviceName"] ?? base.deviceName ?? base.chromeTitle
+        let productType = info["ProductType"] ?? base.productType
+        let productVersion = info["ProductVersion"] ?? base.productVersion
+        return Device(
+            id: udid,
+            displayName: composedDisplayName(deviceName: deviceName, productType: productType,
+                                             deviceClass: info["DeviceClass"], productVersion: productVersion),
+            connectionType: base.connectionType,
+            productType: productType,
+            productVersion: productVersion,
+            deviceName: deviceName
+        )
+    }
+
+    /// The string values of the JSON object in `lockdown info` output (log noise around it is ignored;
+    /// anything unreadable gives no values).
+    static func lockdownStringValues(_ output: String) -> [String: String] {
+        guard let first = output.firstIndex(of: "{"), let last = output.lastIndex(of: "}"), first < last,
+              let data = String(output[first...last]).data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return [:]
+        }
+        return object.compactMapValues { $0 as? String }
+    }
+
     /// Parse device from pymobiledevice3 lockdown info output
     static func from(udid: String, info: [String: String]) -> Device {
         let isWiFi = info["EnableWifiDebugging"] == "true" || info["connection"] == "wifi"

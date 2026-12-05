@@ -24,6 +24,105 @@ enum OrganicAppearance: String, CaseIterable, Identifiable {
     }
 }
 
+/// UI-001 / D8: the one minimum size for the main window and its content. The
+/// window (`PathChangerApp`) and `ContentView` both size themselves with it, so
+/// the window can never be resized below what the panels need. The audit saw the
+/// panels clip when the window allowed 1100 points while the content asked for 1180.
+enum WindowLayout {
+    static let minimumContentSize = CGSize(width: 1180, height: 760)
+}
+
+/// UI-005: where overlays sit on the map. One inset separates every overlay from the
+/// map's edges and from its neighbours. Measured on 598ac22 (1180×760 and 1800×1100,
+/// Light and Dark alike): MapKit drew its pitch control on top of the zoom buttons, the
+/// panel handle sat at x = 0 under an open card, and the joystick dial and a tall card
+/// covered MapKit's Apple Maps logo and Legal link.
+enum MapOverlayLayout {
+    /// Gap between a map overlay and the map's edge or a neighbouring overlay.
+    static let inset: CGFloat = Organic.space4
+    /// Width of the mode card and the Saved card.
+    static let cardWidth: CGFloat = 336
+    /// MapKit's attribution row (Apple Maps logo and Legal) at the map's bottom-leading
+    /// corner: on 598ac22 the logo starts 36 pt above the map's bottom edge.
+    /// `GUIArrangementSnapshotTests` measures the real MapKit views, so a MapKit change
+    /// fails a test instead of hiding the attribution.
+    static let attributionRowHeight: CGFloat = 36
+    /// Bottom margin for overlays at the map's bottom-leading corner: above the
+    /// attribution row, one inset clear of it.
+    static var bottomLeadingClearance: CGFloat { attributionRowHeight + inset }
+
+    /// The panel handle: one inset from the map's leading edge, or one inset beside an
+    /// open card so the card never covers it.
+    static func panelHandleLeading(panelOpen: Bool) -> CGFloat {
+        panelOpen ? ModeContextCard.placementInsets.leading + cardWidth + inset : inset
+    }
+}
+
+/// The location panel's fixed geometry: the mode card is placed right under it.
+enum LocationPanelMetrics {
+    static let maxWidth: CGFloat = 820
+    static let inset: CGFloat = 6
+    /// 44 pt search field and mode buttons, plus the inset above and below.
+    static let searchBarHeight: CGFloat = 56
+    static let modeBarHeight: CGFloat = 56
+    static let statusRowHeight: CGFloat = 46
+    static let barSpacing: CGFloat = 8
+    static let actionHeight: CGFloat = 30
+    /// Search bar, mode bar and status bar, barSpacing apart (UX-3): 174 pt.
+    static let height: CGFloat = searchBarHeight + barSpacing + modeBarHeight + barSpacing + statusRowHeight
+}
+
+extension View {
+    /// One bar of the location panel (UX-3): the panel's full width, a fixed height, and its
+    /// own background, border and shadow; its frame is recorded under `key` in debug builds.
+    func locationBar(_ key: String, height: CGFloat) -> some View {
+        frame(maxWidth: .infinity, minHeight: height, maxHeight: height)
+            .background(RoundedRectangle(cornerRadius: Organic.radiusMD, style: .continuous).fill(Organic.neutral100))
+            .overlay(RoundedRectangle(cornerRadius: Organic.radiusMD, style: .continuous).strokeBorder(Organic.neutral300, lineWidth: 1))
+            .shadow(color: Organic.shadow.opacity(0.10), radius: 10, y: 3)
+            .recordsMapOverlayFrame(key)
+    }
+}
+
+#if DEBUG
+/// Frames of the map overlays in window coordinates, for the overlay layout tests.
+@MainActor
+enum MapOverlayFrames {
+    static var frames: [String: CGRect] = [:]
+}
+#endif
+
+extension View {
+    /// Records this overlay's frame under `key` in debug builds (`MapOverlayFrames`).
+    @ViewBuilder
+    func recordsMapOverlayFrame(_ key: String) -> some View {
+#if DEBUG
+        background(
+            GeometryReader { proxy in
+                let frame = proxy.frame(in: .global)
+                Color.clear
+                    .onAppear { MapOverlayFrames.frames[key] = frame }
+                    .onChange(of: frame) { _, newFrame in MapOverlayFrames.frames[key] = newFrame }
+            }
+        )
+#else
+        self
+#endif
+    }
+
+    /// UI-005: the mode card's place in the map area (`ModeContextCard.placementInsets`).
+    func modeCardPlacement() -> some View {
+        recordsMapOverlayFrame("modeCard").padding(ModeContextCard.placementInsets)
+    }
+
+    /// UI-005: the panel handle's place: one inset from the map's leading edge, or one
+    /// inset beside an open card (`MapOverlayLayout.panelHandleLeading`).
+    func panelHandlePlacement(panelOpen: Bool) -> some View {
+        recordsMapOverlayFrame("panelHandle")
+            .padding(.leading, MapOverlayLayout.panelHandleLeading(panelOpen: panelOpen))
+    }
+}
+
 enum Organic {
     static let bg = Color(lightHex: 0xF5EAD8, darkHex: 0x1A1714)
     static let surface = Color(lightHex: 0xEBDDC5, darkHex: 0x241F1B)
@@ -76,6 +175,14 @@ enum Organic {
     }
 
     static let danger = Color(lightHex: 0xB94A43, darkHex: 0xE8877E)
+    /// Blue fill behind white button labels (white text meets 4.5:1 in both appearances).
+    static let actionBlue = Color(lightHex: 0x0A5FCC, darkHex: 0x1766D8)
+    /// Status hues for text and icons on system window backgrounds (4.5:1 in both appearances).
+    static let statusGreen = Color(lightHex: 0x1E7B34, darkHex: 0x30D158)
+    static let statusOrange = Color(lightHex: 0xA65A00, darkHex: 0xFF9F0A)
+    static let statusRed = Color(lightHex: 0xC41E1E, darkHex: 0xFF6961)
+    static let statusBlue = Color(lightHex: 0x0A5FCC, darkHex: 0x64A8FF)
+    static let statusYellow = Color(lightHex: 0x806500, darkHex: 0xFFD60A)
 
     static func body(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
         .system(size: size, weight: weight, design: .rounded)
@@ -181,7 +288,7 @@ extension Color {
 private extension NSColor {
     convenience init(hex: UInt) {
         self.init(
-            calibratedRed: CGFloat((hex >> 16) & 0xff) / 255,
+            srgbRed: CGFloat((hex >> 16) & 0xff) / 255,
             green: CGFloat((hex >> 8) & 0xff) / 255,
             blue: CGFloat(hex & 0xff) / 255,
             alpha: 1
@@ -341,7 +448,7 @@ struct OrganicSegmented<Option: Hashable>: View {
                             .font(Organic.body(11, weight: selected ? .bold : .semibold))
                             .lineLimit(1)
                     }
-                    .foregroundStyle(selected ? Organic.accent800 : Organic.neutral700)
+                    .foregroundStyle(selected ? Organic.accent800 : Organic.neutral800)
                     .padding(.horizontal, 10)
                     .frame(maxWidth: fillsWidth ? .infinity : nil)
                     .frame(height: height - 4)
@@ -379,5 +486,64 @@ struct OrganicGroupHeader<Trailing: View>: View {
 extension OrganicGroupHeader where Trailing == EmptyView {
     init(title: String) {
         self.init(title: title) { EmptyView() }
+    }
+}
+
+// MARK: - Panel scroll view with always-visible scroll bars (UI-002/UI-003)
+
+/// The scroll region of a panel that can overflow (the mode cards and the Settings panel).
+/// Owner decision 2026-12-01: these regions keep a classic, always-visible scroll bar,
+/// overriding the system "show scroll bars when scrolling" preference here only, so an
+/// overflowing panel always shows there is more. `.scrollIndicators(.visible)` alone leaves
+/// the overlay scroller auto-hiding (measured), so an anchor inside the content finds the
+/// backing `NSScrollView` and re-applies the style whenever the system preference changes.
+struct PersistentScrollView<Content: View>: View {
+    private let content: Content
+
+    init(@ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
+
+    var body: some View {
+        ScrollView {
+            content.background(PersistentScrollBarsAnchor())
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .scrollIndicators(.visible)
+    }
+}
+
+private struct PersistentScrollBarsAnchor: NSViewRepresentable {
+    func makeNSView(context: Context) -> AnchorView { AnchorView() }
+    func updateNSView(_ nsView: AnchorView, context: Context) { nsView.apply() }
+
+    final class AnchorView: NSView {
+        private var styleObserver: NSObjectProtocol?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            apply()
+            guard styleObserver == nil, window != nil else { return }
+            styleObserver = NotificationCenter.default.addObserver(
+                forName: NSScroller.preferredScrollerStyleDidChangeNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.apply() }
+            }
+        }
+
+        override func layout() {
+            super.layout()
+            apply()
+        }
+
+        func apply() {
+            guard let scroll = enclosingScrollView else { return }
+            if scroll.scrollerStyle != .legacy { scroll.scrollerStyle = .legacy }
+            if scroll.autohidesScrollers { scroll.autohidesScrollers = false }
+        }
+
+        deinit {
+            if let styleObserver { NotificationCenter.default.removeObserver(styleObserver) }
+        }
     }
 }

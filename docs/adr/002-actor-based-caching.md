@@ -1,7 +1,12 @@
 # ADR 002: Actor-Based Device Caching
 
 ## Status
-Accepted
+Accepted — partially superseded 2026-11 (production remediation F-25)
+
+> **Update:** device caching is now performed by `DeviceManager`'s async
+> refresh tasks (`mobdev2` browse + transport observation, `[weak self]`,
+> bounded runners) rather than the actor/TTL design described below. Retained
+> for historical context; the concurrency-safety goals still apply.
 
 ## Context
 Device discovery involves multiple async operations (USB enumeration, WiFi scanning) that can be slow. We needed a caching strategy that:

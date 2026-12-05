@@ -322,8 +322,11 @@ final class ModePersistenceTests: XCTestCase {
             entered = true
             await withCheckedContinuation { waiter = $0 }
         }
+        /// F-18: bounded — a regression that never enters must fail, not hang the suite.
         func waitUntilEntered() async {
-            while !entered { await Task.yield() }
+            let deadline = Date().addingTimeInterval(5)
+            while !entered, Date() < deadline { await Task.yield() }
+            if !entered { XCTFail("timed out waiting for the DDI gate to be entered") }
         }
         func release() {
             waiter?.resume()
@@ -646,9 +649,13 @@ final class ModePersistenceTests: XCTestCase {
             XCTAssertEqual(state.currentLocation, first)
             XCTAssertNotNil(state.locationSessionCoordinator.state.desiredLocation)
             XCTAssertNotNil(state.locationSessionCoordinator.state.lastAcknowledgedReceipt)
-            XCTAssertFalse(state.locationSessionCoordinator.state.connection.isReady)
+            // failClear's contract: "desired, receipt, connection and movement stay" —
+            // the rebuilt session is still live, so the connection stays ready while
+            // the location retry target is retained.
+            XCTAssertEqual(state.locationSessionCoordinator.state.connection,
+                           .ready(identity: recoveredSession))
             XCTAssertTrue(state.locationPresentation.canClear,
-                          "Failed Clear must retain an explicit retry target without readiness")
+                          "Failed Clear must retain an explicit retry target")
             await fake.setShouldFailClear(false)
             await state.clearLocation()
         }
@@ -669,8 +676,12 @@ final class ModePersistenceTests: XCTestCase {
         XCTAssertEqual(state.locationSessionCoordinator.state.desiredLocation, first)
         XCTAssertEqual(state.stagedStartAfterClear, first)
         XCTAssertEqual(state.locationSessionCoordinator.state.application, .idle)
-        XCTAssertFalse(state.locationSessionCoordinator.state.connection.isReady,
-                       "Clearing a retained target must not invent connection readiness")
+        // Clear ends the location dimension, not the connection: the burst's rebuilt
+        // session is real and stays ready. A stale recovery completion must not fail
+        // it (F-12) — the three state dimensions remain separate.
+        XCTAssertEqual(state.locationSessionCoordinator.state.connection,
+                       .ready(identity: recoveredSession),
+                       "Clearing a retained target must not invent or destroy connection readiness")
         XCTAssertFalse(state.locationPresentation.canClear)
     }
 

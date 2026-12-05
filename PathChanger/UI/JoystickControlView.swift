@@ -30,26 +30,45 @@ struct JoystickKeyRouter {
     /// Arrow keys pressed while steering and not yet released.
     private(set) var heldKeys: Set<UInt16> = []
 
-    mutating func handle(keyCode: UInt16, isKeyDown: Bool, settingsPanelShown: Bool) -> Action {
+    mutating func handle(keyCode: UInt16, isKeyDown: Bool, context: JoystickKeyContext) -> Action {
         guard let direction = Self.directions[keyCode] else { return .passThrough }
-        if isKeyDown {
-            guard settingsPanelShown else {
-                heldKeys.insert(keyCode)
-                return .steer(direction)
-            }
-            guard heldKeys.isEmpty else {
+        if context.blocksSteering {
+            if isKeyDown {
+                // A key still held from before the UI took the arrows stops the phone
+                // once; every later event belongs to the UI (F-15.4).
+                guard !heldKeys.isEmpty else { return .passThrough }
                 heldKeys.removeAll()
                 return .release
             }
+            if heldKeys.remove(keyCode) != nil { return .release }
             return .passThrough
+        }
+        if isKeyDown {
+            heldKeys.insert(keyCode)
+            return .steer(direction)
         }
         // The release of a key that steered always reaches the joystick.
         if heldKeys.remove(keyCode) != nil { return .release }
-        return settingsPanelShown ? .passThrough : .release
+        return .release
+    }
+}
+
+/// Where an arrow-key event lands. Any flag that is not explicitly safe blocks
+/// steering: the arrow keys belong to the UI — a text field's caret, a shortcut, another
+/// window, a sheet or the Settings panel — never the phone (F-15.4).
+struct JoystickKeyContext: Equatable {
+    var settingsPanelShown = false
+    var firstResponderIsTextInput = false
+    var hasModifierKeys = false
+    var isJoystickWindow = false
+
+    var blocksSteering: Bool {
+        settingsPanelShown || firstResponderIsTextInput || hasModifierKeys || !isJoystickWindow
     }
 }
 
 struct JoystickControlView: View {
+    @State private var joystickWindow: NSWindow?
     @EnvironmentObject var appState: AppState
     @State private var knobPosition: CGPoint = .zero
     @GestureState private var dragOffset: CGSize = .zero
@@ -107,8 +126,28 @@ struct JoystickControlView: View {
         }
         .frame(width: 132, height: 132)
         .focusable()
+        .background(WindowAccessor { window in joystickWindow = window })
         .onAppear { installKeyMonitor() }
         .onDisappear { removeKeyMonitor() }
+    }
+
+    /// Everything the router needs from the live event, read at monitor time (F-15.4).
+    private func keyContext(for event: NSEvent) -> JoystickKeyContext {
+        let window = event.window
+        let responder = window?.firstResponder
+        return JoystickKeyContext(
+            settingsPanelShown: appState.isSettingsPanelShown,
+            firstResponderIsTextInput: responder.map(Self.isTextInputResponder) ?? false,
+            hasModifierKeys: !event.modifierFlags
+                .intersection([.command, .option, .shift, .control]).isEmpty,
+            isJoystickWindow: window != nil && window === joystickWindow
+        )
+    }
+
+    /// The field editor (an NSTextView), a text view, or a text field: any of them owns
+    /// the arrow keys for caret movement and selection, so the monitor must not steal them.
+    private static func isTextInputResponder(_ responder: NSResponder) -> Bool {
+        responder is NSText || responder is NSTextView || responder is NSTextField
     }
 
     private func installKeyMonitor() {
@@ -117,7 +156,7 @@ struct JoystickControlView: View {
             switch keyRouter.handle(
                 keyCode: event.keyCode,
                 isKeyDown: event.type == .keyDown,
-                settingsPanelShown: appState.isSettingsPanelShown
+                context: keyContext(for: event)
             ) {
             case .passThrough:
                 return event
@@ -138,6 +177,22 @@ struct JoystickControlView: View {
             NSEvent.removeMonitor(keyMonitor)
             self.keyMonitor = nil
         }
+    }
+}
+
+/// Reports the NSWindow a view lives in, so the joystick's key monitor can tell its own
+/// window apart from sheets, the Settings window and dialogs (F-15.4).
+private struct WindowAccessor: NSViewRepresentable {
+    let onChange: (NSWindow?) -> Void
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        DispatchQueue.main.async { onChange(view.window) }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        DispatchQueue.main.async { onChange(nsView.window) }
     }
 }
 

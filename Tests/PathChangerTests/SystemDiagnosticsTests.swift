@@ -65,6 +65,11 @@ private final class CancellableDiagnosticsRunner: DiagnosticsCommandRunning, @un
 private enum Fixture {
     static let allCapabilities = PythonPathResolver.requiredPymobiledevice3Capabilities.sorted()
 
+    /// A two-package tested lock and the inventory of a runtime built from it (P1-2b).
+    static let lockText = "pymobiledevice3==11.49.1 --hash=sha256:\(String(repeating: "a", count: 64))\n"
+        + "six==1.17.0 --hash=sha256:\(String(repeating: "b", count: 64))\n"
+    static let matchingInventory = #"{"pip": "25.3", "pymobiledevice3": "11.49.1", "six": "1.17.0"}"#
+
     static func capabilityJSON(_ capabilities: [String], version: String = "11.49.1") -> String {
         let list = capabilities.map { "\"\($0)\"" }.joined(separator: ",")
         return "{\"version\":\"\(version)\",\"capabilities\":[\(list)]}\n"
@@ -85,6 +90,8 @@ private enum Fixture {
                 termination: .exited(0),
                 output: "[\n    \"00008110-001A2B3C4D5E6F70\"\n]\n"
             )
+        case SystemDiagnostics.runtimeInventoryArguments:
+            return BoundedProcessResult(termination: .exited(0), output: matchingInventory + "\n")
         default:
             // Anything else would be a command Diagnostics must not run; answer as a
             // device would so that only the command list can catch it.
@@ -134,9 +141,10 @@ final class SystemDiagnosticsTests: XCTestCase {
 
     private func diagnostics(
         runner: RecordingDiagnosticsRunner,
-        diskImage: @escaping SystemDiagnostics.DiskImageStatusQuery = { _, _ in .mounted }
+        diskImage: @escaping SystemDiagnostics.DiskImageStatusQuery = { _, _ in .mounted },
+        lockText: String? = Fixture.lockText
     ) -> SystemDiagnostics {
-        SystemDiagnostics(runner: runner, diskImageStatus: diskImage)
+        SystemDiagnostics(runner: runner, diskImageStatus: diskImage, lockText: lockText)
     }
 
     private func result(_ name: String, in results: [DiagnosticResult]) -> DiagnosticResult? {
@@ -164,6 +172,7 @@ final class SystemDiagnosticsTests: XCTestCase {
         XCTAssertEqual(runner.commands.map(\.arguments), [
             SystemDiagnostics.pythonVersionArguments,
             SystemDiagnostics.capabilityProbeArguments,
+            SystemDiagnostics.runtimeInventoryArguments,
             SystemDiagnostics.usbmuxListUSBArguments,
             SystemDiagnostics.usbmuxListNetworkArguments,
         ])
@@ -400,5 +409,73 @@ final class SystemDiagnosticsTests: XCTestCase {
         XCTAssertEqual(usbmux?.status, .success)
         XCTAssertTrue(usbmux?.message.contains("Network") ?? false, usbmux?.message ?? "")
         XCTAssertFalse(usbmux?.message.contains(deviceID) ?? true, "no device identifier on screen")
+    }
+}
+
+// MARK: - Tested lock notice (P1-2b)
+
+/// The runtime is compared with the bundled tested lock. A difference is a warning that
+/// recommends a rebuild; Diagnostics never rebuilds, installs or blocks anything.
+extension SystemDiagnosticsTests {
+    private func lockResult(
+        inventory: String?,
+        lockText: String? = Fixture.lockText
+    ) async -> (DiagnosticResult?, [[String]]) {
+        let runner = RecordingDiagnosticsRunner { arguments in
+            guard arguments == SystemDiagnostics.runtimeInventoryArguments else { return Fixture.healthyResponse(arguments) }
+            guard let inventory else { return BoundedProcessResult(termination: .exited(1), output: "Traceback") }
+            return BoundedProcessResult(termination: .exited(0), output: "a warning on stderr\n" + inventory + "\n")
+        }
+        let results = await diagnostics(runner: runner, lockText: lockText).run(idleSnapshot())
+        return (result("Tested lock", in: results), runner.commands.map(\.arguments))
+    }
+
+    func testTestedLockMatchesARuntimeBuiltFromIt() async throws {
+        let (lock, _) = await lockResult(inventory: Fixture.matchingInventory)
+        let result = try XCTUnwrap(lock)
+        XCTAssertEqual(result.status, .success)
+        XCTAssertTrue(result.message.contains("pymobiledevice3 11.49.1"), result.message)
+        XCTAssertNil(result.recoveryAction)
+    }
+
+    func testTestedLockRecommendsARebuildWhenAVersionDiffers() async throws {
+        let (lock, _) = await lockResult(inventory: #"{"pymobiledevice3": "11.49.1", "six": "1.16.0"}"#)
+        let result = try XCTUnwrap(lock)
+        XCTAssertEqual(result.status, .warning, "a difference warns; it never fails or blocks")
+        XCTAssertTrue(result.message.hasPrefix("Rebuild recommended"), result.message)
+        XCTAssertTrue(result.message.contains("six 1.16.0"), result.message)
+        XCTAssertTrue(result.recoveryAction?.contains("Install pymobiledevice3") == true, "\(result.recoveryAction ?? "nil")")
+    }
+
+    /// The owner's runtime holds pyusb and srptools, which the lock does not list.
+    func testTestedLockRecommendsARebuildForPackagesOutsideTheLock() async throws {
+        let inventory = #"{"pymobiledevice3": "11.49.1", "six": "1.17.0", "pyusb": "1.3.1", "srptools": "1.0.1"}"#
+        let (lock, _) = await lockResult(inventory: inventory)
+        let result = try XCTUnwrap(lock)
+        XCTAssertEqual(result.status, .warning)
+        XCTAssertTrue(result.message.hasPrefix("Rebuild recommended"), result.message)
+        XCTAssertTrue(result.message.contains("pyusb 1.3.1") && result.message.contains("srptools 1.0.1"), result.message)
+    }
+
+    func testTestedLockWarnsWhenTheInventoryCannotBeRead() async throws {
+        let (failed, _) = await lockResult(inventory: nil)
+        XCTAssertEqual(try XCTUnwrap(failed).status, .warning)
+        let (garbled, _) = await lockResult(inventory: "not json")
+        XCTAssertEqual(try XCTUnwrap(garbled).status, .warning)
+    }
+
+    func testTestedLockWarnsWithoutRunningAnythingWhenTheAppHasNoLock() async throws {
+        let (lock, commands) = await lockResult(inventory: Fixture.matchingInventory, lockText: nil)
+        XCTAssertEqual(try XCTUnwrap(lock).status, .warning)
+        XCTAssertFalse(commands.contains(SystemDiagnostics.runtimeInventoryArguments))
+    }
+
+    /// Warn only: the check runs the read-only inventory once and never pip, install or a rebuild.
+    func testTestedLockNeverInstallsOrRebuilds() async {
+        let (_, commands) = await lockResult(inventory: #"{"pymobiledevice3": "11.48.0", "six": "1.17.0"}"#)
+        XCTAssertEqual(commands.filter { $0 == SystemDiagnostics.runtimeInventoryArguments }.count, 1)
+        for arguments in commands {
+            XCTAssertFalse(arguments.contains("pip") || arguments.contains("install") || arguments.contains("venv"), "\(arguments)")
+        }
     }
 }

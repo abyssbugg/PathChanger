@@ -76,12 +76,17 @@ enum StopTravelCardText {
 
     /// When the travel speed matters, or that a running Move keeps its speed.
     static func speedNote(settings: StopTravelSettings, isRunActive: Bool) -> String? {
-        if isRunActive { return "Speed changes apply from the next Move." }
+        if let warning = runSpeedWarning(isRunActive: isRunActive) { return warning }
         guard settings.arrival == .jump else { return nil }
         switch settings.jumpTiming {
         case .fixed: return "Fixed jumps do not use the speed."
         case .realistic: return "Realistic jumps wait the trip time at this speed."
         }
+    }
+
+    /// The one caption the card keeps (D-UX1): a running Move keeps its speed.
+    static func runSpeedWarning(isRunActive: Bool) -> String? {
+        isRunActive ? "Speed changes apply from the next Move." : nil
     }
 
     // MARK: Travel mode

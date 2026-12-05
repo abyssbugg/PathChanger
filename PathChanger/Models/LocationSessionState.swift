@@ -27,9 +27,11 @@ enum LocationTransport: String, Codable, Sendable {
 extension LocationTransport {
     /// The value exchanged with `scripts/location_bridge.py`: Swift sends it as
     /// the request's `connection_type` (pymobiledevice3/usbmux vocabulary) and
-    /// the helper echoes it back verbatim as `physical_transport` in
-    /// `helper.json`. This is the single Swift<->Python transport mapping —
-    /// the Swift raw values (`usb`/`wifi`) are NOT the wire vocabulary.
+    /// the helper records it as `requested_transport` in `helper.json`. It is
+    /// the CONNECTION KEY (which cached helper connection a request uses), not
+    /// a measurement — what the phone was actually reached over is
+    /// `MeasuredTransport`, parsed from the helper's `physical_transport`.
+    /// The Swift raw values (`usb`/`wifi`) are NOT the wire vocabulary.
     var helperWireValue: String {
         switch self {
         case .usb: return "USB"
@@ -44,6 +46,31 @@ extension LocationTransport {
         case "usb": self = .usb
         case "network", "wifi": self = .wifi
         default: return nil
+        }
+    }
+}
+
+// MARK: - MeasuredTransport
+
+/// The physical transport the helper MEASURED for the connection that carried
+/// a command (`physical_transport` in its replies and `helper.json`). Only the
+/// helper may produce it: `USB`/`Network` when the connection proves it (the
+/// usbmux device's connection type, or a Wi-Fi-only lane), otherwise
+/// `unknown`. Never derived from the request, the Preferred Connection, or a
+/// lane name.
+enum MeasuredTransport: String, Codable, Sendable {
+    case usb
+    case network
+    case unknown
+
+    /// The single parser for the helper's `physical_transport`. Anything the
+    /// helper did not positively measure — missing, empty, `unknown`, or an
+    /// unrecognised value — is `.unknown`, never a guess.
+    init(helperWireValue value: String?) {
+        switch value?.lowercased() {
+        case "usb": self = .usb
+        case "network": self = .network
+        default: self = .unknown
         }
     }
 }
@@ -120,7 +147,10 @@ struct LocationDVTChannel: RawRepresentable, Codable, Hashable, Sendable {
 struct LocationProviderAcknowledgement: Equatable, Sendable {
     let requestID: UUID
     let sessionGeneration: UInt64
+    /// The requested connection key (see `LocationTransport.helperWireValue`).
     let physicalTransport: LocationTransport
+    /// What the helper measured; `.unknown` unless the reply proved it.
+    let measuredTransport: MeasuredTransport
     let channel: LocationDVTChannel
     let endpointClass: LocationEndpointClass
 
@@ -128,6 +158,7 @@ struct LocationProviderAcknowledgement: Equatable, Sendable {
         requestID: UUID,
         sessionGeneration: UInt64,
         physicalTransport: LocationTransport,
+        measuredTransport: MeasuredTransport = .unknown,
         channel: LocationDVTChannel,
         endpointClass: LocationEndpointClass
     ) {
@@ -135,6 +166,7 @@ struct LocationProviderAcknowledgement: Equatable, Sendable {
         self.requestID = requestID
         self.sessionGeneration = sessionGeneration
         self.physicalTransport = physicalTransport
+        self.measuredTransport = measuredTransport
         self.channel = channel
         self.endpointClass = endpointClass
     }
@@ -163,7 +195,10 @@ struct LocationInjectionReceipt: Equatable, Sendable {
     let requestID: UUID
     let session: UUID
     let coordinate: LocationCoordinate
+    /// The requested connection key the receipt was matched under.
     let transport: LocationTransport
+    /// What the helper measured for this receipt; the GUI's connection truth.
+    let measuredTransport: MeasuredTransport
     let actualChannel: LocationDVTChannel?
     let endpointClass: LocationEndpointClass
     let sessionGeneration: UInt64
@@ -175,6 +210,7 @@ struct LocationInjectionReceipt: Equatable, Sendable {
         session: UUID,
         coordinate: LocationCoordinate,
         transport: LocationTransport = .usb,
+        measuredTransport: MeasuredTransport = .unknown,
         actualChannel: LocationDVTChannel? = nil,
         endpointClass: LocationEndpointClass = .direct,
         sessionGeneration: UInt64 = 1,
@@ -185,6 +221,7 @@ struct LocationInjectionReceipt: Equatable, Sendable {
         self.session = session
         self.coordinate = coordinate
         self.transport = transport
+        self.measuredTransport = measuredTransport
         self.actualChannel = actualChannel
         self.endpointClass = endpointClass
         self.sessionGeneration = sessionGeneration
@@ -204,6 +241,7 @@ struct LocationInjectionReceipt: Equatable, Sendable {
             session: session,
             coordinate: acknowledgedCoordinate,
             transport: acknowledgement.physicalTransport,
+            measuredTransport: acknowledgement.measuredTransport,
             actualChannel: acknowledgement.channel,
             endpointClass: acknowledgement.endpointClass,
             sessionGeneration: acknowledgement.sessionGeneration,

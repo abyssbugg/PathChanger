@@ -10,7 +10,9 @@ final class LocationStatusPresentationTests: XCTestCase {
         var state = LocationSessionState(desiredLocation: coordinate)
         state.connection = .ready(identity: session)
         let presentation = LocationStatusPresentation(state: state, deviceVisible: true)
-        XCTAssertEqual(presentation.connectionLabel, "Ready over Wi-Fi")
+        // P0-1: the session's transport is the requested key; nothing has been
+        // measured until a receipt arrives, so the label says so.
+        XCTAssertEqual(presentation.connectionLabel, "Ready · transport unknown")
         XCTAssertEqual(presentation.applicationLabel, "Idle")
         XCTAssertFalse(presentation.isSpoofing)
         XCTAssertEqual(presentation.appliedCoordinateLabel, "—")
@@ -103,7 +105,8 @@ final class LocationStatusPresentationTests: XCTestCase {
         let paths = [
             "PathChanger/UI/ContentView.swift",
             "PathChanger/UI/ModeContextCard.swift",
-            "PathChanger/UI/OrganicChrome.swift"
+            "PathChanger/UI/OrganicChrome.swift",
+            "PathChanger/UI/StopTravelCardText.swift"
         ]
         let source = try paths.map { try String(contentsOf: root.appendingPathComponent($0), encoding: .utf8) }.joined()
         for identifier in [
@@ -267,13 +270,20 @@ final class LocationStatusPresentationTests: XCTestCase {
     /// Review 2026-11-03 issue 1: between attempts the pill offered only Start, and was
     /// disabled once discovery dropped the lost phone; nothing could stop the reconnect.
     func testWhileReconnectingThePillStopsTheReconnectAndStaysEnabled() {
+        // G5 U3 H5: with a held location to end, Stop Reconnecting asks first; without one it stops directly.
         for isStarting in [false, true] {
             for isWaiting in [false, true] {
                 XCTAssertEqual(
                     TunnelPillAction.resolve(isRunning: false, requiresLocationQuitDecision: true,
                                              isWaitingForDevice: isWaiting, isStarting: isStarting,
                                              isAutoReconnecting: true),
-                    .stopReconnecting, "starting \(isStarting) waiting \(isWaiting)"
+                    .confirmStopReconnecting, "held location, starting \(isStarting) waiting \(isWaiting)"
+                )
+                XCTAssertEqual(
+                    TunnelPillAction.resolve(isRunning: false, requiresLocationQuitDecision: false,
+                                             isWaitingForDevice: isWaiting, isStarting: isStarting,
+                                             isAutoReconnecting: true),
+                    .stopReconnecting, "no held location, starting \(isStarting) waiting \(isWaiting)"
                 )
             }
         }
@@ -386,5 +396,45 @@ final class LocationStatusPresentationTests: XCTestCase {
         XCTAssertFalse(LocationReapplyAvailability.isOffered(
             connection: .reconnecting(previousGeneration: 1, attempt: 1), application: .idle),
             "an automatic recovery burst reapplies by itself")
+    }
+}
+
+// MARK: - P0-1 connection label reads the measured transport
+
+@MainActor
+final class MeasuredTransportPresentationTests: XCTestCase {
+    private let coordinate = LocationCoordinate(latitude: 35.6762, longitude: 139.6503)
+    private let session = LocationSessionIdentity(stableDeviceID: "udid", transport: .wifi, endpointClass: .remoteServiceDiscovery, generation: 7)
+
+    private func state(measured: MeasuredTransport, generation: UInt64 = 7) -> LocationSessionState {
+        let receipt = LocationInjectionReceipt(
+            requestID: UUID(), session: UUID(), coordinate: coordinate, transport: .wifi,
+            measuredTransport: measured, endpointClass: .remoteServiceDiscovery,
+            sessionGeneration: generation, completedAt: Date(timeIntervalSince1970: 1), outcome: .applied
+        )
+        return LocationSessionState(desiredLocation: coordinate, lastAcknowledgedReceipt: receipt,
+                                    connection: .ready(identity: session), application: .active(receipt: receipt))
+    }
+
+    func testLabelShowsMeasuredUSBEvenWhenWiFiWasRequested() {
+        let p = LocationStatusPresentation(state: state(measured: .usb), deviceVisible: true)
+        XCTAssertEqual(p.connectionLabel, "Ready over USB")
+        XCTAssertTrue(p.sessionDiagnostic.contains("Wi-Fi requested, measured USB"), p.sessionDiagnostic)
+    }
+
+    func testLabelShowsMeasuredNetworkAsWiFi() {
+        XCTAssertEqual(LocationStatusPresentation(state: state(measured: .network), deviceVisible: true).connectionLabel,
+                       "Ready over Wi-Fi")
+    }
+
+    func testUnknownMeasurementIsShownHonestly() {
+        let p = LocationStatusPresentation(state: state(measured: .unknown), deviceVisible: true)
+        XCTAssertEqual(p.connectionLabel, "Ready · transport unknown")
+        XCTAssertTrue(p.sessionDiagnostic.contains("measured unknown"), p.sessionDiagnostic)
+    }
+
+    func testStaleReceiptMeasurementDoesNotLabelTheNewSession() {
+        let p = LocationStatusPresentation(state: state(measured: .network, generation: 6), deviceVisible: true)
+        XCTAssertEqual(p.connectionLabel, "Ready · transport unknown")
     }
 }

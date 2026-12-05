@@ -132,6 +132,8 @@ enum L10n {
         static let exportGPX = LocalizedStringKey("route.export")
         static let library = LocalizedStringKey("route.library")
         static let noRoute = LocalizedStringKey("route.noRoute")
+        /// Heading of the stop options in Jump, Two-Spot and Multi-Spot (D-UX3).
+        static var atEachStop: String { NSLocalizedString("route.atEachStop", comment: "Stop options heading") }
         static func pointCount(_ count: Int) -> String {
             String(format: NSLocalizedString("route.pointCount", comment: ""), count)
         }
@@ -173,6 +175,57 @@ enum L10n {
             static let rateLimit = LocalizedStringKey("settings.advanced.rateLimit")
             static let rateLimitDesc = LocalizedStringKey("settings.advanced.rateLimitDesc")
         }
+    }
+
+    // MARK: - Settings panel sections moved from the removed Settings window (UX-4)
+    /// The Diagnostics sheet's tunnel endpoint block (UX-4b).
+    enum Diagnostics {
+        static var tunnelEndpoint: String { NSLocalizedString("diagnostics.tunnelEndpoint", comment: "Diagnostics heading") }
+        static var tunnelAddress: String { NSLocalizedString("diagnostics.tunnelAddress", comment: "Diagnostics: RSD address, %@ is the address") }
+        static var tunnelPort: String { NSLocalizedString("diagnostics.tunnelPort", comment: "Diagnostics: RSD port, %@ is the port number") }
+        static var tunnelInterface: String { NSLocalizedString("diagnostics.tunnelInterface", comment: "Diagnostics: network interface, %@ is its name") }
+    }
+
+    enum SettingsPanel {
+        static var tunnel: String { NSLocalizedString("settingsPanel.tunnel", comment: "Settings panel") }
+        static var tunnelStatus: String { NSLocalizedString("settingsPanel.tunnel.status", comment: "Settings panel") }
+        static var lastError: String { NSLocalizedString("settingsPanel.tunnel.lastError", comment: "Settings panel") }
+        static var starting: String { NSLocalizedString("settingsPanel.tunnel.starting", comment: "Settings panel") }
+        static var running: String { NSLocalizedString("settingsPanel.tunnel.running", comment: "Settings panel") }
+        static var notRunning: String { NSLocalizedString("settingsPanel.tunnel.notRunning", comment: "Settings panel") }
+        static var stopReconnecting: String { NSLocalizedString("settingsPanel.tunnel.stopReconnecting", comment: "Settings panel") }
+        static var reconnectTunnel: String { NSLocalizedString("settingsPanel.tunnel.reconnect", comment: "Settings panel") }
+        static var stopConfirmTitle: String { NSLocalizedString("settingsPanel.tunnel.stopConfirm.title", comment: "Settings panel") }
+        static var stopConfirmMessage: String { NSLocalizedString("settingsPanel.tunnel.stopConfirm.message", comment: "Settings panel") }
+        static var commandTimeout: String { NSLocalizedString("settingsPanel.commandTimeout", comment: "Settings panel") }
+        static var commandTimeoutDetail: String { NSLocalizedString("settingsPanel.commandTimeout.detail", comment: "Settings panel") }
+        static var seconds: String { NSLocalizedString("settingsPanel.seconds", comment: "Settings panel") }
+        static var shortcuts: String { NSLocalizedString("settingsPanel.shortcuts", comment: "Settings panel") }
+        static var spaceKey: String { NSLocalizedString("settingsPanel.key.space", comment: "Settings panel") }
+        static var shortcutSetLocation: String { NSLocalizedString("settingsPanel.shortcut.setLocation", comment: "Settings panel") }
+        static var shortcutClearLocation: String { NSLocalizedString("settingsPanel.shortcut.clearLocation", comment: "Settings panel") }
+        static var shortcutRefreshDevices: String { NSLocalizedString("settingsPanel.shortcut.refreshDevices", comment: "Settings panel") }
+        static var shortcutStartSimulation: String { NSLocalizedString("settingsPanel.shortcut.startSimulation", comment: "Settings panel") }
+        static var shortcutPauseSimulation: String { NSLocalizedString("settingsPanel.shortcut.pauseSimulation", comment: "Settings panel") }
+        static var shortcutStopSimulation: String { NSLocalizedString("settingsPanel.shortcut.stopSimulation", comment: "Settings panel") }
+        static var shortcutOpenSettings: String { NSLocalizedString("settingsPanel.shortcut.openSettings", comment: "Settings panel") }
+        static var troubleshooting: String { NSLocalizedString("settingsPanel.troubleshooting", comment: "Settings panel") }
+        static var runDiagnostics: String { NSLocalizedString("settingsPanel.runDiagnostics", comment: "Settings panel") }
+        static var runDiagnosticsDetail: String { NSLocalizedString("settingsPanel.runDiagnostics.detail", comment: "Settings panel") }
+        static var run: String { NSLocalizedString("settingsPanel.run", comment: "Settings panel") }
+        static var version: String { NSLocalizedString("settingsPanel.version", comment: "Settings panel") }
+        static var versionAndBuild: String { NSLocalizedString("settingsPanel.versionAndBuild", comment: "Settings panel") }
+        static var unknownVersion: String { NSLocalizedString("settingsPanel.version.unknown", comment: "Settings panel") }
+        static var iosSupport: String { NSLocalizedString("settingsPanel.iosSupport", comment: "Settings panel") }
+        static var iosSupportValue: String { NSLocalizedString("settingsPanel.iosSupport.value", comment: "Settings panel") }
+        static var documentation: String { NSLocalizedString("settingsPanel.documentation", comment: "Settings panel") }
+        static var open: String { NSLocalizedString("settingsPanel.open", comment: "Settings panel") }
+        static var menuItem: String { NSLocalizedString("settingsPanel.menuItem", comment: "Settings panel") }
+        static var startTunnel: String { NSLocalizedString("tunnel.start", comment: "Settings panel") }
+        static var stopTunnel: String { NSLocalizedString("tunnel.stop", comment: "Settings panel") }
+        static var cancel: String { NSLocalizedString("action.cancel", comment: "Settings panel") }
+        static var advanced: String { NSLocalizedString("settings.advanced", comment: "Settings panel") }
+        static var about: String { NSLocalizedString("settings.about", comment: "Settings panel") }
     }
 
     // MARK: - Tunnel

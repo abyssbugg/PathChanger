@@ -66,7 +66,7 @@ struct DependencyErrorView: View {
                             .font(.system(size: 14, weight: .semibold))
                             .foregroundColor(.white)
 
-                        Text("This rebuilds PathChanger's managed Python runtime (pyenv-first bootstrap) with the latest pymobiledevice3. Compatible runtimes are accepted by capability probe.")
+                        Text("This rebuilds PathChanger's managed Python 3.13 runtime (pyenv-first bootstrap) from the tested, hash-checked pymobiledevice3 lock shipped with the app.")
                             .font(.system(size: 13, weight: .regular))
                             .foregroundColor(.gray)
 
@@ -97,7 +97,7 @@ struct DependencyErrorView: View {
                             .foregroundColor(.white)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 10)
-                            .background(validator.validationStatus == .installing ? Color.gray : Color.blue)
+                            .background(validator.validationStatus == .installing ? Color.gray : Organic.actionBlue)
                             .cornerRadius(8)
                         }
                         .buttonStyle(PlainButtonStyle())
@@ -123,7 +123,7 @@ struct DependencyErrorView: View {
                         .foregroundColor(.white)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
-                        .background(Color.blue.opacity(0.7))
+                        .background(Organic.actionBlue)
                         .cornerRadius(8)
                     }
                     .buttonStyle(PlainButtonStyle())
@@ -135,7 +135,7 @@ struct DependencyErrorView: View {
             .padding(32)
             .frame(maxWidth: .infinity)
         }
-        .frame(minWidth: 800, minHeight: 600)
+        .frame(minWidth: WindowLayout.minimumContentSize.width, minHeight: WindowLayout.minimumContentSize.height)
     }
 }
 
@@ -143,6 +143,11 @@ struct DependencyErrorView: View {
 
 struct ErrorItemView: View {
     let error: DependencyValidator.ValidationError
+
+    /// P1-2b: what the user should do, shown under the message.
+    var suggestionText: String? {
+        error.suggestion.isEmpty ? nil : error.suggestion
+    }
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -159,6 +164,14 @@ struct ErrorItemView: View {
                 Text(error.message)
                     .font(.system(size: 12, weight: .regular))
                     .foregroundColor(.gray)
+
+                if let suggestionText {
+                    Text(suggestionText)
+                        .font(.system(size: 12, weight: .regular))
+                        .foregroundColor(.white.opacity(0.85))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
             }
 
             Spacer()
@@ -183,9 +196,9 @@ struct ErrorItemView: View {
     var errorColor: Color {
         switch error.type {
         case .pythonMissing, .pymobiledevice3Missing, .pythonNotExecutable:
-            return .red
+            return Organic.statusRed
         case .pythonVersionTooOld, .pymobiledevice3CapabilitiesMissing:
-            return .yellow
+            return Organic.statusYellow
         }
     }
 

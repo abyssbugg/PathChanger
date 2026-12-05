@@ -83,28 +83,75 @@ public enum ProcessEnvironment {
 
     // MARK: - Public API
 
+    /// Variables a subprocess may inherit from the app's environment.
+    ///
+    /// Everything else is dropped: Python startup/site overrides (`PYTHON*`),
+    /// virtualenv/pip state (`VIRTUAL_ENV`, `PIP_*`), dynamic-loader injectors
+    /// (`DYLD_*`), proxy and certificate redirects (`*_PROXY`, `SSL_CERT_FILE`,
+    /// `*_CA_BUNDLE`), toolchain hooks (`CC`, `CFLAGS`, `CPATH`), interpreter
+    /// preload hooks (`NODE_OPTIONS`, `RUBYOPT`), agent sockets (`SSH_AUTH_SOCK`),
+    /// secrets, and test-host markers. Children get a deterministic minimal
+    /// environment — an allowlist, never a denylist (F-06).
+    private static let inheritedAllowlist: Set<String> = [
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "LANG",
+        "LC_ALL",
+        "TMPDIR",
+        "SHELL",
+        "TERM",
+        "__CF_USER_TEXT_ENCODING",
+    ]
+
+    /// Locale category beyond `LC_ALL`: `LC_CTYPE`, `LC_MESSAGES`, and friends only
+    /// steer text encoding — safe to inherit, stripped by the exact-key allowlist
+    /// above unless matched here.
+    private static let inheritedAllowlistPrefixes: [String] = ["LC_"]
+
     /// Generate a fully configured environment for subprocess execution
     ///
     /// This method creates an environment dictionary suitable for Process.environment.
     /// It includes:
-    /// - Restricted PATH with approved directories only
-    /// - Removal of parent Python, virtual-environment, and pip overrides
-    /// - All other current process environment variables
+    /// - Restricted PATH with approved directories only (never inherited)
+    /// - A strict allowlist of inherited variables (see ``inheritedAllowlist``)
+    /// - `PYTHONNOUSERSITE=1` and `PYTHONDONTWRITEBYTECODE=1` on every launch —
+    ///   harmless for non-Python children, protective for Python ones
     ///
     /// # Thread Safety
     /// This method is thread-safe and can be called from any queue.
     ///
+    /// - Parameter environment: The environment to filter; defaults to this
+    ///   process's environment. Injectable so tests can prove hostile inherited
+    ///   variables never reach a child.
     /// - Returns: Environment dictionary ready for use with Process
-    public static func configured() -> [String: String] {
-        var env = ProcessInfo.processInfo.environment
+    public static func configured(
+        environment inherited: [String: String] = ProcessInfo.processInfo.environment
+    ) -> [String: String] {
+        var env: [String: String] = [:]
 
         env["PATH"] = approvedPathDirectories.joined(separator: ":")
-        env.removeValue(forKey: "PYTHONPATH")
-        env.removeValue(forKey: "PYTHONHOME")
-        env.removeValue(forKey: "VIRTUAL_ENV")
-        for key in env.keys.filter({ $0.hasPrefix("PIP_") }) {
-            env.removeValue(forKey: key)
+
+        for key in inheritedAllowlist {
+            if let value = inherited[key] {
+                env[key] = value
+            }
         }
+        for (key, value) in inherited
+        where inheritedAllowlistPrefixes.contains(where: { key.hasPrefix($0) }) {
+            env[key] = value
+        }
+
+        // HOME is required by packages and tools that resolve `~`; fall back to
+        // the user's home when the inherited environment lacks it.
+        if env["HOME"] == nil {
+            env["HOME"] = NSHomeDirectory()
+        }
+
+        // Python isolation flags on every launch: user site-packages stay out of
+        // the managed runtime's import path and no .pyc files are written into it.
+        env["PYTHONNOUSERSITE"] = "1"
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
 
         return env
     }

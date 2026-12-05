@@ -49,10 +49,9 @@ final class PerformanceTests: XCTestCase {
         }
 
         measure {
-            for coordinate in testCoordinates {
-                // Simulate coordinate processing
-                let _ = coordinate.latitude * 0.9999
-                let _ = coordinate.longitude * 0.9999
+            // F-18: exercise the real geo transform, not bare Double arithmetic.
+            for index in testCoordinates.indices.dropLast() {
+                _ = Geo.distance(from: testCoordinates[index], to: testCoordinates[index + 1])
             }
         }
     }
@@ -205,9 +204,9 @@ final class PerformanceTests: XCTestCase {
         }
 
         measure {
+            // F-18: exercise the model's real validation, not hand-rolled comparisons.
             for coord in validCoordinates {
-                let _ = coord.latitude >= -90 && coord.latitude <= 90
-                let _ = coord.longitude >= -180 && coord.longitude <= 180
+                _ = coord.isValid
             }
         }
     }
@@ -332,19 +331,22 @@ final class PerformanceTests: XCTestCase {
         return bytes / (1024 * 1024) // Convert to MB
     }
 
-    /// Get current open file descriptor count
+    /// Get current open file descriptor count.
+    /// F-18: proc_pidinfo lists only open descriptors — the old 0..<getdtablesize()
+    /// fstat scan (~1M calls) was needlessly slow under the shared test host.
     private func getOpenFileDescriptorCount() -> Int {
-        var count = 0
-        let maxFDs = Darwin.getdtablesize()
-
-        for i in 0..<maxFDs {
-            var sb = stat()
-            if Darwin.fstat(Int32(i), &sb) == 0 {
-                count += 1
-            }
-        }
-
-        return count
+        var needed = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, nil, 0)
+        guard needed > 0 else { return 0 }
+        var infos = [proc_fdinfo](
+            repeating: proc_fdinfo(),
+            count: Int(needed) / MemoryLayout<proc_fdinfo>.stride + 8
+        )
+        needed = proc_pidinfo(
+            getpid(), PROC_PIDLISTFDS, 0, &infos,
+            Int32(MemoryLayout<proc_fdinfo>.stride * infos.count)
+        )
+        guard needed > 0 else { return 0 }
+        return min(Int(needed) / MemoryLayout<proc_fdinfo>.stride, infos.count)
     }
 
     /// Create a mock device for testing

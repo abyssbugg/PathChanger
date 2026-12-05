@@ -1,0 +1,17 @@
+# Sourcery — Python refactoring suggestions and AI pull-request review.
+# Rule-based analysis covers Python only (scripts/, Tests/python/); Swift is not supported
+# by Sourcery's rules and is reviewed by CodeRabbit and Codacy instead. Suggestions are
+# review-only: nothing is auto-applied.
+version: '1'
+ignore:
+  - PathChanger.xcodeproj/
+  - docs/archive/
+  - .build/
+rule_settings:
+  enable:
+    - default
+  rule_types:
+    - refactoring
+    - suggestion
+    - comment
+  python_version: '3.13'

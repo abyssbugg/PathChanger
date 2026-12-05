@@ -67,6 +67,8 @@ enum TunnelPillAction: Equatable {
     case confirmStop
     case stop
     case stopReconnecting
+    /// G5 H5: Stop Reconnecting that would end a held location asks first.
+    case confirmStopReconnecting
     /// The tunnel failed: reopen it without stopping anything (`AppState.reconnectTunnel`).
     case reconnect
     case start
@@ -83,7 +85,7 @@ enum TunnelPillAction: Equatable {
         if isRunning { return requiresLocationQuitDecision ? .confirmStop : .stop }
         // Between attempts (idle or error) and inside one (starting), the click stops the
         // automatic reconnect (review 2026-11-03 issue 1).
-        if isAutoReconnecting { return .stopReconnecting }
+        if isAutoReconnecting { return requiresLocationQuitDecision ? .confirmStopReconnecting : .stopReconnecting }
         if isWaitingForDevice { return .stop }
         if isStarting { return .none }
         return isError ? .reconnect : .start
@@ -91,8 +93,9 @@ enum TunnelPillAction: Equatable {
 
     /// The pill stays clickable while reconnecting even after discovery dropped the lost
     /// phone from the selection: it is the only way to stop the reconnect from the window.
-    static func isEnabled(hasSelectedDevice: Bool, isWaitingForDevice: Bool, isAutoReconnecting: Bool) -> Bool {
-        hasSelectedDevice || isWaitingForDevice || isAutoReconnecting
+    static func isEnabled(hasSelectedDevice: Bool, isWaitingForDevice: Bool, isAutoReconnecting: Bool,
+                          isRunning: Bool = false) -> Bool {
+        hasSelectedDevice || isWaitingForDevice || isAutoReconnecting || isRunning
     }
 }
 
@@ -193,6 +196,11 @@ struct TunnelPillModel: Equatable {
     let action: TunnelPillAction
     let isEnabled: Bool
     let hasSelectedDevice: Bool
+    /// G5 H6: Stop's latch holds and its disconnect is not confirmed.
+    var stopUnconfirmed = false
+    /// G5 H6: Retry Disconnect presses left in this latch, and the budget.
+    var retryRemaining = 0
+    var retryBudget = 0
 
     static func resolve(
         isRunning: Bool,
@@ -201,7 +209,10 @@ struct TunnelPillModel: Equatable {
         isStarting: Bool,
         isError: Bool,
         isAutoReconnecting: Bool,
-        hasSelectedDevice: Bool
+        hasSelectedDevice: Bool,
+        stopUnconfirmed: Bool = false,
+        retryRemaining: Int = 0,
+        retryBudget: Int = 0
     ) -> TunnelPillModel {
         TunnelPillModel(
             phase: TunnelPillPhase.resolve(
@@ -215,10 +226,21 @@ struct TunnelPillModel: Equatable {
             ),
             isEnabled: TunnelPillAction.isEnabled(
                 hasSelectedDevice: hasSelectedDevice, isWaitingForDevice: isWaitingForDevice,
-                isAutoReconnecting: isAutoReconnecting
+                isAutoReconnecting: isAutoReconnecting, isRunning: isRunning
             ),
-            hasSelectedDevice: hasSelectedDevice
+            hasSelectedDevice: hasSelectedDevice,
+            stopUnconfirmed: stopUnconfirmed,
+            retryRemaining: retryRemaining,
+            retryBudget: retryBudget
         )
+    }
+
+    /// G5 H6: whether the pill offers Retry Disconnect, and its words.
+    var showsRetryDisconnect: Bool { stopUnconfirmed && phase == .stopped && retryRemaining > 0 }
+    var retryDisconnectTitle: String? {
+        guard showsRetryDisconnect else { return nil }
+        return String(format: NSLocalizedString("tunnel.retryDisconnect.remaining", comment: "Retry Disconnect with the presses left"),
+                      retryRemaining, retryBudget)
     }
 
     var statusText: String {
@@ -228,7 +250,7 @@ struct TunnelPillModel: Equatable {
         case .reconnecting: return "Reconnecting…"
         case .live: return "Tunnel live"
         case .error: return "Tunnel failed"
-        case .stopped: return "Tunnel off"
+        case .stopped: return stopUnconfirmed ? "Stop requested — disconnection not confirmed." : "Tunnel off"
         }
     }
 
@@ -236,7 +258,7 @@ struct TunnelPillModel: Equatable {
     var actionText: String? {
         switch action {
         case .confirmStop, .stop: return phase == .waitingForDevice ? "Cancel" : "Stop"
-        case .stopReconnecting: return "Stop"
+        case .stopReconnecting, .confirmStopReconnecting: return "Stop"
         case .reconnect: return "Reconnect"
         case .start: return "Start tunnel"
         case .none: return nil
@@ -247,7 +269,7 @@ struct TunnelPillModel: Equatable {
     var accessibilityLabel: String {
         switch action {
         case .confirmStop, .stop: return phase == .waitingForDevice ? "Cancel waiting for the iPhone" : "Stop tunnel"
-        case .stopReconnecting: return "Stop reconnecting"
+        case .stopReconnecting, .confirmStopReconnecting: return "Stop reconnecting"
         case .reconnect: return "Reconnect tunnel"
         case .start: return "Start tunnel"
         case .none: return statusText
@@ -366,7 +388,7 @@ extension AppMode {
 /// card closed (`.standard`); the offscreen GUI snapshots open other states.
 struct ContentViewInitialState: Equatable {
     var mode: AppMode = .teleport
-    var cardOpen = false
+    var cardOpen = false, savedOpen = false
     var showSettings = false
 
     static let standard = ContentViewInitialState()
@@ -470,22 +492,20 @@ struct ContentView: View {
                     .zIndex(30)
             }
         }
-        .frame(minWidth: 1180, minHeight: 760)
+        .frame(minWidth: WindowLayout.minimumContentSize.width, minHeight: WindowLayout.minimumContentSize.height)
+        .installsWindowChrome()
         .background(Organic.bg)
         .preferredColorScheme(OrganicAppearance.persisted(appearanceRaw).colorScheme)
         .onAppear {
             selectedMode = initialState.mode
             appState.activeMode = initialState.mode
-            cardOpen = initialState.cardOpen
-            showSettings = initialState.showSettings
+            (cardOpen, savedOpen, showSettings) = (initialState.cardOpen, initialState.savedOpen, initialState.showSettings)
             appState.isSettingsPanelShown = showSettings
             Organic.registerFonts()
             syncCoordFields()
             coachOpen = !dismissedCoach && initialState == .standard
         }
-        .onChange(of: showSettings) { _, shown in
-            appState.isSettingsPanelShown = shown
-        }
+        .mirrorsSettingsPanel($showSettings, flag: $appState.isSettingsPanelShown)
         .onDisappear { appState.isSettingsPanelShown = false }
         .onChange(of: selectedMode) { oldMode, newMode in
             if newMode != .settings {
@@ -574,14 +594,14 @@ struct ContentView: View {
                     onMove: performMove,
                     onCommitCoords: commitTeleport
                 )
-                .padding(ModeContextCard.placementInsets)
+                .modeCardPlacement()
                 .zIndex(25)
             }
 
             VStack {
                 Spacer().allowsHitTesting(false)
                 HStack {
-                    handleButton
+                    handleButton.panelHandlePlacement(panelOpen: cardOpen || savedOpen)
                     Spacer().allowsHitTesting(false)
                 }
                 Spacer().allowsHitTesting(false)
@@ -593,49 +613,52 @@ struct ContentView: View {
         }
     }
 
-    /// One panel for finding a place, choosing a mode and reading where the phone stands:
-    /// the search field and the mode switcher on top, then Connection, Location, Movement
-    /// and the applied coordinate, with Reapply and Clear at the end of that row.
+    /// Three stacked bars (D-UX4): the search field; the five modes, centred; then Connection,
+    /// Location, Movement and the applied coordinate with Reapply, Clear and Saved & History.
     private var locationPanel: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: Organic.space2) {
-                searchField
-                modePill
-            }
-            .padding(LocationPanelMetrics.inset)
-            .frame(height: LocationPanelMetrics.topRowHeight)
-            Rectangle().fill(Organic.neutral300).frame(height: 1)
-            HStack(spacing: Organic.space2) {
-                statusCluster
-                Spacer(minLength: Organic.space2)
-                if let reapply = reapplyLocationButton {
-                    reapply
-                }
-                clearLocationButton
-            }
-            .padding(.leading, LocationPanelMetrics.inset)
-            .padding(.trailing, LocationPanelMetrics.inset + 2)
-            .frame(height: LocationPanelMetrics.statusRowHeight)
+        VStack(spacing: LocationPanelMetrics.barSpacing) {
+            searchBarPanel
+            modeBarPanel
+            statusBarPanel
         }
         .frame(maxWidth: LocationPanelMetrics.maxWidth)
-        .background(
-            RoundedRectangle(cornerRadius: Organic.radiusMD, style: .continuous)
-                .fill(Organic.neutral100)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: Organic.radiusMD, style: .continuous)
-                .strokeBorder(Organic.neutral300, lineWidth: 1)
-        )
-        .shadow(color: Organic.shadow.opacity(0.10), radius: 10, y: 3)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Location")
+    }
+
+    private var searchBarPanel: some View {
+        searchField
+            .padding(LocationPanelMetrics.inset)
+            .locationBar("locationBar.search", height: LocationPanelMetrics.searchBarHeight)
+    }
+
+    private var modeBarPanel: some View {
+        modePill
+            .recordsMapOverlayFrame("modeGroup")
+            .frame(maxWidth: .infinity, alignment: .center)
+            .locationBar("locationBar.modes", height: LocationPanelMetrics.modeBarHeight)
+    }
+
+    private var statusBarPanel: some View {
+        HStack(spacing: Organic.space2) {
+            statusCluster
+            Spacer(minLength: Organic.space2)
+            if let reapply = reapplyLocationButton {
+                reapply
+            }
+            clearLocationButton
+            savedHistoryButton.recordsMapOverlayFrame("savedHistoryButton")
+        }
+        .padding(.leading, LocationPanelMetrics.inset)
+        .padding(.trailing, LocationPanelMetrics.inset + 2)
+        .locationBar("locationBar.status", height: LocationPanelMetrics.statusRowHeight)
     }
 
     private var searchField: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Organic.neutral500)
+                .foregroundStyle(Organic.neutral600)
                 .accessibilityHidden(true)
             TextField("Search a place or coordinates", text: $searchService.searchText)
                 .textFieldStyle(.plain)
@@ -684,7 +707,7 @@ struct ContentView: View {
                                 .lineLimit(1)
                             Text(result.subtitle)
                                 .font(Organic.mono(10))
-                                .foregroundStyle(Organic.neutral600)
+                                .foregroundStyle(Organic.neutral700)
                                 .lineLimit(1)
                         }
                         Spacer(minLength: 0)
@@ -849,7 +872,7 @@ struct ContentView: View {
         }
     }
 
-    /// The five modes as one segmented row (every label in full), then Saved & History.
+    /// The five modes as one segmented row (every label in full).
     private var modePill: some View {
         HStack(spacing: 2) {
             ForEach(AppMode.mapModes) { mode in
@@ -889,30 +912,30 @@ struct ContentView: View {
                 )
                 .accessibilityIdentifier(mode.locationAccessibilityIdentifier)
             }
-            Rectangle()
-                .fill(Organic.neutral300)
-                .frame(width: 1, height: 22)
-                .padding(.horizontal, 4)
-            Button {
-                savedOpen.toggle()
-                if savedOpen {
-                    cardOpen = false
-                    coachOpen = false
-                }
-            } label: {
-                Image(systemName: "bookmark")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(savedOpen ? Organic.accentInk : Organic.neutral700)
-                    .frame(width: 44, height: 44)
-                    .background(Circle().fill(savedOpen ? Organic.accent : Color.clear))
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .help(NSLocalizedString("location.savedHistory", comment: "Saved places and location history"))
-            .accessibilityLabel(NSLocalizedString("location.savedHistory", comment: "Saved places and location history"))
         }
         .fixedSize()
         .background(Capsule().fill(Organic.neutral200))
+    }
+
+    /// Saved & History, at the end of the status bar (UX-3).
+    private var savedHistoryButton: some View {
+        Button {
+            savedOpen.toggle()
+            if savedOpen {
+                cardOpen = false
+                coachOpen = false
+            }
+        } label: {
+            Image(systemName: "bookmark")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(savedOpen ? Organic.accentInk : Organic.neutral700)
+                .frame(width: 44, height: 44)
+                .background(Circle().fill(savedOpen ? Organic.accent : Color.clear))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(NSLocalizedString("location.savedHistory", comment: "Saved places and location history"))
+        .accessibilityLabel(NSLocalizedString("location.savedHistory", comment: "Saved places and location history"))
     }
 
     private var handleButton: some View {
@@ -933,9 +956,9 @@ struct ContentView: View {
                 .rotationEffect(.degrees(cardOpen || savedOpen ? 0 : 180))
                 .frame(width: 17, height: 46)
                 .background(Organic.neutral100)
-                .clipShape(UnevenRoundedRectangle(topLeadingRadius: 0, bottomLeadingRadius: 0, bottomTrailingRadius: 10, topTrailingRadius: 10, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .overlay(
-                    UnevenRoundedRectangle(topLeadingRadius: 0, bottomLeadingRadius: 0, bottomTrailingRadius: 10, topTrailingRadius: 10, style: .continuous)
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .stroke(Organic.neutral300, lineWidth: 1)
                 )
                 .shadow(color: Organic.shadow.opacity(0.08), radius: 3, y: 1)
@@ -951,7 +974,7 @@ struct ContentView: View {
                 Spacer()
                 HStack(spacing: 10) {
                     Image(systemName: "lightbulb")
-                        .foregroundStyle(Organic.accent400)
+                        .foregroundStyle(Organic.accent700)
                     Text(appState.canStartSimulation
                          ? "Click the map to set a destination — the card comes to you."
                          : "Connect a device or start the tunnel, then click the map.")
@@ -963,7 +986,7 @@ struct ContentView: View {
                     }
                     .buttonStyle(.plain)
                     .font(Organic.body(10, weight: .bold))
-                    .foregroundStyle(Organic.accent400)
+                    .foregroundStyle(Organic.accent700)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4)
                     .background(Organic.neutral100.opacity(0.12))
@@ -1072,18 +1095,6 @@ struct ContentView: View {
     }
 }
 
-/// The location panel's fixed geometry: the mode card is placed right under it.
-enum LocationPanelMetrics {
-    static let maxWidth: CGFloat = 820
-    static let inset: CGFloat = 6
-    /// 44 pt search field and mode buttons, plus the inset above and below.
-    static let topRowHeight: CGFloat = 56
-    static let statusRowHeight: CGFloat = 46
-    static let actionHeight: CGFloat = 30
-    /// Top row, hairline, status row.
-    static let height: CGFloat = topRowHeight + 1 + statusRowHeight
-}
-
 /// Connection, Location, Movement and Applied, side by side, split by hairlines: a dot in
 /// the state's tone, a small label, the value. Equatable on what it shows.
 struct LocationStatusStrip: View, Equatable {
@@ -1128,12 +1139,12 @@ struct LocationStatusStrip: View, Equatable {
         VStack(alignment: .leading, spacing: 1) {
             Text(NSLocalizedString(titleKey, comment: "Location status domain"))
                 .font(Organic.body(10, weight: .semibold))
-                .foregroundStyle(Organic.neutral600)
+                .foregroundStyle(Organic.neutral700)
             HStack(spacing: 6) {
                 Circle().fill(tone).frame(width: 7, height: 7)
                 Text(value)
                     .font(isCoordinate && value != Self.noCoordinate ? Organic.mono(11.5, weight: .semibold) : Organic.body(12, weight: .semibold))
-                    .foregroundStyle(value == Self.noCoordinate ? Organic.neutral600 : Organic.neutral900)
+                    .foregroundStyle(value == Self.noCoordinate ? Organic.neutral700 : Organic.neutral900)
                     .lineLimit(1)
                     .monospacedDigit()
             }
@@ -1193,52 +1204,6 @@ struct TunnelNoticeView: View {
     }
 }
 
-struct IOS18WarningBanner: View {
-    let device: Device
-    @State private var isExpanded = false
-    @State private var showDialog = false
-    @State private var isDismissed = false
-
-    var body: some View {
-        if !isDismissed && !AppPreferences.shared.isIOS18WarningDismissed(for: device.id) {
-            HStack(spacing: 12) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(Organic.accent600)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("iOS \(device.iosVersion) — keep the tunnel running")
-                        .font(Organic.body(13, weight: .semibold))
-                    if isExpanded {
-                        Text("If the pin snaps back, start the tunnel again and leave PathChanger open.")
-                            .font(Organic.body(11))
-                            .foregroundStyle(Organic.neutral600)
-                    }
-                }
-                Spacer()
-                Button("Learn More") { showDialog = true }
-                    .buttonStyle(.plain)
-                    .font(Organic.body(12, weight: .bold))
-                    .foregroundStyle(Organic.accent700)
-                Button {
-                    AppPreferences.shared.setIOS18WarningDismissed(for: device.id)
-                    isDismissed = true
-                } label: {
-                    Image(systemName: "xmark")
-                        .foregroundStyle(Organic.neutral600)
-                }
-                .buttonStyle(.plain)
-            }
-            .padding(12)
-            .background(Organic.accent100)
-            .sheet(isPresented: $showDialog) {
-                IOS18WarningDialogView(
-                    deviceVersion: device.iosVersion,
-                    onDismiss: { showDialog = false },
-                    onLearnMore: { url in NSWorkspace.shared.open(url) }
-                )
-            }
-        }
-    }
-}
 
 #if DEBUG
 struct ContentView_Previews: PreviewProvider {

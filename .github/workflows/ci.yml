@@ -14,139 +14,296 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # CI-1: GitHub retired macos-14 on 2026-11-02 (jobs were cancelled before start).
+  # Pin one GA Xcode on the xcode-27 Apple Silicon image so an image default change
+  # can never silently change the toolchain.
+  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+
 jobs:
-  build:
-    name: Build & Test
-    runs-on: macos-14
+  config-validation:
+    name: Config & Lockfile Validation
+    runs-on: xcode-27
 
     steps:
     - name: Checkout
       env:
         GITHUB_TOKEN: ${{ github.token }}
       run: |
+        set -euo pipefail
         git init "$GITHUB_WORKSPACE"
         git -C "$GITHUB_WORKSPACE" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
         git -C "$GITHUB_WORKSPACE" config gc.auto 0
         git -C "$GITHUB_WORKSPACE" config advice.detachedHead false
         git config --global --add safe.directory "$GITHUB_WORKSPACE"
+        # F-04: credentials via GIT_CONFIG_* env, never -c argv.
         AUTH_HEADER=$(printf "x-access-token:%s" "$GITHUB_TOKEN" | base64 | tr -d '\n')
-        git -C "$GITHUB_WORKSPACE" -c http.https://github.com/.extraheader="AUTHORIZATION: basic ${AUTH_HEADER}" fetch --no-tags --prune --depth=1 origin "$GITHUB_SHA"
+        export GIT_CONFIG_COUNT=1
+        export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+        export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${AUTH_HEADER}"
+        git -C "$GITHUB_WORKSPACE" fetch --no-tags --prune --depth=1 origin "$GITHUB_SHA"
         git -C "$GITHUB_WORKSPACE" checkout --force FETCH_HEAD
+        unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 AUTH_HEADER
+
+    # F-22: these three validators are required gates — release-config coherence,
+    # W1 SwiftPM/Xcode-wrapper lockfile convergence (real JSON parsing), and
+    # generated-project target sources/settings parity. They were previously
+    # only exercised inside release-validation.yml, so drift could merge green.
+    - name: Validate Release Configuration
+      run: |
+        set -euo pipefail
+        chmod +x scripts/validate-release-config.sh scripts/validate-w1-convergence-lock.sh
+        scripts/validate-release-config.sh
+
+    - name: Validate W1 Convergence Lock
+      run: |
+        set -euo pipefail
+        scripts/validate-w1-convergence-lock.sh
+
+    - name: Validate Xcode Wrapper Parity
+      run: |
+        set -euo pipefail
+        python3 scripts/validate-xcode-wrapper.py
+
+    # P1-1: every Python test (release scripts and the location helper),
+    # found by glob. Each file must pass at least one check and fail none.
+    - name: Python Tests
+      run: |
+        set -euo pipefail
+        scripts/run-python-tests.sh
+
+    # P1-2: the committed lock pins what its input pins, every entry is exact and
+    # hashed, and every hash and Apple Silicon wheel exists on PyPI (no source builds).
+    - name: Verify Location Lock Against PyPI
+      run: |
+        set -euo pipefail
+        python3 scripts/pymobiledevice3_lock.py check-lock scripts/requirements-location.lock --in scripts/requirements-location.in
+        python3 scripts/pymobiledevice3_lock.py verify-pypi scripts/requirements-location.lock --platform macosx_14_0_arm64
+
+  build:
+    name: Build & Test
+    runs-on: xcode-27
+
+    steps:
+    - name: Checkout
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        git init "$GITHUB_WORKSPACE"
+        git -C "$GITHUB_WORKSPACE" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+        git -C "$GITHUB_WORKSPACE" config gc.auto 0
+        git -C "$GITHUB_WORKSPACE" config advice.detachedHead false
+        git config --global --add safe.directory "$GITHUB_WORKSPACE"
+        # F-04: credentials via GIT_CONFIG_* env, never -c argv.
+        AUTH_HEADER=$(printf "x-access-token:%s" "$GITHUB_TOKEN" | base64 | tr -d '\n')
+        export GIT_CONFIG_COUNT=1
+        export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+        export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${AUTH_HEADER}"
+        git -C "$GITHUB_WORKSPACE" fetch --no-tags --prune --depth=1 origin "$GITHUB_SHA"
+        git -C "$GITHUB_WORKSPACE" checkout --force FETCH_HEAD
+        unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 AUTH_HEADER
 
     - name: Toolchain Diagnostics
       run: |
+        set -euo pipefail
         xcodebuild -version
         xcode-select -p
         swift --version
 
     - name: Resolve Dependencies
-      run: swift package resolve
+      run: |
+        set -euo pipefail
+        swift package resolve
 
     - name: Build (Debug)
-      run: swift build -c debug
+      run: |
+        set -euo pipefail
+        swift build -c debug
 
     - name: Build (Release)
-      run: swift build -c release
-
-    - name: Run Unit Tests
-      timeout-minutes: 20
-      env:
-        PATHCHANGER_RUN_DEVICE_TESTS: "0"
-      run: swift test --enable-code-coverage
-
-    # build-app-bundle.sh is deliberately not invoked here: while it remains
-    # fail-open/destructive it is a prohibited packaging script (CLAUDE.md §10), so CI
-    # must not enforce a bundle path the project forbids.
-    - name: Generate Coverage Report
       run: |
-        xcrun llvm-cov export \
-          .build/debug/PathChangerPackageTests.xctest/Contents/MacOS/PathChangerPackageTests \
-          -instr-profile=.build/debug/codecov/default.profdata \
-          -format=lcov > coverage.lcov || true
+        set -euo pipefail
+        swift build -c release
+
+    # A1 (owner decision 2026-12-05): this SwiftPM job only builds. `swift test` runs
+    # outside the app (Bundle.main is the xctest tool), so resource, localization and
+    # layout tests cannot pass there; the app-hosted Scheme Gate below runs the suite.
+    # build-app-bundle.sh is deliberately not invoked here: it is fail-closed now, but it
+    # builds and signs the release bundle, which only the two release workflows do, both
+    # under REQUIRE_PRODUCTION_SIGNING=1 with a Developer ID identity; agents never run it
+    # (CLAUDE.md §10), so CI does not enforce a bundle path.
+
+  # P1-4: the Xcode scheme's test action under ReleaseTesting, the configuration the
+  # local FlowDeck gate runs (the SwiftPM job above only builds). Owner decision
+  # 2026-12-01: xcodebuild is allowed inside GitHub workflows because FlowDeck is not
+  # available on runners; the FlowDeck-only rule still binds every local agent command.
+  # It builds the committed PathChanger.xcodeproj as-is (never regenerated here), after
+  # the wrapper parity check. Runners have no managed Python runtime, so the
+  # managed-runtime tests skip; device and privileged tests stay off. Not a device test.
+  # Non-required until its first run passes (owner release checklist).
+  scheme-gate:
+    name: Scheme Gate (ReleaseTesting)
+    runs-on: xcode-27
+    timeout-minutes: 40
+    env:
+      PATHCHANGER_RUN_DEVICE_TESTS: "0"
+      PATHCHANGER_RUN_PRIVILEGED_TESTS: "0"
+      PATHCHANGER_MANAGED_RUNTIME_PRESENT: "0"
+      # xcodebuild passes only TEST_RUNNER_-prefixed variables to the test host.
+      TEST_RUNNER_PATHCHANGER_RUN_DEVICE_TESTS: "0"
+      TEST_RUNNER_PATHCHANGER_RUN_PRIVILEGED_TESTS: "0"
+      TEST_RUNNER_PATHCHANGER_MANAGED_RUNTIME_PRESENT: "0"
+
+    steps:
+    - name: Checkout
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        git init "$GITHUB_WORKSPACE"
+        git -C "$GITHUB_WORKSPACE" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+        git -C "$GITHUB_WORKSPACE" config gc.auto 0
+        git -C "$GITHUB_WORKSPACE" config advice.detachedHead false
+        git config --global --add safe.directory "$GITHUB_WORKSPACE"
+        # F-04: credentials via GIT_CONFIG_* env, never -c argv.
+        AUTH_HEADER=$(printf "x-access-token:%s" "$GITHUB_TOKEN" | base64 | tr -d '\n')
+        export GIT_CONFIG_COUNT=1
+        export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+        export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${AUTH_HEADER}"
+        git -C "$GITHUB_WORKSPACE" fetch --no-tags --prune --depth=1 origin "$GITHUB_SHA"
+        git -C "$GITHUB_WORKSPACE" checkout --force FETCH_HEAD
+        unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 AUTH_HEADER
+
+    - name: Validate Xcode Wrapper Parity
+      run: |
+        set -euo pipefail
+        python3 scripts/validate-xcode-wrapper.py
+
+    - name: Test Scheme (ReleaseTesting)
+      run: |
+        set -euo pipefail
+        xcodebuild test -project PathChanger.xcodeproj -scheme PathChanger -configuration ReleaseTesting -destination 'platform=macOS,arch=arm64' -resultBundlePath "$RUNNER_TEMP/SchemeGate.xcresult" CODE_SIGN_IDENTITY=- 2>&1 | tee "$RUNNER_TEMP/scheme-gate.log"
+        echo "Counts (managed-runtime tests are expected to be skipped here):"
+        grep -E "Executed [0-9]+ tests?" "$RUNNER_TEMP/scheme-gate.log" | tail -n 1
 
   lint:
     name: Swift Lint
-    runs-on: macos-14
+    runs-on: xcode-27
 
     steps:
     - name: Checkout
       env:
         GITHUB_TOKEN: ${{ github.token }}
+        # P1-3: the size ratchet compares against the base and checks every commit
+        # since it, so this job fetches full history and the base commit. Passed as
+        # env (never interpolated into the script); validated as a SHA below.
+        PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        PUSH_BEFORE_SHA: ${{ github.event.before }}
       run: |
+        set -euo pipefail
         git init "$GITHUB_WORKSPACE"
         git -C "$GITHUB_WORKSPACE" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
         git -C "$GITHUB_WORKSPACE" config gc.auto 0
         git -C "$GITHUB_WORKSPACE" config advice.detachedHead false
         git config --global --add safe.directory "$GITHUB_WORKSPACE"
+        # F-04: credentials via GIT_CONFIG_* env, never -c argv.
         AUTH_HEADER=$(printf "x-access-token:%s" "$GITHUB_TOKEN" | base64 | tr -d '\n')
-        git -C "$GITHUB_WORKSPACE" -c http.https://github.com/.extraheader="AUTHORIZATION: basic ${AUTH_HEADER}" fetch --no-tags --prune --depth=1 origin "$GITHUB_SHA"
+        export GIT_CONFIG_COUNT=1
+        export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+        export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${AUTH_HEADER}"
+        git -C "$GITHUB_WORKSPACE" fetch --no-tags --prune origin "$GITHUB_SHA"
         git -C "$GITHUB_WORKSPACE" checkout --force FETCH_HEAD
+        BASE_SHA="${PR_BASE_SHA:-${PUSH_BEFORE_SHA:-}}"
+        if [ -z "$BASE_SHA" ] || [ "$BASE_SHA" = 0000000000000000000000000000000000000000 ]; then
+          # New branch or manual run: judge the tip commit against its parent.
+          BASE_SHA="$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD^)"
+        fi
+        [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "lint base is not a commit SHA: $BASE_SHA" >&2; exit 1; }
+        git -C "$GITHUB_WORKSPACE" cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null \
+          || git -C "$GITHUB_WORKSPACE" fetch --no-tags origin "$BASE_SHA"
+        echo "LINT_BASE_REF=$BASE_SHA" >> "$GITHUB_ENV"
+        unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 AUTH_HEADER
 
+    # F-22: lint failures fail CI — no || true on install or lint.
     - name: Install SwiftLint
-      run: brew install swiftlint || true
+      run: |
+        set -euo pipefail
+        brew install swiftlint
 
     - name: Run SwiftLint
       run: |
-        if command -v swiftlint >/dev/null 2>&1; then
-          swiftlint lint --quiet || true
-        else
-          echo "SwiftLint is unavailable; skipping lint on this runner."
-        fi
+        set -euo pipefail
+        command -v swiftlint >/dev/null 2>&1 || {
+          echo "swiftlint missing after successful install" >&2
+          exit 1
+        }
+        # P1-3: ordinary rules against .swiftlint-baseline.json, size rules against
+        # .swiftlint-size-ratchet.json; prints every ratchet increase vs the base and
+        # fails a raised limit that is not in its own commit naming the new value.
+        scripts/lint.sh --base-ref "$LINT_BASE_REF"
 
   security-scan:
     name: Security Scan
-    runs-on: macos-14
+    runs-on: xcode-27
 
     steps:
     - name: Checkout
       env:
         GITHUB_TOKEN: ${{ github.token }}
       run: |
+        set -euo pipefail
         git init "$GITHUB_WORKSPACE"
         git -C "$GITHUB_WORKSPACE" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
         git -C "$GITHUB_WORKSPACE" config gc.auto 0
         git -C "$GITHUB_WORKSPACE" config advice.detachedHead false
         git config --global --add safe.directory "$GITHUB_WORKSPACE"
+        # F-04: credentials via GIT_CONFIG_* env, never -c argv.
         AUTH_HEADER=$(printf "x-access-token:%s" "$GITHUB_TOKEN" | base64 | tr -d '\n')
-        git -C "$GITHUB_WORKSPACE" -c http.https://github.com/.extraheader="AUTHORIZATION: basic ${AUTH_HEADER}" fetch --no-tags --prune --depth=1 origin "$GITHUB_SHA"
+        export GIT_CONFIG_COUNT=1
+        export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+        export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${AUTH_HEADER}"
+        git -C "$GITHUB_WORKSPACE" fetch --no-tags --prune --depth=1 origin "$GITHUB_SHA"
         git -C "$GITHUB_WORKSPACE" checkout --force FETCH_HEAD
+        unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 AUTH_HEADER
 
     - name: Check for Secrets
       run: |
-        if grep -rE "(api[_-]?key|secret|password|token)[[:space:]]*[:=][[:space:]]*['\"][^'\"]+['\"]" \
+        set -euo pipefail
+        set +e
+        grep -rE "(api[_-]?key|secret|password|token)[[:space:]]*[:=][[:space:]]*['\"][^'\"]+['\"]" \
           --include="*.swift" --include="*.json" --include="*.plist" \
-          --exclude-dir=.git --exclude-dir=.build --exclude-dir=Tests .; then
+          --exclude-dir=.git --exclude-dir=.build --exclude-dir=Tests .
+        GREP_RC=$?
+        set -e
+        if [ "$GREP_RC" -eq 0 ]; then
           echo "Potential secrets detected in code"
+          exit 1
+        elif [ "$GREP_RC" -gt 1 ]; then
+          echo "Secret scan grep failed (rc=$GREP_RC)" >&2
           exit 1
         fi
 
+    # F-17 phase C: identity-shape gate — real UDIDs, MACs, private LAN IPs,
+    # personal /Users paths, residential addresses, owner names and non-public
+    # emails in tracked files fail the job. Allowlist lives in the script.
+    - name: Check for Sensitive Data
+      run: |
+        set -euo pipefail
+        python3 scripts/check-sensitive-data.py
+
+    # F-22/F-21: entitlements gate — the file must parse and must keep the
+    # deliberately-unsandboxed contract (no app-sandbox master key, no inert
+    # sandbox category keys, no apple-events automation entitlement).
     - name: Check Entitlements
       run: |
-        if [ -f "Resources/PathChanger.entitlements" ]; then
-          echo "Checking entitlements..."
-          cat Resources/PathChanger.entitlements
+        set -euo pipefail
+        /usr/bin/plutil -lint Resources/PathChanger.entitlements
+        if grep -q '<key>com\.apple\.security\.app-sandbox' Resources/PathChanger.entitlements; then
+          echo "Entitlements must not enable App Sandbox (F-21 unsandboxed decision)" >&2
+          exit 1
         fi
-
-  documentation:
-    name: Build Documentation
-    runs-on: macos-14
-
-    steps:
-    - name: Checkout
-      env:
-        GITHUB_TOKEN: ${{ github.token }}
-      run: |
-        git init "$GITHUB_WORKSPACE"
-        git -C "$GITHUB_WORKSPACE" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
-        git -C "$GITHUB_WORKSPACE" config gc.auto 0
-        git -C "$GITHUB_WORKSPACE" config advice.detachedHead false
-        git config --global --add safe.directory "$GITHUB_WORKSPACE"
-        AUTH_HEADER=$(printf "x-access-token:%s" "$GITHUB_TOKEN" | base64 | tr -d '\n')
-        git -C "$GITHUB_WORKSPACE" -c http.https://github.com/.extraheader="AUTHORIZATION: basic ${AUTH_HEADER}" fetch --no-tags --prune --depth=1 origin "$GITHUB_SHA"
-        git -C "$GITHUB_WORKSPACE" checkout --force FETCH_HEAD
-
-    - name: Build DocC Documentation
-      run: |
-        mkdir -p .build/docc-output
-        printf "%s\n" "DocC generation is disabled in CI until an accessible DocC toolchain is configured." > .build/docc-output/README.txt
-        printf "%s\n" "This job validates the documentation stage without invoking DocC generation." >> .build/docc-output/README.txt
+        if grep -qE '<key>com\.apple\.security\.(network|device|files|personal-information|automation|temporary-exception)\.' Resources/PathChanger.entitlements; then
+          echo "Entitlements contain inert App Sandbox category keys (F-21)" >&2
+          exit 1
+        fi

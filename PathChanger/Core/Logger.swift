@@ -86,24 +86,82 @@ struct LogEntry: Codable, Sendable {
 actor FileLogger {
     static let shared = FileLogger()
 
+    /// Lock-protected mirror of `isEnabled` readable without an actor hop, so
+    /// `Logger` can skip the per-line `Task` entirely when file logging is off (F-09).
+    final class EnabledFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var storage = false
+
+        var value: Bool {
+            get {
+                lock.lock()
+                defer { lock.unlock() }
+                return storage
+            }
+            set {
+                lock.lock()
+                storage = newValue
+                lock.unlock()
+            }
+        }
+    }
+
+    let enabledFlag = EnabledFlag()
+
+    /// Synchronous read of the file-logging gate (F-09).
+    nonisolated var isEnabledSnapshot: Bool { enabledFlag.value }
+
     private let logDirectory: URL
-    private let maxLogAge: TimeInterval = 7 * 24 * 60 * 60 // 7 days
-    private let maxLogSize: Int = 10 * 1024 * 1024 // 10 MB
+    private let maxLogAge: TimeInterval
+    private let maxLogSize: Int
+    private let now: () -> Date
     private var currentLogFile: URL?
+    private var currentLogDate: String?
     private var fileHandle: FileHandle?
     private var isEnabled: Bool = false
 
-    init() {
-        let appSupport = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first!
-        logDirectory = appSupport.appendingPathComponent("Logs/PathChanger", isDirectory: true)
+    init(
+        logDirectory: URL? = nil,
+        maxLogSize: Int = 10 * 1024 * 1024,
+        maxLogAge: TimeInterval = 7 * 24 * 60 * 60,
+        now: @escaping () -> Date = { Date() }
+    ) {
+        if let logDirectory {
+            self.logDirectory = logDirectory
+        } else if AppRuntimeEnvironment.isHostingTests {
+            // F-18: the test host never creates directories under the user's real
+            // ~/Library. A per-run temp dir keeps the same path shape (the suffix
+            // still ends in Library/Logs/PathChanger) so log-path assertions hold.
+            self.logDirectory = FileManager.default.temporaryDirectory
+                .appendingPathComponent(
+                    "PathChangerTestLogs-\(UUID().uuidString)/Library/Logs/PathChanger",
+                    isDirectory: true
+                )
+        } else {
+            let appSupport = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first!
+            self.logDirectory = appSupport.appendingPathComponent("Logs/PathChanger", isDirectory: true)
+        }
+        self.maxLogSize = maxLogSize
+        self.maxLogAge = maxLogAge
+        self.now = now
 
-        // Create log directory if needed
-        try? FileManager.default.createDirectory(at: logDirectory, withIntermediateDirectories: true)
+        prepareLogDirectory()
+    }
+
+    /// Create the log directory if needed and enforce owner-only permissions (F-09):
+    /// logs can contain device identifiers and user paths, so 0700/0600 regardless
+    /// of the process umask. Nonisolated: touches only the immutable `logDirectory`.
+    private nonisolated func prepareLogDirectory() {
+        let fileManager = FileManager.default
+        try? fileManager.createDirectory(at: logDirectory, withIntermediateDirectories: true)
+        try? fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: logDirectory.path)
     }
 
     func setEnabled(_ enabled: Bool) {
         isEnabled = enabled
+        enabledFlag.value = enabled
         if enabled {
+            prepareLogDirectory()
             rotateLogsIfNeeded()
             openCurrentLogFile()
         } else {
@@ -121,90 +179,185 @@ actor FileLogger {
         let line = entry.formattedLine + "\n"
         guard let data = line.data(using: .utf8) else { return }
 
-        if fileHandle == nil {
-            openCurrentLogFile()
+        prepareFileForWrite()
+
+        guard let handle = fileHandle else { return }
+        do {
+            // F-09: throwing write — the deprecated `write(_:)` raised NSException
+            // on disk-full and could crash the process.
+            try handle.write(contentsOf: data)
+        } catch {
+            // Disk full / I/O error: drop the handle so the next write reopens
+            // (and rotates) instead of repeatedly hitting the same failure.
+            closeLogFile()
+        }
+    }
+
+    /// Daily rollover + size-based rotation + lazy open, run before every write (F-09).
+    private func prepareFileForWrite() {
+        let today = Self.dayString(for: now())
+        if currentLogDate != today {
+            // Calendar day changed: roll to the new day's file and sweep retention.
+            // openCurrentLogFile records currentLogDate itself.
+            closeLogFile()
+            openCurrentLogFile(day: today)
+            rotateLogsIfNeeded()
+        } else if fileHandle == nil {
+            openCurrentLogFile(day: today)
         }
 
-        fileHandle?.write(data)
+        if let handle = fileHandle,
+           let offset = try? handle.offset(),
+           offset >= UInt64(maxLogSize) {
+            rotateCurrentFileForSize()
+        }
+    }
+
+    /// Move the oversized current file aside and open a fresh one for the same day.
+    private func rotateCurrentFileForSize() {
+        guard let current = currentLogFile else { return }
+        let day = currentLogDate ?? Self.dayString(for: now())
+        closeLogFile()
+
+        let fileManager = FileManager.default
+        let baseName = current.deletingPathExtension().lastPathComponent
+        let stamp = Self.stampString(for: now())
+        var candidate = logDirectory.appendingPathComponent("\(baseName)-\(stamp).log")
+        var suffix = 1
+        while fileManager.fileExists(atPath: candidate.path) {
+            candidate = logDirectory.appendingPathComponent("\(baseName)-\(stamp)-\(suffix).log")
+            suffix += 1
+        }
+        if (try? fileManager.moveItem(at: current, to: candidate)) == nil {
+            // Could not move aside: remove the oversized file rather than grow it forever.
+            try? fileManager.removeItem(at: current)
+        }
+
+        openCurrentLogFile(day: day)
+        rotateLogsIfNeeded()
+    }
+
+    private static func dayString(for date: Date) -> String {
+        let components = Calendar.current.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", components.year ?? 0, components.month ?? 0, components.day ?? 0)
+    }
+
+    private static func stampString(for date: Date) -> String {
+        let components = Calendar.current.dateComponents(
+            [.year, .month, .day, .hour, .minute, .second], from: date
+        )
+        return String(
+            format: "%04d%02d%02d-%02d%02d%02d",
+            components.year ?? 0, components.month ?? 0, components.day ?? 0,
+            components.hour ?? 0, components.minute ?? 0, components.second ?? 0
+        )
     }
 
     func getLogDirectory() -> URL {
         return logDirectory
     }
 
-    func exportLogs() -> URL? {
-        guard let files = try? FileManager.default.contentsOfDirectory(at: logDirectory, includingPropertiesForKeys: [.creationDateKey]) else {
+    func exportLogs() async -> URL? {
+        let fileManager = FileManager.default
+        guard let files = try? fileManager.contentsOfDirectory(at: logDirectory, includingPropertiesForKeys: [.creationDateKey]) else {
             return nil
         }
 
         let logFiles = files.filter { $0.pathExtension == "log" }
         guard !logFiles.isEmpty else { return nil }
 
-        // Create export archive
-        let exportDir = FileManager.default.temporaryDirectory.appendingPathComponent("PathChanger-Logs-\(UUID().uuidString)")
-        try? FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
+        // F-09: unique staging directory and unique archive name — the old code
+        // wrote every export to the predictable $TMPDIR/PathChanger-Logs.zip.
+        let exportDir = fileManager.temporaryDirectory
+            .appendingPathComponent("PathChanger-Logs-\(UUID().uuidString)", isDirectory: true)
+        try? fileManager.createDirectory(at: exportDir, withIntermediateDirectories: true)
 
         // Copy log files
         for file in logFiles {
             let dest = exportDir.appendingPathComponent(file.lastPathComponent)
-            try? FileManager.default.copyItem(at: file, to: dest)
+            try? fileManager.copyItem(at: file, to: dest)
         }
 
-        // Create zip archive
-        let archivePath = FileManager.default.temporaryDirectory.appendingPathComponent("PathChanger-Logs.zip")
-        try? FileManager.default.removeItem(at: archivePath)
+        let archiveURL = fileManager.temporaryDirectory
+            .appendingPathComponent("PathChanger-Logs-\(UUID().uuidString).zip")
 
-        // Use ditto for zip creation
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
-        process.arguments = ["-c", "-k", "--keepParent", exportDir.path, archivePath.path]
-        try? process.run()
-        process.waitUntilExit()
+        // F-09: BoundedProcessRunner supplies the deadline, output cap, hardened
+        // environment and explicit exit status the bare Process lacked.
+        let result = await BoundedProcessRunner(timeout: 30).run(
+            executable: "/usr/bin/ditto",
+            arguments: ["-c", "-k", "--keepParent", exportDir.path, archiveURL.path]
+        )
 
         // Cleanup temp directory
-        try? FileManager.default.removeItem(at: exportDir)
+        try? fileManager.removeItem(at: exportDir)
 
-        return process.terminationStatus == 0 ? archivePath : nil
+        guard result.succeeded, fileManager.fileExists(atPath: archiveURL.path) else {
+            try? fileManager.removeItem(at: archiveURL)
+            return nil
+        }
+        return archiveURL
     }
 
-    private func openCurrentLogFile() {
-        let dateFormatter = DateFormatter()
-        dateFormatter.dateFormat = "yyyy-MM-dd"
-        let dateString = dateFormatter.string(from: Date())
-        let logFile = logDirectory.appendingPathComponent("PathChanger-\(dateString).log")
+    private func openCurrentLogFile(day: String? = nil) {
+        let dayString = day ?? Self.dayString(for: now())
+        let logFile = logDirectory.appendingPathComponent("PathChanger-\(dayString).log")
 
         currentLogFile = logFile
+        currentLogDate = dayString
 
-        if !FileManager.default.fileExists(atPath: logFile.path) {
-            FileManager.default.createFile(atPath: logFile.path, contents: nil)
+        let fileManager = FileManager.default
+        if !fileManager.fileExists(atPath: logFile.path) {
+            fileManager.createFile(atPath: logFile.path, contents: nil)
         }
+        // F-09: owner-only log files regardless of umask.
+        try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: logFile.path)
 
         fileHandle = try? FileHandle(forWritingTo: logFile)
-        fileHandle?.seekToEndOfFile()
+        if let handle = fileHandle {
+            _ = try? handle.seekToEnd()
+        }
     }
 
     private func closeLogFile() {
-        try? fileHandle?.close()
+        if let handle = fileHandle {
+            try? handle.close()
+        }
         fileHandle = nil
+        currentLogFile = nil
     }
 
+    /// Retention sweep (F-09): drop logs older than `maxLogAge`, then bound the
+    /// total retained bytes to `5 * maxLogSize`, evicting oldest first.
     private func rotateLogsIfNeeded() {
-        guard let files = try? FileManager.default.contentsOfDirectory(at: logDirectory, includingPropertiesForKeys: [.creationDateKey, .fileSizeKey]) else {
+        let fileManager = FileManager.default
+        guard let files = try? fileManager.contentsOfDirectory(at: logDirectory, includingPropertiesForKeys: [.creationDateKey, .fileSizeKey]) else {
             return
         }
 
-        let now = Date()
+        let nowDate = now()
+        var kept: [(url: URL, created: Date, size: Int)] = []
 
         for file in files where file.pathExtension == "log" {
-            guard let attributes = try? FileManager.default.attributesOfItem(atPath: file.path),
-                  let creationDate = attributes[.creationDate] as? Date else {
+            guard let attributes = try? fileManager.attributesOfItem(atPath: file.path) else {
                 continue
             }
+            let creationDate = attributes[.creationDate] as? Date ?? .distantPast
+            let size = (attributes[.size] as? NSNumber)?.intValue ?? 0
 
-            // Remove logs older than maxLogAge
-            if now.timeIntervalSince(creationDate) > maxLogAge {
-                try? FileManager.default.removeItem(at: file)
+            // Age bound: remove logs older than maxLogAge.
+            if nowDate.timeIntervalSince(creationDate) > maxLogAge {
+                try? fileManager.removeItem(at: file)
+                continue
             }
+            kept.append((file, creationDate, size))
+        }
+
+        // Size bound: cap total retained bytes, evicting oldest first.
+        var totalBytes = kept.reduce(0) { $0 + $1.size }
+        let byteBudget = maxLogSize * 5
+        for entry in kept.sorted(by: { $0.created < $1.created }) where totalBytes > byteBudget {
+            try? fileManager.removeItem(at: entry.url)
+            totalBytes -= entry.size
         }
     }
 }
@@ -332,6 +485,125 @@ enum LogRedaction {
         result += source.substring(from: cursor)
         return result
     }
+
+    // MARK: - F-09 central redaction
+
+    /// Marker substituted for redacted sensitive values.
+    static let redactedMarker = "[redacted]"
+
+    /// `additionalInfo` keys whose values are coordinates and are replaced wholesale.
+    private static let coordinateKeys: Set<String> = [
+        "lat", "latitude", "lon", "lng", "long", "longitude"
+    ]
+
+    /// Whether an `additionalInfo` key holds a coordinate value.
+    static func isCoordinateKey(_ key: String) -> Bool {
+        coordinateKeys.contains(key.lowercased())
+    }
+
+    // Key=value secrets: bearer tokens handled separately; these cover
+    // api_key/token/secret/password style assignments. The key and separator
+    // survive; the value becomes the marker.
+    private static let secretAssignmentPattern = try! NSRegularExpression(
+        pattern: "(?i)\\b((?:api[_-]?key|apikey|access[_-]?token|auth[_-]?token|authorization|secret|password|passwd|token)\\s*[=:]\\s*)\"?[^\\s\",}]{8,}\"?"
+    )
+
+    // "Bearer <credential>" — the scheme word stays, the credential does not.
+    private static let bearerPattern = try! NSRegularExpression(
+        pattern: "(?i)\\b(bearer\\s+)[A-Za-z0-9._~+/=-]{8,}"
+    )
+
+    private static let emailPattern = try! NSRegularExpression(
+        pattern: "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}"
+    )
+
+    // MAC address: six hex pairs separated by colons.
+    private static let macPattern = try! NSRegularExpression(
+        pattern: "\\b(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\\b"
+    )
+
+    // IPv6, full form: at least four colon-separated hex groups.
+    private static let ipv6FullPattern = try! NSRegularExpression(
+        pattern: "(?<![0-9A-Za-z:])(?:[0-9A-Fa-f]{1,4}:){3,7}[0-9A-Fa-f]{1,4}(?![0-9A-Za-z:])"
+    )
+
+    // IPv6, compressed "::" form. The head before "::" is optional so "::1"
+    // (loopback) matches; the trailing hex lookahead keeps a bare "::" in prose
+    // from being eaten. Requires at least one hex digit on either side of "::".
+    private static let ipv6CompressedPattern = try! NSRegularExpression(
+        pattern: "(?<![0-9A-Za-z:])(?=[0-9A-Fa-f:]*[0-9A-Fa-f])(?:(?:[0-9A-Fa-f]{1,4}:){0,7}[0-9A-Fa-f]{1,4})?::(?:[0-9A-Fa-f]{1,4}:){0,7}[0-9A-Fa-f]{0,4}(?![0-9A-Za-z:])"
+    )
+
+    // IPv4 with real octet ranges.
+    private static let ipv4Pattern = try! NSRegularExpression(
+        pattern: "\\b(?:(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\\b"
+    )
+
+    // Home-directory paths: keep the shape, hide the account name.
+    private static let homePathPattern = try! NSRegularExpression(
+        pattern: "(/(?:Users|home))/[^/\\s\"']+"
+    )
+
+    // Coordinate key=value / key: value pairs (latitude, longitude, lat, lon, ...).
+    private static let coordinatePattern = try! NSRegularExpression(
+        pattern: "(?i)\\b((?:latitude|longitude|lat|lon|lng|long)\\s*[:=]\\s*)-?\\d{1,3}(?:\\.\\d+)?"
+    )
+
+    // Parenthesized decimal pairs — the common "(lat, lon)" log format. Requires
+    // parentheses AND two decimals so version strings and bare numbers survive.
+    private static let coordinatePairPattern = try! NSRegularExpression(
+        pattern: "\\(\\s*-?\\d{1,3}\\.\\d+\\s*,\\s*-?\\d{1,3}\\.\\d+\\s*\\)"
+    )
+
+    /// Replace every match of `pattern` in `text` with `replacement`, copying
+    /// unmatched spans verbatim. `keepGroup1` re-emits capture group 1 (the
+    /// key/prefix) before the replacement so "latitude: 35.6" becomes
+    /// "latitude: [redacted]". Manual substring splicing avoids
+    /// `stringByReplacingMatches` template pitfalls.
+    private static func replacing(
+        _ pattern: NSRegularExpression,
+        in text: String,
+        replacement: String,
+        keepGroup1: Bool = false
+    ) -> String {
+        let source = text as NSString
+        let fullRange = NSRange(location: 0, length: source.length)
+        var result = ""
+        var cursor = 0
+        for match in pattern.matches(in: text, range: fullRange) {
+            result += source.substring(with: NSRange(location: cursor, length: match.range.location - cursor))
+            if keepGroup1, match.numberOfRanges > 1 {
+                result += source.substring(with: match.range(at: 1))
+            }
+            result += replacement
+            cursor = match.range.location + match.range.length
+        }
+        result += source.substring(from: cursor)
+        return result
+    }
+
+    /// Central redaction applied to every log line before os_log and file output (F-09).
+    /// Covers device UDIDs, coordinates, IPs (v4/v6), MAC addresses, email addresses,
+    /// bearer tokens and key=value secrets, and home-directory paths.
+    static func redact(_ text: String) -> String {
+        guard !text.isEmpty else { return text }
+        var result = text
+        // Secrets first so a credential containing IP/UDID-shaped fragments is
+        // removed whole rather than partially.
+        result = replacing(secretAssignmentPattern, in: result, replacement: redactedMarker, keepGroup1: true)
+        result = replacing(bearerPattern, in: result, replacement: redactedMarker, keepGroup1: true)
+        result = replacing(emailPattern, in: result, replacement: redactedMarker)
+        result = replacing(macPattern, in: result, replacement: redactedMarker)
+        result = replacing(ipv6CompressedPattern, in: result, replacement: redactedMarker)
+        result = replacing(ipv6FullPattern, in: result, replacement: redactedMarker)
+        result = replacing(ipv4Pattern, in: result, replacement: redactedMarker)
+        result = replacing(homePathPattern, in: result, replacement: "/\(redactedMarker)", keepGroup1: true)
+        result = replacing(coordinatePairPattern, in: result, replacement: redactedMarker)
+        result = replacing(coordinatePattern, in: result, replacement: redactedMarker, keepGroup1: true)
+        // UDIDs last: they keep their 8-character prefix per the existing contract.
+        result = redactingDeviceIdentifiers(result)
+        return result
+    }
 }
 
 // MARK: - Logger
@@ -358,31 +630,28 @@ enum Logger {
     // MARK: - Log Levels with Metadata
 
     static func debug(_ message: String, category: Category = .general, metadata: LogMetadata? = nil) {
-        let enrichedMetadata = enrichMetadata(metadata)
-        let formattedMessage = formatMessage(message, metadata: enrichedMetadata)
-        os_log(.debug, log: category.log, "%{public}@", formattedMessage)
-        writeToFile(level: "debug", category: category.name, message: message, metadata: enrichedMetadata)
+        let sanitized = sanitize(message, metadata: metadata)
+        // F-09: private in the unified log; the payload is centrally redacted.
+        os_log(.debug, log: category.log, "%{private}@", osLogText(message: sanitized.message, metadata: sanitized.metadata))
+        writeToFile(level: "debug", category: category.name, message: sanitized.message, metadata: sanitized.metadata)
     }
 
     static func info(_ message: String, category: Category = .general, metadata: LogMetadata? = nil) {
-        let enrichedMetadata = enrichMetadata(metadata)
-        let formattedMessage = formatMessage(message, metadata: enrichedMetadata)
-        os_log(.info, log: category.log, "%{public}@", formattedMessage)
-        writeToFile(level: "info", category: category.name, message: message, metadata: enrichedMetadata)
+        let sanitized = sanitize(message, metadata: metadata)
+        os_log(.info, log: category.log, "%{private}@", osLogText(message: sanitized.message, metadata: sanitized.metadata))
+        writeToFile(level: "info", category: category.name, message: sanitized.message, metadata: sanitized.metadata)
     }
 
     static func error(_ message: String, category: Category = .general, metadata: LogMetadata? = nil) {
-        let enrichedMetadata = enrichMetadata(metadata)
-        let formattedMessage = formatMessage(message, metadata: enrichedMetadata)
-        os_log(.error, log: category.log, "%{public}@", formattedMessage)
-        writeToFile(level: "error", category: category.name, message: message, metadata: enrichedMetadata)
+        let sanitized = sanitize(message, metadata: metadata)
+        os_log(.error, log: category.log, "%{private}@", osLogText(message: sanitized.message, metadata: sanitized.metadata))
+        writeToFile(level: "error", category: category.name, message: sanitized.message, metadata: sanitized.metadata)
     }
 
     static func fault(_ message: String, category: Category = .general, metadata: LogMetadata? = nil) {
-        let enrichedMetadata = enrichMetadata(metadata)
-        let formattedMessage = formatMessage(message, metadata: enrichedMetadata)
-        os_log(.fault, log: category.log, "%{public}@", formattedMessage)
-        writeToFile(level: "fault", category: category.name, message: message, metadata: enrichedMetadata)
+        let sanitized = sanitize(message, metadata: metadata)
+        os_log(.fault, log: category.log, "%{private}@", osLogText(message: sanitized.message, metadata: sanitized.metadata))
+        writeToFile(level: "fault", category: category.name, message: sanitized.message, metadata: sanitized.metadata)
     }
 
     // MARK: - Repeat-Suppressed Logging
@@ -486,6 +755,13 @@ enum Logger {
         await FileLogger.shared.getLogDirectory()
     }
 
+    /// F-09: the exact redacted string handed to `os_log` for these inputs —
+    /// exposed for tests so the unified-log-bound payload is verifiable.
+    static func unifiedLogMessage(_ message: String, metadata: LogMetadata? = nil) -> String {
+        let sanitized = sanitize(message, metadata: metadata)
+        return osLogText(message: sanitized.message, metadata: sanitized.metadata)
+    }
+
     /// Start a new logging session
     static func startNewSession() {
         sessionId = UUID().uuidString
@@ -509,7 +785,49 @@ enum Logger {
         return metaStr.isEmpty ? message : "\(metaStr) \(message)"
     }
 
+    /// F-09: redact the message and metadata once; both the unified log and the
+    /// file log consume these sanitized values.
+    private static func sanitize(_ message: String, metadata: LogMetadata?) -> (message: String, metadata: LogMetadata) {
+        let enriched = enrichMetadata(metadata)
+        return (LogRedaction.redact(message), redactMetadata(enriched))
+    }
+
+    /// Final redaction sweep over the formatted os_log payload — catches sensitive
+    /// values that only appear once metadata and message are joined (F-09).
+    private static func osLogText(message: String, metadata: LogMetadata) -> String {
+        LogRedaction.redact(formatMessage(message, metadata: metadata))
+    }
+
+    /// Redact metadata fields and `additionalInfo` values; coordinate-keyed values
+    /// are replaced wholesale (F-09).
+    private static func redactMetadata(_ metadata: LogMetadata) -> LogMetadata {
+        func redacted(_ value: String?) -> String? {
+            value.map(LogRedaction.redact)
+        }
+        var info: [String: String]? = nil
+        if let additional = metadata.additionalInfo {
+            var redactedInfo: [String: String] = [:]
+            redactedInfo.reserveCapacity(additional.count)
+            for (key, value) in additional {
+                redactedInfo[key] = LogRedaction.isCoordinateKey(key)
+                    ? LogRedaction.redactedMarker
+                    : LogRedaction.redact(value)
+            }
+            info = redactedInfo
+        }
+        return LogMetadata(
+            sessionId: redacted(metadata.sessionId),
+            deviceUDID: redacted(metadata.deviceUDID),
+            iosVersion: redacted(metadata.iosVersion),
+            operationType: redacted(metadata.operationType),
+            additionalInfo: info
+        )
+    }
+
     private static func writeToFile(level: String, category: String, message: String, metadata: LogMetadata) {
+        // F-09: skip the actor hop entirely when file logging is disabled —
+        // previously every log line spawned an unstructured Task that returned at once.
+        guard FileLogger.shared.isEnabledSnapshot else { return }
         let entry = LogEntry(
             timestamp: Date(),
             level: level,

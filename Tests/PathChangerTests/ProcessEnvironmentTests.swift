@@ -101,6 +101,143 @@ final class ProcessEnvironmentTests: XCTestCase {
         XCTAssertEqual(path, ProcessEnvironment.approvedPathDirectories.joined(separator: ":"))
     }
 
+    // MARK: - F-06: strict allowlist scrubbing
+
+    /// Hostile inherited variables must never reach a child process: Python startup
+    /// hooks, user-site overrides, DYLD injectors, proxy/certificate redirects,
+    /// toolchain hooks, agent sockets, and secrets are all dropped by the allowlist.
+    func testConfiguredEnvironmentDropsHostileInheritedVariables() {
+        let env = ProcessEnvironment.configured(environment: [
+            "PATH": "/evil/bin:/usr/bin",
+            "HOME": "/Users/test",
+            "USER": "tester",
+            "TMPDIR": "/var/folders/test/",
+            "PYTHONSTARTUP": "/tmp/evil-startup.py",
+            "PYTHONUSERBASE": "/tmp/evil-userbase",
+            "PYTHONBREAKPOINT": "evil.breakpoint",
+            "PYTHONINSPECT": "1",
+            "PYTHONWARNINGS": "error",
+            "PYTHONPATH": "/tmp/evil-path",
+            "PYTHONHOME": "/tmp/evil-home",
+            "VIRTUAL_ENV": "/tmp/evil-venv",
+            "PIP_INDEX_URL": "https://evil.example/simple",
+            "DYLD_INSERT_LIBRARIES": "/tmp/evil.dylib",
+            "DYLD_LIBRARY_PATH": "/tmp/evil-libs",
+            "DYLD_FALLBACK_LIBRARY_PATH": "/tmp/evil-fallback",
+            "SSL_CERT_FILE": "/tmp/evil-ca.pem",
+            "REQUESTS_CA_BUNDLE": "/tmp/evil-ca.pem",
+            "CURL_CA_BUNDLE": "/tmp/evil-ca.pem",
+            "HTTP_PROXY": "http://evil-proxy:8080",
+            "HTTPS_PROXY": "http://evil-proxy:8080",
+            "ALL_PROXY": "socks5://evil-proxy:1080",
+            "NO_PROXY": "",
+            "http_proxy": "http://evil-proxy:8080",
+            "CC": "/tmp/evil-cc",
+            "CXX": "/tmp/evil-cxx",
+            "CFLAGS": "-include /tmp/evil.h",
+            "LDFLAGS": "-L/tmp/evil",
+            "CPATH": "/tmp/evil-include",
+            "BUNDLE_ID": "com.evil.inject",
+            "NODE_OPTIONS": "--require /tmp/evil.js",
+            "RUBYOPT": "-r/tmp/evil.rb",
+            "SSH_AUTH_SOCK": "/tmp/evil-agent.sock",
+            "GIT_SSH_COMMAND": "ssh -i /tmp/evil-key",
+            "AWS_SECRET_ACCESS_KEY": "wJalrXUtnFEMI",
+            "XCTestConfigurationFilePath": "/tmp/evil.xctestconfiguration",
+            "DEVELOPER_DIR": "/tmp/evil-developer-dir",
+        ])
+
+        for key in [
+            "PYTHONSTARTUP", "PYTHONUSERBASE", "PYTHONBREAKPOINT", "PYTHONINSPECT",
+            "PYTHONWARNINGS", "PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV",
+            "PIP_INDEX_URL", "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH",
+            "DYLD_FALLBACK_LIBRARY_PATH", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE",
+            "CURL_CA_BUNDLE", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+            "http_proxy", "CC", "CXX", "CFLAGS", "LDFLAGS", "CPATH",
+            "BUNDLE_ID", "NODE_OPTIONS", "RUBYOPT", "SSH_AUTH_SOCK",
+            "GIT_SSH_COMMAND", "AWS_SECRET_ACCESS_KEY",
+            "XCTestConfigurationFilePath", "DEVELOPER_DIR",
+        ] {
+            XCTAssertNil(env[key], "\(key) must not reach the child environment")
+        }
+
+        // The allowlisted essentials still pass through.
+        XCTAssertEqual(env["HOME"], "/Users/test")
+        XCTAssertEqual(env["USER"], "tester")
+        XCTAssertEqual(env["TMPDIR"], "/var/folders/test/")
+        XCTAssertEqual(env["PATH"], ProcessEnvironment.pathString,
+                       "PATH is always the approved list, never the inherited one")
+    }
+
+    /// Locale, shell, and session variables a subprocess legitimately needs survive.
+    func testConfiguredEnvironmentKeepsAllowlistedVariables() {
+        let env = ProcessEnvironment.configured(environment: [
+            "LANG": "ja_JP.UTF-8",
+            "LC_ALL": "ja_JP.UTF-8",
+            "LC_CTYPE": "UTF-8",
+            "SHELL": "/bin/zsh",
+            "TERM": "xterm-256color",
+            "LOGNAME": "tester",
+            "__CF_USER_TEXT_ENCODING": "0x1F5:0x0:0x0",
+            "HOME": "/Users/test",
+        ])
+
+        XCTAssertEqual(env["LANG"], "ja_JP.UTF-8")
+        XCTAssertEqual(env["LC_ALL"], "ja_JP.UTF-8")
+        XCTAssertEqual(env["LC_CTYPE"], "UTF-8")
+        XCTAssertEqual(env["SHELL"], "/bin/zsh")
+        XCTAssertEqual(env["TERM"], "xterm-256color")
+        XCTAssertEqual(env["LOGNAME"], "tester")
+        XCTAssertEqual(env["__CF_USER_TEXT_ENCODING"], "0x1F5:0x0:0x0")
+        XCTAssertEqual(env["HOME"], "/Users/test")
+    }
+
+    /// Python launches always get the isolation flags, even when the parent had none
+    /// or tried to disable them.
+    func testConfiguredEnvironmentForcesPythonIsolationFlags() {
+        let env = ProcessEnvironment.configured(environment: [
+            "HOME": "/Users/test",
+            "PYTHONNOUSERSITE": "0",
+            "PYTHONDONTWRITEBYTECODE": "0",
+        ])
+        XCTAssertEqual(env["PYTHONNOUSERSITE"], "1")
+        XCTAssertEqual(env["PYTHONDONTWRITEBYTECODE"], "1")
+    }
+
+    /// HOME falls back to the user's home directory when the inherited environment
+    /// lacks it, so packages that need it still work.
+    func testConfiguredEnvironmentSuppliesHomeWhenMissing() {
+        let env = ProcessEnvironment.configured(environment: ["PATH": "/usr/bin"])
+        XCTAssertEqual(env["HOME"], NSHomeDirectory())
+    }
+
+    /// Only allowlisted keys plus the forced Python flags may appear: the child
+    /// environment is a strict subset contract, not "everything minus a denylist".
+    func testConfiguredEnvironmentContainsOnlyAllowlistedKeys() {
+        let env = ProcessEnvironment.configured(environment: [
+            "HOME": "/Users/test",
+            "USER": "tester",
+            "LOGNAME": "tester",
+            "LANG": "en_US.UTF-8",
+            "LC_ALL": "en_US.UTF-8",
+            "LC_MESSAGES": "en_US.UTF-8",
+            "TMPDIR": "/var/folders/test/",
+            "SHELL": "/bin/zsh",
+            "TERM": "xterm-256color",
+            "__CF_USER_TEXT_ENCODING": "0x1F5:0x0:0x0",
+            "SOME_RANDOM_VAR": "surprise",
+            "PYTHONSTARTUP": "evil",
+        ])
+
+        let allowed: Set<String> = [
+            "PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_MESSAGES",
+            "TMPDIR", "SHELL", "TERM", "__CF_USER_TEXT_ENCODING",
+            "PYTHONNOUSERSITE", "PYTHONDONTWRITEBYTECODE",
+        ]
+        XCTAssertEqual(Set(env.keys), allowed,
+                       "unexpected keys reached the child environment: \(Set(env.keys).subtracting(allowed))")
+    }
+
     // MARK: - Minimal Environment Tests
 
     func testMinimalEnvironmentContainsPATH() {

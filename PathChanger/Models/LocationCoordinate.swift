@@ -80,14 +80,20 @@ struct LocationCoordinate: Equatable, Hashable, Codable {
     }
 
     var dmsString: String {
+        // Int(Double) traps on NaN, infinity, and out-of-range values: a coordinate
+        // that never passed validation must render as unavailable, not crash.
+        guard latitude.isFinite, longitude.isFinite else { return "—" }
         let latDMS = toDMS(latitude, isLatitude: true)
         let lonDMS = toDMS(longitude, isLatitude: false)
         return "\(latDMS), \(lonDMS)"
     }
 
     private func toDMS(_ decimal: Double, isLatitude: Bool) -> String {
+        guard decimal.isFinite else { return "—" }
         let direction = isLatitude ? (decimal >= 0 ? "N" : "S") : (decimal >= 0 ? "E" : "W")
         let absolute = abs(decimal)
+        // Int(absolute) still traps for finite values beyond Int's range.
+        guard absolute <= 1_000_000 else { return "—" }
         let degrees = Int(absolute)
         let minutesDecimal = (absolute - Double(degrees)) * 60
         let minutes = Int(minutesDecimal)

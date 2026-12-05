@@ -10,184 +10,6 @@ import Darwin
 import Foundation
 import Combine
 
-// MARK: - Command Validation Error
-
-/// Errors for command structure validation (defense-in-depth)
-enum CommandValidationError: Error, LocalizedError {
-    case invalidSubcommand(String)
-    case invalidFlag(String)
-    case invalidArgumentPosition(String)
-    case unexpectedArgumentCount(expected: Int, actual: Int)
-
-    var errorDescription: String? {
-        switch self {
-        case .invalidSubcommand(let cmd):
-            return "Security violation: Unknown subcommand '\(cmd)' not in allowlist"
-        case .invalidFlag(let flag):
-            return "Security violation: Unknown flag '\(flag)' not in allowlist"
-        case .invalidArgumentPosition(let arg):
-            return "Security violation: Argument '\(arg)' in unexpected position"
-        case .unexpectedArgumentCount(let expected, let actual):
-            return "Security violation: Expected \(expected) arguments, got \(actual)"
-        }
-    }
-}
-
-// MARK: - Subprocess Command Validator
-
-/// Defense-in-depth command structure validation for pymobiledevice3 subprocess calls
-/// This provides allowlist validation on top of ArgumentSanitizer's character filtering
-struct SubprocessCommandValidator {
-
-    /// Allowed pymobiledevice3 subcommands (only commands we actually use)
-    private static let allowedSubcommands: Set<String> = [
-        // Location simulation commands
-        "developer", "dvt", "simulate-location", "set", "clear",
-        // Tunnel management commands
-        "lockdown", "start-tunnel",
-        // Device listing commands
-        "usbmux", "list", "remote", "ls"
-    ]
-
-    /// Allowed command-line flags (only flags we actually use)
-    private static let allowedFlags: Set<String> = [
-        "-m",           // Python module flag
-        "--udid",       // Target device by UDID
-        "--rsd",        // Remote Service Discovery address
-        "--no-color",   // Disable colored output
-        "--",           // Argument separator
-        "-h", "--help"  // Help flags (safe to allow)
-    ]
-
-    /// The expected module name for pymobiledevice3
-    private static let expectedModule = "pymobiledevice3"
-
-    // MARK: - Validation Methods
-
-    /// Validate the entire command structure against allowlists
-    /// - Parameter arguments: Array of command arguments (excluding python3 path)
-    /// - Throws: CommandValidationError if validation fails
-    static func validateCommandStructure(_ arguments: [String]) throws {
-        // Log validation attempt
-        Logger.debug("Validating command structure: \(arguments.count) arguments", category: .security)
-
-        // Validate module flag is first
-        guard arguments.count >= 2,
-              arguments[0] == "-m",
-              arguments[1] == expectedModule else {
-            Logger.error("Command validation failed: Expected -m pymobiledevice3 prefix", category: .security)
-            throw CommandValidationError.invalidSubcommand(arguments.prefix(2).joined(separator: " "))
-        }
-
-        // Validate each argument
-        var foundArgumentSeparator = false
-
-        for (index, arg) in arguments.enumerated() {
-            // Skip the validated module prefix
-            if index < 2 { continue }
-
-            // After --, everything is data arguments (coordinates, etc.)
-            if arg == "--" {
-                foundArgumentSeparator = true
-                continue
-            }
-
-            if foundArgumentSeparator {
-                // Data arguments after -- must be valid data types
-                guard isValidDataArgument(arg) else {
-                    Logger.error("Invalid data argument after separator: \(arg)", category: .security)
-                    throw CommandValidationError.invalidArgumentPosition(arg)
-                }
-                continue
-            }
-
-            // Check if it's a flag
-            if arg.starts(with: "-") {
-                try validateFlag(arg)
-            } else {
-                // Check if it's a subcommand or data argument
-                try validateArgument(arg, at: index)
-            }
-        }
-
-        Logger.debug("Command validation passed", category: .security)
-    }
-
-    /// Validate a flag argument
-    private static func validateFlag(_ flag: String) throws {
-        // Handle flags with values (e.g., --flag=value)
-        let flagName = flag.contains("=") ? String(flag.prefix(while: { $0 != "=" })) : flag
-
-        guard allowedFlags.contains(flagName) else {
-            Logger.error("Blocked unknown flag: \(flag)", category: .security)
-            throw CommandValidationError.invalidFlag(flag)
-        }
-    }
-
-    /// Validate a non-flag argument (subcommand or data)
-    private static func validateArgument(_ arg: String, at index: Int) throws {
-        // First check if it's a valid data argument
-        if isValidDataArgument(arg) {
-            return // Data arguments are allowed
-        }
-
-        // Otherwise it must be a known subcommand
-        guard allowedSubcommands.contains(arg) else {
-            Logger.error("Blocked unknown subcommand: \(arg) at index \(index)", category: .security)
-            throw CommandValidationError.invalidSubcommand(arg)
-        }
-    }
-
-    /// Check if argument is a valid data type (coordinate, UDID, address, port)
-    /// - Parameter arg: The argument to check
-    /// - Returns: true if it's a recognized data format
-    static func isValidDataArgument(_ arg: String) -> Bool {
-        // Coordinate: decimal number (including negative)
-        if let _ = Double(arg), arg.allSatisfy({ $0.isNumber || $0 == "." || $0 == "-" }) {
-            return true
-        }
-
-        // Device UDID: 40-character hexadecimal
-        if ArgumentSanitizer.isValidDeviceUDID(arg) {
-            return true
-        }
-
-        // IPv6 address (for RSD connections)
-        if ArgumentSanitizer.isValidIPv6Address(arg) {
-            return true
-        }
-
-        // Port number: numeric only
-        if let port = Int(arg), ArgumentSanitizer.isValidPort(port) {
-            return true
-        }
-
-        // Absolute path for `developer dvt ls /`
-        if arg.hasPrefix("/"), arg.allSatisfy({ $0.isLetter || $0.isNumber || "/._-".contains($0) }) {
-            return true
-        }
-
-        return false
-    }
-}
-
-// MARK: - Subprocess Security Error
-
-/// Security errors for subprocess execution
-enum SubprocessSecurityError: Error, LocalizedError {
-    case outputSizeExceeded(actualSize: Int, maxSize: Int)
-    case subprocessExecutionFailed(reason: String)
-
-    var errorDescription: String? {
-        switch self {
-        case .outputSizeExceeded(let actualSize, let maxSize):
-            return "Subprocess output exceeded safety limit: \(actualSize) bytes (max: \(maxSize) bytes)"
-        case .subprocessExecutionFailed(let reason):
-            return "Subprocess execution failed: \(reason)"
-        }
-    }
-}
-
 // MARK: - Location Injection Error
 
 /// Error types for location injection
@@ -199,14 +21,18 @@ enum LocationInjectionError: Error, LocalizedError {
     case injectionFailed(String)
     case clearFailed(String)
     case rateLimited
-    case timeout
     case developerModeRequired
-    case outputSizeExceeded
     case unsupportedIOSVersion(String)
     /// A Clear refused before reaching the helper: this Mac's session bookkeeping holds
     /// no session matching the one being cleared (none after a relaunch, a newer or lost
     /// one after a connection loss). Nothing was sent. Not a helper-side Clear failure.
     case noHeldSession(String)
+    /// P0-4: the provider acknowledged this application but its durable confirmation
+    /// failed. The receipt (nil when the acknowledgement could not be adopted) is kept:
+    /// the location is uncertain, never an apply that did not happen.
+    case appliedButUnconfirmed(LocationInjectionReceipt?, String)
+    /// P0-4: the provider acknowledged the Clear but its durable confirmation failed.
+    case clearedButUnconfirmed(String)
 
     /// True for the errors that mean the channel to the device is gone (not a
     /// one-off injection failure) — the class the coordinator maps to
@@ -236,16 +62,16 @@ enum LocationInjectionError: Error, LocalizedError {
             return "Failed to clear simulated location: \(reason)"
         case .rateLimited:
             return "Location updates are being sent too quickly. Slow down the update rate."
-        case .timeout:
-            return "Location injection timed out. Check device connection."
         case .developerModeRequired:
             return "Developer Mode must be enabled on the device for location simulation."
-        case .outputSizeExceeded:
-            return "Subprocess output exceeded safety limit. This may indicate a malicious response."
         case .unsupportedIOSVersion(let version):
             return "Location injection failed on iOS \(version). Keep USB or Wi-Fi tunnel running and retry."
         case .noHeldSession(let reason):
             return "This Mac holds no location session for the phone (\(reason)); nothing was sent."
+        case .appliedButUnconfirmed(_, let reason):
+            return "The iPhone acknowledged the location, but PathChanger could not confirm it afterwards (\(reason)). The location is uncertain."
+        case .clearedButUnconfirmed(let reason):
+            return "The iPhone acknowledged the Clear, but PathChanger could not confirm it afterwards (\(reason))."
         }
     }
 
@@ -259,8 +85,6 @@ enum LocationInjectionError: Error, LocalizedError {
             return "1. Check USB connection or Wi-Fi\n2. Trust this computer on the device\n3. Refresh device list"
         case .endpointUnreachable:
             return "Wake and unlock the device, confirm it is on the same Wi-Fi (or reconnect USB), then retry. Spoofing state is preserved as uncertain, not cleared."
-        case .outputSizeExceeded:
-            return "If this persists, check pymobiledevice3 installation or report a bug."
         case .unsupportedIOSVersion:
             return "Start Tunnel from PathChanger, keep the device on USB or the same Wi-Fi, and retry. Keep the tunnel running and the app open while a spoof is active."
         default:
@@ -307,7 +131,7 @@ struct LocationBridgeSession: Equatable, Sendable {
 }
 
 struct LocationSessionGenerationTracker: Sendable {
-    private struct Record: Sendable {
+    fileprivate struct Record: Sendable, Equatable {
         var session: LocationBridgeSession
         var transport: LocationTransport
         /// The class the provider acknowledged (what Clear validates against).
@@ -384,6 +208,49 @@ struct LocationSessionGenerationTracker: Sendable {
             requestedEndpointClass: endpointClass, lost: false
         )
         return session
+    }
+
+    /// Opaque token for `rollbackApply`: the device record as it was before and as
+    /// `resolveForApply` left it. Held by value; its fields stay file-private.
+    fileprivate struct ApplyRollback: Sendable, Equatable {
+        let stableDeviceID: String
+        let previous: Record?
+        let resolved: Record
+    }
+
+    /// `resolve` plus the bookkeeping a failed apply needs to undo exactly this
+    /// resolution — and only while the record is untouched.
+    fileprivate mutating func resolveForApply(
+        stableDeviceID: String,
+        transport: LocationTransport,
+        endpointClass: LocationEndpointClass,
+        minimumGeneration: UInt64? = nil
+    ) -> (session: LocationBridgeSession, rollback: ApplyRollback) {
+        let previous = records[stableDeviceID]
+        let session = resolve(
+            stableDeviceID: stableDeviceID,
+            transport: transport,
+            endpointClass: endpointClass,
+            minimumGeneration: minimumGeneration
+        )
+        // resolve always leaves a record for the device it was asked about.
+        let resolved = records[stableDeviceID]!
+        return (session, ApplyRollback(
+            stableDeviceID: stableDeviceID, previous: previous, resolved: resolved
+        ))
+    }
+
+    /// Undoes `resolveForApply` — but only while the record still holds exactly what
+    /// the resolve left. A Clear, loss, restore, abandon or a newer apply during the
+    /// apply's await owns the record now; rolling back would resurrect a session the
+    /// device already left (or wipe the Clear's flags).
+    fileprivate mutating func rollbackApply(_ rollback: ApplyRollback) {
+        guard records[rollback.stableDeviceID] == rollback.resolved else { return }
+        if let previous = rollback.previous {
+            records[rollback.stableDeviceID] = previous
+        } else {
+            records.removeValue(forKey: rollback.stableDeviceID)
+        }
     }
 
     enum AdoptionError: Error, Equatable {
@@ -535,6 +402,83 @@ enum LocationApplicationAcknowledgementRouter {
     }
 }
 
+extension LocationApplicationAcknowledgementRouter {
+    /// P0-4: the provider acknowledged, the durable confirmation failed. Returns the
+    /// error the apply throws.
+    static func acceptUnconfirmed(
+        request: LocationApplicationRequest,
+        provisionalSession: LocationBridgeSession,
+        acknowledgement: LocationProviderAcknowledgement,
+        reason: String,
+        generationTracker: inout LocationSessionGenerationTracker,
+        completedAt: Date = Date()
+    ) -> LocationInjectionError {
+        // The acknowledgement commits the session rotation it proves: no rollback. One
+        // that does not match this request or its record carries no receipt, and the
+        // record is left as the tracker has it.
+        guard acknowledgement.requestID == request.id,
+              let adopted = try? generationTracker.adopt(
+                  acknowledgement,
+                  stableDeviceID: request.target.stableDeviceID,
+                  sessionID: provisionalSession.sessionID
+              ) else {
+            return .appliedButUnconfirmed(nil, reason)
+        }
+        return .appliedButUnconfirmed(LocationInjectionReceipt(
+            session: adopted.sessionID,
+            acknowledgedCoordinate: request.coordinate,
+            acknowledgement: acknowledgement,
+            completedAt: completedAt,
+            outcome: .applied
+        ), reason)
+    }
+
+    /// P0-4q: the events a queued (rate-limited) point reports when the provider
+    /// acknowledged it but its durable confirmation failed.
+    static func queuedUnconfirmedEvents(
+        request: LocationApplicationRequest,
+        provisionalSession: LocationBridgeSession,
+        acknowledgement: LocationProviderAcknowledgement,
+        reason: String,
+        generationTracker: inout LocationSessionGenerationTracker,
+        completedAt: Date = Date()
+    ) -> [LocationBridgeEvent] {
+        let unconfirmed = acceptUnconfirmed(
+            request: request,
+            provisionalSession: provisionalSession,
+            acknowledgement: acknowledgement,
+            reason: reason,
+            generationTracker: &generationTracker,
+            completedAt: completedAt
+        )
+        if case .appliedButUnconfirmed(let receipt?, _) = unconfirmed {
+            return [.receipt(receipt), .sessionLost(nil, reason: reason)]
+        }
+        // An acknowledgement that does not match this point or its session: the provider
+        // applied something nothing confirmed, so what the phone holds is unknown. That
+        // is a loss (uncertain, the request no longer pending), not a failed command.
+        Logger.error(
+            "[Apply] A queued point's unconfirmed acknowledgement does not match it; reporting a loss",
+            category: .device
+        )
+        return [.sessionLost(nil, reason: reason)]
+    }
+}
+
+/// P0-4: a Clear the provider acknowledged whose durable confirmation failed.
+enum LocationClearAcknowledgementRouter {
+    static func commitUnconfirmed(
+        session: LocationSessionIdentity,
+        reason: String,
+        generationTracker: inout LocationSessionGenerationTracker
+    ) -> LocationInjectionError {
+        // The provider ended the session: the record is invalidated as for a confirmed
+        // Clear (a retry still reaches the helper; the next apply opens a new session).
+        try? generationTracker.completeClear(session)
+        return .clearedButUnconfirmed(reason)
+    }
+}
+
 extension LocationInjectionReceipt {
     static func accepted(
         request: LocationApplicationRequest,
@@ -584,11 +528,10 @@ enum ClearAcknowledgementCheck: Equatable, Sendable {
 ///
 /// ```swift
 /// let bridge = DevLocationBridge()
-/// let coordinate = LocationCoordinate(latitude: 35.6762, longitude: 139.6503)
-///
+/// // `request` is a `LocationApplicationRequest` (target, coordinate, session).
 /// do {
-///     try await bridge.setLocation(coordinate, for: device)
-///     print("Location set successfully")
+///     let receipt = try await bridge.apply(request)
+///     // `.applied` only after the managed helper acknowledged it; `.queued` when rate-limited.
 /// } catch {
 ///     print("Failed: \(error)")
 /// }
@@ -599,47 +542,22 @@ enum ClearAcknowledgementCheck: Equatable, Sendable {
 /// - **Direct**: `--udid` whenever usbmux lists the device over USB or Network
 /// - **RSD**: `--rsd` with an external endpoint recorded by TunneldManager
 ///
-/// ## Performance Modes
+/// ## Delivery
 ///
-/// - **Standard Mode**: Creates new subprocess for each location update
-/// - **Performance Mode**: Uses persistent Python process for lower latency
+/// Every location goes through the managed location helper (`PersistentLocationBridge`)
+/// and is reported only after the helper acknowledges it; there is no per-update
+/// subprocess mode.
 ///
 /// ## Security Features
 ///
-/// - Command structure validation against allowlist
 /// - Input sanitization for all coordinates and device IDs
-/// - Output size limiting to prevent DoS
 /// - Rate limiting to protect device stability
 ///
 /// - Note: Developer Mode must be enabled on the iOS device.
 /// - Important: Requires pymobiledevice3 to be installed.
 actor DevLocationBridge: LocationInjecting {
 
-    // MARK: Configuration
-    private let pythonExecutablePath: String
-    private let keepAliveObservationWindow: TimeInterval
-    private var python3Path: String { pythonExecutablePath }
-
-    init(
-        pythonExecutablePath: String = PythonPathResolver.path,
-        keepAliveObservationWindow: TimeInterval = 4.0
-    ) {
-        self.pythonExecutablePath = pythonExecutablePath
-        self.keepAliveObservationWindow = max(0, keepAliveObservationWindow)
-    }
-
-    /// Whether to use persistent bridge for high-frequency operations
-    /// This significantly reduces overhead for joystick mode
-    private var usePersistentBridge: Bool = true
-
-    // MARK: Security Configuration
-
-    /// Maximum output size from subprocess (1 MB) - prevents DoS via excessive output
-    /// Typical pymobiledevice3 responses are <10KB, so this is very generous
-    private static let maxOutputSize = 1_048_576
-
-    /// Minimum allowed output size (safety check for configuration)
-    private static let minOutputSize = 1024
+    init() {}
 
     // MARK: Rate Limiting
     /// Admits the fastest update rate Settings offers (10 Hz) indefinitely, with room for
@@ -655,10 +573,6 @@ actor DevLocationBridge: LocationInjecting {
     // MARK: Statistics
     private(set) var stats = InjectionStats()
 
-    /// `developer dvt simulate-location set` must stay running or iOS snaps back.
-    private var heldSimulationProcess: Process?
-    private var heldSimulationRequiresTunnel: Bool = false
-    private var heldSessionDeviceID: String?
     private var generationTracker = LocationSessionGenerationTracker()
     private var eventContinuations: [UUID: AsyncStream<LocationBridgeEvent>.Continuation] = [:]
     private var queuedApplicationContexts: [UUID: QueuedApplicationContext] = [:]
@@ -671,78 +585,7 @@ actor DevLocationBridge: LocationInjecting {
         let session: LocationBridgeSession
     }
 
-    private func retainSimulationProcess(
-        _ process: Process,
-        requiresTunnel: Bool,
-        stableDeviceID: String?
-    ) {
-        heldSimulationProcess = process
-        heldSimulationRequiresTunnel = requiresTunnel
-        heldSessionDeviceID = stableDeviceID
-        process.terminationHandler = { [weak self] terminatedProcess in
-            Task { await self?.heldSimulationProcessTerminated(terminatedProcess) }
-        }
-    }
-
-    private func heldSimulationProcessTerminated(_ process: Process) {
-        guard heldSimulationProcess === process else { return }
-        if let heldSessionDeviceID {
-            generationTracker.markLost(stableDeviceID: heldSessionDeviceID)
-        }
-        heldSimulationProcess = nil
-        heldSimulationRequiresTunnel = false
-        heldSessionDeviceID = nil
-        emit(.processTerminated(exitCode: process.terminationStatus))
-    }
-
-    func stopHeldSimulation() async {
-        guard let process = heldSimulationProcess else {
-            heldSimulationRequiresTunnel = false
-            heldSessionDeviceID = nil
-            return
-        }
-
-        process.terminate()
-        let terminateDeadline = Date().addingTimeInterval(2.0)
-        while process.isRunning, Date() < terminateDeadline {
-            if Task.isCancelled { break }
-            try? await Task.sleep(nanoseconds: 50_000_000)
-        }
-        if process.isRunning {
-            process.interrupt()
-            let interruptDeadline = Date().addingTimeInterval(2.0)
-            while process.isRunning, Date() < interruptDeadline {
-                if Task.isCancelled { break }
-                try? await Task.sleep(nanoseconds: 50_000_000)
-            }
-        }
-        if process.isRunning {
-            Darwin.kill(process.processIdentifier, SIGKILL)
-            let killDeadline = Date().addingTimeInterval(1.0)
-            while process.isRunning, Date() < killDeadline {
-                if Task.isCancelled { break }
-                try? await Task.sleep(nanoseconds: 50_000_000)
-            }
-        }
-        guard !process.isRunning else {
-            Logger.error("Held location process did not exit after SIGKILL", category: .device)
-            return
-        }
-
-        if heldSimulationProcess === process {
-            heldSimulationProcess = nil
-            heldSimulationRequiresTunnel = false
-            heldSessionDeviceID = nil
-        }
-    }
-
     func stopTunnelDependentSimulation() async {
-        if heldSimulationRequiresTunnel {
-            if let heldSessionDeviceID {
-                generationTracker.markLost(stableDeviceID: heldSessionDeviceID)
-            }
-            await stopHeldSimulation()
-        }
         // Queued rate-limited updates (Joystick, dense routes) would reopen the
         // connection and re-apply a location the user just stopped.
         let removed = await requestQueue.removeAllRequests()
@@ -808,25 +651,26 @@ actor DevLocationBridge: LocationInjecting {
             connectionType: request.target.transport == .wifi ? .wifi : .usb
         )
         let connection = await descriptor(for: device)
-        let session = generationTracker.resolve(
+        // `resolve` may rotate the recorded session (loss, transport or endpoint
+        // change, a newer app generation) before the provider answers. That rotation
+        // is committed only by a provider acknowledgement: a failed apply must leave
+        // the tracker exactly as it was, or the next apply builds on a session the
+        // device never entered. The rollback is scoped to this device's record and
+        // only fires while nothing else touched it — a Clear or loss during the
+        // apply's await owns the record.
+        let (session, applyRollback) = generationTracker.resolveForApply(
             stableDeviceID: device.id,
             transport: connection.transport,
             endpointClass: connection.endpointClass,
             minimumGeneration: request.sessionGeneration
         )
         do {
-            guard let acknowledgement = try await setLocation(
-                request.coordinate,
+            let acknowledgement = try await applyViaPersistentBridge(
+                request,
                 for: device,
-                usePerformanceMode: true,
-                applicationRequest: request,
-                applicationSession: session,
-                applicationEndpointClass: connection.endpointClass
-            ) else {
-                throw LocationInjectionError.injectionFailed(
-                    "Provider completed without an acknowledgement"
-                )
-            }
+                session: session,
+                endpointClass: connection.endpointClass
+            )
             let accepted = try LocationApplicationAcknowledgementRouter.accept(
                 request: request,
                 provisionalSession: session,
@@ -836,15 +680,36 @@ actor DevLocationBridge: LocationInjecting {
             Logger.endRepeats(key: "DevLocationBridge.apply", category: .device)
             return accepted
         } catch LocationInjectionError.rateLimited {
+            // The queued context owns this session record now; the rotation stands.
             return .accepted(
                 request: request,
                 endpointClass: connection.endpointClass,
                 session: session,
                 outcome: .queued
             )
+        } catch PersistentLocationBridge.PersistentBridgeError.acknowledgedButUnconfirmed(let acknowledgement, let reason) {
+            // P0-4 (audit #12, R-14): the provider applied the location; only its durable
+            // confirmation failed. The acknowledgement is device truth: the session it
+            // proves is adopted, never rolled back, and the location reads uncertain.
+            Logger.error(
+                "[Apply] Acknowledged but unconfirmed (\(request.mode), generation=\(acknowledgement.sessionGeneration)): " +
+                LogRedaction.redactingDeviceIdentifiers(reason),
+                category: .device
+            )
+            throw LocationApplicationAcknowledgementRouter.acceptUnconfirmed(
+                request: request,
+                provisionalSession: session,
+                acknowledgement: acknowledgement,
+                reason: reason,
+                generationTracker: &generationTracker
+            )
         } catch let cancellation as CancellationError {
+            // The provider may still have applied the location before the cancel
+            // landed, so the session record is kept: forgetting it would orphan a
+            // held location the next Clear could not match.
             throw cancellation
         } catch {
+            generationTracker.rollbackApply(applyRollback)
             Logger.error(
                 "[Apply] Failed (\(request.mode), generation=\(session.generation)): " +
                 LogRedaction.redactingDeviceIdentifiers(error.localizedDescription),
@@ -897,9 +762,8 @@ actor DevLocationBridge: LocationInjecting {
             // tracker records nothing that matches this one: a relaunch, or a provisional
             // session discovery published after a loss (live 2026-11-02). Typed, so the app
             // asks the helper instead of storing a Clear no retry could ever get past
-            // here. A held subprocess for the device is a session this Mac does hold.
-            if let refusal = error as? LocationSessionGenerationTracker.AdoptionError,
-               heldSessionDeviceID != target.stableDeviceID {
+            // here.
+            if let refusal = error as? LocationSessionGenerationTracker.AdoptionError {
                 // Clear wins over updates still queued for the device.
                 let removedRequestIDs = await requestQueue.removeRequests(forDeviceID: target.stableDeviceID)
                 for requestID in removedRequestIDs {
@@ -920,9 +784,6 @@ actor DevLocationBridge: LocationInjecting {
         ) {
             await requestQueue.waitForInFlightRequest(inFlightRequestID)
         }
-        if heldSessionDeviceID == target.stableDeviceID {
-            await stopHeldSimulation()
-        }
 
         let device = Device(
             id: target.stableDeviceID,
@@ -935,6 +796,22 @@ actor DevLocationBridge: LocationInjecting {
                 for: device,
                 requestID: UUID(),
                 sessionGeneration: session.generation
+            )
+        } catch PersistentLocationBridge.PersistentBridgeError.acknowledgedButUnconfirmed(let acknowledged, let reason) {
+            // P0-4 (audit #12, R-14): the provider ended the session; only the durable
+            // confirmation failed. The session is ended, never restored.
+            guard Self.checkClearAcknowledgement(acknowledged, session: session).acceptsClear else {
+                Logger.error("[Clear] An unconfirmed Clear acknowledgement does not match the session", category: .device)
+                throw LocationInjectionError.injectionFailed("Clear acknowledgement does not match the active session")
+            }
+            Logger.error(
+                "[Clear] Acknowledged but unconfirmed: " + LogRedaction.redactingDeviceIdentifiers(reason),
+                category: .device
+            )
+            throw LocationClearAcknowledgementRouter.commitUnconfirmed(
+                session: session,
+                reason: reason,
+                generationTracker: &generationTracker
             )
         } catch {
             Logger.error(
@@ -971,109 +848,44 @@ actor DevLocationBridge: LocationInjecting {
         }
     }
 
-    static func connectionRequiresTunnel(_ arguments: [String]) -> Bool {
-        arguments.contains("--rsd")
-    }
+    // MARK: - Location application
 
-    // MARK: - Public API
-
-    /// Sets a simulated GPS location on the specified device.
-    ///
-    /// This method validates the coordinate, checks rate limits, and injects
-    /// the location using pymobiledevice3's DVT simulate-location command.
-    ///
-    /// - Parameters:
-    ///   - coordinate: The GPS coordinate to simulate. Must be valid per ``LocationCoordinate/validated()``.
-    ///   - device: The target iOS device. Must have Developer Mode enabled.
-    ///   - priority: Request priority for queue ordering. Defaults to `.normal`.
-    ///   - usePerformanceMode: If `true`, uses persistent bridge for lower latency.
-    ///
-    /// - Throws: ``LocationInjectionError`` if injection fails.
-    ///
-    /// - Note: Requests exceeding the rate limit are automatically queued.
-    ///
-    /// ## Example
-    ///
-    /// ```swift
-    /// // Standard injection
-    /// try await bridge.setLocation(coordinate, for: device)
-    ///
-    /// // High-priority injection (e.g., user-initiated)
-    /// try await bridge.setLocation(coordinate, for: device, priority: .high)
-    ///
-    /// // Performance mode for joystick
-    /// try await bridge.setLocation(coordinate, for: device, usePerformanceMode: true)
-    /// ```
-    func setLocation(
-        _ coordinate: LocationCoordinate,
+    /// Sends one location application to the device through the managed helper and
+    /// returns the helper's acknowledgement. This is the only way production reaches
+    /// the device (P2-3, audit #14, R-13): there is no subprocess fallback and no
+    /// "process still running" success. An over-rate request queues with its
+    /// application context and throws `.rateLimited`; its receipt follows as an event.
+    private func applyViaPersistentBridge(
+        _ request: LocationApplicationRequest,
         for device: Device,
-        priority: QueuedLocationRequest.RequestPriority = .normal,
-        usePerformanceMode: Bool = false,
-        applicationRequest: LocationApplicationRequest? = nil,
-        applicationSession: LocationBridgeSession? = nil,
-        applicationEndpointClass: LocationEndpointClass? = nil
-    ) async throws -> LocationProviderAcknowledgement? {
-        // Strict coordinate validation
-        try coordinate.validated()
-
-        // Validate device UDID
+        session: LocationBridgeSession,
+        endpointClass: LocationEndpointClass
+    ) async throws -> LocationProviderAcknowledgement {
+        try request.coordinate.validated()
         try ArgumentSanitizer.validateDeviceUDID(device.id)
 
-        // Pre-flight check: Ensure device is properly configured. The persistent path
-        // needs no CLI preflight: the helper proves DVT answers over its own connection
-        // before applying, and a `dvt ls` subprocess would build a second tunnel.
-        if !(usePersistentBridge && usePerformanceMode) {
-            try await performPreflight(for: device)
-        }
-
-        // Rate limiting with token bucket
-        let allowed = await rateLimiter.checkRequest()
-
-        if !allowed {
-            // Queue the request if rate limited - use strategy-aware enqueue
+        guard await rateLimiter.checkRequest() else {
             let queuedRequest = QueuedLocationRequest(
-                coordinate: coordinate,
+                coordinate: request.coordinate,
                 device: device,
                 timestamp: Date(),
-                priority: priority
+                priority: .normal
             )
-            let applicationContext: QueuedApplicationContext?
-            if let applicationRequest, let applicationSession, let applicationEndpointClass {
-                applicationContext = QueuedApplicationContext(
-                    request: applicationRequest,
-                    endpointClass: applicationEndpointClass,
-                    session: applicationSession
-                )
-            } else {
-                applicationContext = nil
-            }
-
-            // Use strategy-aware enqueue (latest-wins for joystick, sequential for routes)
-            let enqueueResult = await requestQueue.enqueueWithStrategy(queuedRequest)
-
-            switch enqueueResult {
+            // Strategy-aware enqueue: latest-wins for joystick, sequential for routes.
+            switch await requestQueue.enqueueWithStrategy(queuedRequest) {
             case .success:
-                if let applicationContext {
-                    queuedApplicationContexts[queuedRequest.id] = applicationContext
-                }
+                queuedApplicationContexts[queuedRequest.id] = QueuedApplicationContext(
+                    request: request,
+                    endpointClass: endpointClass,
+                    session: session
+                )
                 let retainedRequestIDs = await requestQueue.queuedRequestIDs()
                 queuedApplicationContexts = queuedApplicationContexts.filter {
                     retainedRequestIDs.contains($0.key)
                 }
-
-                // Notify user via toast (only if not in performance mode to avoid spam)
-                if !usePerformanceMode {
-                    await MainActor.run {
-                        ToastManager.shared.warning("Location update queued (rate limited)")
-                    }
-                }
-
                 startQueueProcessingIfNeeded()
-
                 throw LocationInjectionError.rateLimited
-
             case .failure(let error):
-                // Queue rejected - provide specific error message
                 switch error {
                 case .queueFull:
                     throw LocationInjectionError.injectionFailed("Update queue full. Slow down location changes.")
@@ -1086,56 +898,14 @@ actor DevLocationBridge: LocationInjecting {
         }
 
         let startTime = Date()
-
-        // Use persistent bridge for high-frequency/performance mode
-        if usePersistentBridge && usePerformanceMode {
-            do {
-                let acknowledgement = try await setLocationViaPersistentBridge(
-                    coordinate,
-                    for: device,
-                    requestID: applicationRequest?.id ?? UUID(),
-                    sessionGeneration: applicationSession?.generation
-                )
-                let latencyMs = Date().timeIntervalSince(startTime) * 1000
-                stats.recordSuccess(latencyMs: latencyMs)
-                return acknowledgement
-            } catch {
-                if applicationRequest != nil {
-                    throw error
-                }
-                // Non-session utility callers retain the legacy fallback during migration.
-                Logger.debug("Persistent bridge failed, falling back to subprocess: \(error)", category: .device, deviceUDID: device.id, iosVersion: device.productVersion)
-            }
-        }
-
-        // Standard subprocess mode
-        let arguments = try await buildLocationArguments(
-            subcommand: "set",
-            device: device,
-            extraArgs: [
-                "--",
-                String(format: "%.6f", coordinate.latitude),
-                String(format: "%.6f", coordinate.longitude)
-            ]
+        let acknowledgement = try await setLocationViaPersistentBridge(
+            request.coordinate,
+            for: device,
+            requestID: request.id,
+            sessionGeneration: session.generation
         )
-
-        // Sanitize all arguments before execution
-        let sanitizedArgs = try ArgumentSanitizer.sanitizeSubprocessArgs(arguments)
-
-        let result = try await runPython(
-            arguments: sanitizedArgs,
-            device: device,
-            keepAlive: true,
-            heldSessionRequiresTunnel: Self.connectionRequiresTunnel(sanitizedArgs)
-        )
-
-        // Check for common errors
-        try parseResult(result)
-
-        // Record success
-        let latencyMs = Date().timeIntervalSince(startTime) * 1000
-        stats.recordSuccess(latencyMs: latencyMs)
-        return nil
+        stats.recordSuccess(latencyMs: Date().timeIntervalSince(startTime) * 1000)
+        return acknowledgement
     }
 
     /// Set location using the persistent bridge (high-performance mode)
@@ -1152,11 +922,6 @@ actor DevLocationBridge: LocationInjecting {
             requestID: requestID,
             sessionGeneration: sessionGeneration
         )
-    }
-
-    /// Enable or disable persistent bridge mode
-    func setPerformanceMode(_ enabled: Bool) {
-        usePersistentBridge = enabled
     }
 
     // MARK: Queue Strategy & Metrics
@@ -1205,12 +970,9 @@ actor DevLocationBridge: LocationInjecting {
         guard !(await requestQueue.processing()) else { return }
         await requestQueue.setProcessing(true)
 
-        defer {
-            Task {
-                await requestQueue.setProcessing(false)
-            }
-        }
-
+        // Nothing below throws, so the flag is reset synchronously once the queue
+        // drains. An unawaited `Task` reset raced the next enqueue: a request that
+        // landed in the gap saw `processing == true` with no worker left and stranded.
         while await requestQueue.peek() != nil {
             // Wait for rate limiter to allow request
             _ = await rateLimiter.waitForAllowance()
@@ -1238,93 +1000,56 @@ actor DevLocationBridge: LocationInjecting {
                     queuedApplicationContexts.removeValue(forKey: queuedRequest.id)
                     emit(.receipt(receipt))
                 } else {
-                    // Non-session utility queue entries retain the legacy one-shot path.
-                    let arguments = try await buildLocationArguments(
-                        subcommand: "set",
-                        device: queuedRequest.device,
-                        extraArgs: [
-                            "--",
-                            String(format: "%.6f", queuedRequest.coordinate.latitude),
-                            String(format: "%.6f", queuedRequest.coordinate.longitude)
-                        ]
-                    )
-                    let sanitizedArgs = try ArgumentSanitizer.sanitizeSubprocessArgs(arguments)
-                    let result = try await runPython(
-                        arguments: sanitizedArgs,
-                        device: queuedRequest.device,
-                        keepAlive: true,
-                        heldSessionRequiresTunnel: Self.connectionRequiresTunnel(sanitizedArgs)
-                    )
-                    try parseResult(result)
+                    // Every queued entry carries its application request (P2-3): one
+                    // without it has no acknowledgement to wait for, so nothing is sent.
+                    Logger.error("[Queue] Dropped a queued location without an application request", category: .device)
+                    await requestQueue.finishInFlightRequest(queuedRequest.id)
+                    continue
                 }
 
                 stats.recordSuccess(latencyMs: 0) // Queue processing doesn't track individual latency
+            } catch PersistentLocationBridge.PersistentBridgeError.acknowledgedButUnconfirmed(let acknowledgement, let reason) {
+                // P0-4: a queued point the provider applied but nothing confirmed. Its
+                // receipt is device truth; the loss after it leaves the location uncertain.
+                if let context = queuedApplicationContexts.removeValue(forKey: queuedRequest.id) {
+                    for event in LocationApplicationAcknowledgementRouter.queuedUnconfirmedEvents(
+                        request: context.request,
+                        provisionalSession: context.session,
+                        acknowledgement: acknowledgement,
+                        reason: reason,
+                        generationTracker: &generationTracker
+                    ) {
+                        emit(event)
+                    }
+                }
             } catch {
-                queuedApplicationContexts.removeValue(forKey: queuedRequest.id)
+                // A queued application request owns a pending coordinator request:
+                // dropping the failure silently leaves the application phase `.applying`
+                // forever. Emit a failed receipt so the coordinator rejects it honestly.
+                if let context = queuedApplicationContexts.removeValue(forKey: queuedRequest.id) {
+                    emit(.receipt(LocationInjectionReceipt(
+                        requestID: context.request.id,
+                        session: context.session.sessionID,
+                        coordinate: context.request.coordinate,
+                        transport: context.request.target.transport,
+                        endpointClass: context.endpointClass,
+                        sessionGeneration: context.session.generation,
+                        completedAt: Date(),
+                        outcome: .failed(code: String(describing: error))
+                    )))
+                }
                 Logger.debug("Failed to process queued location request: \(error)", category: .device, deviceUDID: queuedRequest.device.id, iosVersion: queuedRequest.device.productVersion)
             }
 
             await requestQueue.finishInFlightRequest(queuedRequest.id)
         }
-    }
 
-    /// Build pymobiledevice3 arguments based on device connection type with validation
-    /// Capability discovery selects direct or RSD access for developer services.
-    @MainActor
-    private func buildLocationArguments(subcommand: String, device: Device, extraArgs: [String] = []) throws -> [String] {
-        var args = ["-m", "pymobiledevice3", "developer", "dvt", "simulate-location", subcommand]
-        try ArgumentSanitizer.validateDeviceUDID(device.id)
-        let connection = TunneldManager.shared.locationConnectionArguments(for: device.id)
-        if connection.first == "--rsd", connection.count >= 3 {
-            guard ArgumentSanitizer.isValidIPv6Address(connection[1]) else {
-                throw LocationInjectionError.injectionFailed("Invalid RSD address: \(connection[1])")
-            }
-            if let port = Int(connection[2]) {
-                try ArgumentSanitizer.validatePort(port)
-            }
-        }
-        args.append(contentsOf: connection)
-        Logger.debug(
-            "Location command uses \(connection.joined(separator: " "))",
-            category: .device,
-            deviceUDID: device.id,
-            iosVersion: device.productVersion
-        )
-        args.append(contentsOf: extraArgs)
-        return args
-    }
-
-    // MARK: Clear Location
-
-    /// Clear simulated location (reset to real GPS) with validation
-    func clearLocation(for device: Device) async throws {
-        try ArgumentSanitizer.validateDeviceUDID(device.id)
-
-        // Ending the held `simulate-location set` session is the real clear.
-        let hadHeldSession = heldSimulationProcess != nil
-        await stopHeldSimulation()
-        if hadHeldSession {
-            return
-        }
-
-        let arguments = try await buildLocationArguments(subcommand: "clear", device: device)
-        let sanitizedArgs = try ArgumentSanitizer.sanitizeSubprocessArgs(arguments)
-        let result = try await runPython(arguments: sanitizedArgs, device: device)
-
-        if result.contains("InvalidServiceError") || result.contains("Unable to connect to Tunneld") {
-            throw LocationInjectionError.tunneldNotRunning
-        }
-        if result.contains("DeviceNotFoundError") {
-            throw LocationInjectionError.deviceNotFound
-        }
-        if result.contains("Traceback") || result.contains("rsd_dependency") {
-            throw LocationInjectionError.clearFailed("The tunnel address is stale. Start Tunnel again, then clear.")
-        }
-        if result.contains("DeveloperModeError") {
-            throw LocationInjectionError.developerModeRequired
-        }
-        if result.lowercased().contains("error") && !result.lowercased().contains("warning") {
-            throw LocationInjectionError.clearFailed(Self.shortPythonError(result))
+        await requestQueue.setProcessing(false)
+        // An enqueue that landed between the last peek and the flag reset saw
+        // processing == true and spawned no worker: it would sit queued until the
+        // next unrelated enqueue. Drain it now instead of stranding it.
+        if await requestQueue.peek() != nil {
+            await processQueue()
         }
     }
 
@@ -1336,65 +1061,6 @@ actor DevLocationBridge: LocationInjecting {
         return lines.last(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) ?? "pymobiledevice3 failed"
     }
 
-    // MARK: Batch Injection
-
-    /// Inject multiple coordinates in sequence (for route playback)
-    func injectRoute(
-        coordinates: [LocationCoordinate],
-        for device: Device,
-        intervalMs: Double,
-        onProgress: @escaping (Int, Int, LocationCoordinate) -> Void
-    ) async throws {
-        for (index, coordinate) in coordinates.enumerated() {
-            // Legacy fire-and-forget path: acknowledgement intentionally not consumed (receipts govern the five-mode path; PRODUCT_REQUIREMENTS.md §7).
-            let _ = try await setLocation(coordinate, for: device)
-            onProgress(index + 1, coordinates.count, coordinate)
-
-            // Wait for interval
-            if index < coordinates.count - 1 {
-                try await Task.sleep(nanoseconds: UInt64(intervalMs * 1_000_000))
-            }
-        }
-    }
-
-    // MARK: Health Check
-
-    /// Check if location injection is available for device
-    func checkAvailability(for device: Device) async -> Result<Bool, LocationInjectionError> {
-        let arguments = await buildDvtArguments(subcommand: "ls", device: device)
-
-        do {
-            let result = try await runPython(arguments: arguments, device: device)
-
-            if result.contains("InvalidServiceError") || result.contains("Unable to connect to Tunneld") {
-                return .failure(.tunneldNotRunning)
-            }
-
-            if result.contains("DeveloperModeError") {
-                return .failure(.developerModeRequired)
-            }
-
-            if result.contains("DeviceNotFoundError") {
-                return .failure(.deviceNotFound)
-            }
-
-            return .success(true)
-        } catch {
-            return .failure(.injectionFailed(error.localizedDescription))
-        }
-    }
-
-    /// Build pymobiledevice3 DVT arguments (for general DVT commands like 'ls')
-    @MainActor
-    private func buildDvtArguments(subcommand: String, device: Device) -> [String] {
-        var args = ["-m", "pymobiledevice3", "developer", "dvt", subcommand]
-        args.append(contentsOf: TunneldManager.shared.locationConnectionArguments(for: device.id))
-        if subcommand == "ls" {
-            args.append("/")
-        }
-        return args
-    }
-
     // MARK: Statistics
 
     func getStats() -> InjectionStats {
@@ -1403,34 +1069,6 @@ actor DevLocationBridge: LocationInjecting {
 
     func resetStats() {
         stats = InjectionStats()
-    }
-
-    // MARK: Pre-flight Checks
-
-    /// Reachability + Developer Mode. Only a real DeveloperModeError means DM is off.
-    private func performPreflight(for device: Device) async throws {
-        // A `ConnectionType.wifi` device may be a Network transport reported directly by
-        // usbmux. That path supports DVT with `--udid` and requires no RemoteXPC tunnel.
-        // Do not hard-block it here; `buildDvtArguments` selects RSD when valid
-        // tunnel info exists and otherwise falls back to the verified direct `--udid` path.
-
-        do {
-            let testArgs = await buildDvtArguments(subcommand: "ls", device: device)
-            let result = try await runPython(arguments: testArgs, timeoutSeconds: 15.0, device: device)
-            if result.contains("DeveloperModeError") {
-                throw LocationInjectionError.developerModeRequired
-            }
-            Logger.debug(
-                "Pre-flight check passed for device \(device.id)",
-                category: .device,
-                deviceUDID: device.id,
-                iosVersion: device.productVersion
-            )
-        } catch let error as LocationInjectionError {
-            throw error
-        } catch {
-            throw LocationInjectionError.injectionFailed("Device not reachable: \(error.localizedDescription)")
-        }
     }
 
     // MARK: Private Methods
@@ -1478,355 +1116,5 @@ actor DevLocationBridge: LocationInjecting {
             return .injectionFailed(shortPythonError(output))
         }
         return nil
-    }
-
-    private func parseResult(_ result: String) throws {
-        if let error = Self.classifyProviderOutput(result) {
-            stats.recordFailure()
-            throw error
-        }
-    }
-
-    /// Run Python command with pymobiledevice3 with proper timeout protection
-    /// - Parameters:
-    ///   - arguments: Command line arguments for Python
-    ///   - timeoutSeconds: Maximum execution time (uses configurable setting by default)
-    ///   - device: Optional device for enhanced logging with iOS version context
-    /// - Returns: Combined output from stdout and stderr
-    /// - Throws: LocationInjectionError if execution fails or times out
-    ///
-    /// Security Features:
-    /// - Command structure validation via SubprocessCommandValidator (defense-in-depth)
-    /// - Output size limiting (prevents DoS via excessive output)
-    /// - Security audit logging with device iOS version context
-    /// - Input validation via ArgumentSanitizer (caller's responsibility)
-    private func runPython(
-        arguments: [String],
-        timeoutSeconds: Double? = nil,
-        device: Device? = nil,
-        keepAlive: Bool = false,
-        heldSessionRequiresTunnel: Bool = false,
-        validateCommand: Bool = true
-    ) async throws -> String {
-        let timeout = await MainActor.run { timeoutSeconds ?? AppSettings.shared.commandTimeout }
-
-        if keepAlive {
-            heldSimulationProcess?.terminate()
-            heldSimulationProcess = nil
-            heldSimulationRequiresTunnel = false
-        }
-
-        // Security: Validate command structure against allowlist (defense-in-depth).
-        // The internal test seam may disable this only for a controlled local executable.
-        if validateCommand {
-            try SubprocessCommandValidator.validateCommandStructure(arguments)
-        }
-
-        // Extract device context for enhanced logging
-        let deviceUDID = device?.id
-        let iosVersion = device?.productVersion
-
-        // Security: Log full subprocess execution for audit trail with device context
-        let fullCommand = "python3 " + arguments.joined(separator: " ")
-        Logger.debug("[SECURITY] Subprocess execution: \(fullCommand)", category: .security, deviceUDID: deviceUDID, iosVersion: iosVersion, operation: "subprocess_exec")
-
-        let process = Process()
-        let outputPipe = Pipe()
-        let errorPipe = Pipe()
-        var keepAliveProcessRetained = false
-
-        defer {
-            try? outputPipe.fileHandleForReading.close()
-            try? errorPipe.fileHandleForReading.close()
-            if process.isRunning && (!keepAlive || !keepAliveProcessRetained) {
-                process.terminate()
-            }
-        }
-
-        process.executableURL = URL(fileURLWithPath: python3Path)
-        process.arguments = arguments
-        process.standardOutput = outputPipe
-        process.standardError = errorPipe
-
-        // Set environment using centralized configuration
-        process.environment = ProcessEnvironment.configured()
-
-        // Capture maxOutputSize and device context for use in closure
-        let maxOutputSize = Self.maxOutputSize
-        let capturedDeviceUDID = deviceUDID
-        let capturedIOSVersion = iosVersion
-        let capturedCommand = fullCommand
-
-        if keepAlive {
-            do {
-                try process.run()
-            } catch {
-                Logger.error(
-                    "Failed to execute python: \(error.localizedDescription)",
-                    category: .device,
-                    deviceUDID: capturedDeviceUDID,
-                    iosVersion: capturedIOSVersion,
-                    operation: "subprocess_error"
-                )
-                throw LocationInjectionError.injectionFailed(
-                    "Python execution failed: \(error.localizedDescription)"
-                )
-            }
-
-            let observationWindow = min(timeout, keepAliveObservationWindow)
-            let holdDeadline = Date().addingTimeInterval(observationWindow)
-            while process.isRunning && Date() < holdDeadline {
-                try await Task.sleep(nanoseconds: 100_000_000)
-            }
-
-            if process.isRunning {
-                retainSimulationProcess(
-                    process,
-                    requiresTunnel: heldSessionRequiresTunnel,
-                    stableDeviceID: device?.id
-                )
-                keepAliveProcessRetained = true
-                return ""
-            }
-
-            let outputData = outputPipe.fileHandleForReading.readDataToEndOfFile()
-            let errorData = errorPipe.fileHandleForReading.readDataToEndOfFile()
-            // Close both read-ends: drained handles were never released, leaking 2 fds
-            // per subprocess call until the process hit EMFILE under sustained polling.
-            outputPipe.fileHandleForReading.closeFile()
-            errorPipe.fileHandleForReading.closeFile()
-            let totalSize = outputData.count + errorData.count
-            guard totalSize <= maxOutputSize else {
-                throw LocationInjectionError.outputSizeExceeded
-            }
-
-            let output = String(data: outputData, encoding: .utf8) ?? ""
-            let error = String(data: errorData, encoding: .utf8) ?? ""
-            return output + error
-        }
-
-        return try await withCheckedThrowingContinuation { continuation in
-            var hasResumed = false
-            let resumeLock = NSLock()
-
-            DispatchQueue.global().async {
-                do {
-                    try process.run()
-
-                    // Track timeout state with thread-safe access via resumeLock
-                    var didTimeout = false
-
-                    if !keepAlive {
-                        DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
-                            resumeLock.lock()
-                            defer { resumeLock.unlock() }
-
-                            if process.isRunning {
-                                didTimeout = true
-                                process.terminate()
-                            }
-                        }
-                    }
-
-                    process.waitUntilExit()
-
-                    // Check if we timed out - both read and write are now protected by resumeLock
-                    resumeLock.lock()
-                    defer { resumeLock.unlock() }
-
-                    guard !hasResumed else { return }
-                    hasResumed = true
-
-                    if didTimeout {
-                        Logger.info("[SECURITY] Subprocess timed out after \(timeout)s for command: \(capturedCommand)", category: .security, deviceUDID: capturedDeviceUDID, iosVersion: capturedIOSVersion, operation: "subprocess_timeout")
-                        continuation.resume(throwing: LocationInjectionError.timeout)
-                        return
-                    }
-
-                    // Read output with size limit to prevent DoS
-                    let outputData = outputPipe.fileHandleForReading.readDataToEndOfFile()
-                    let errorData = errorPipe.fileHandleForReading.readDataToEndOfFile()
-                    outputPipe.fileHandleForReading.closeFile()
-                    errorPipe.fileHandleForReading.closeFile()
-
-                    // Security: Check output size limit
-                    let totalSize = outputData.count + errorData.count
-                    if totalSize > maxOutputSize {
-                        Logger.error("[SECURITY] Subprocess output exceeded limit: \(totalSize) bytes (max: \(maxOutputSize)) for command: \(capturedCommand)", category: .security, deviceUDID: capturedDeviceUDID, iosVersion: capturedIOSVersion, operation: "output_exceeded")
-                        continuation.resume(throwing: LocationInjectionError.outputSizeExceeded)
-                        return
-                    }
-
-                    let output = String(data: outputData, encoding: .utf8) ?? ""
-                    let error = String(data: errorData, encoding: .utf8) ?? ""
-                    let exitCode = process.terminationStatus
-
-                    // Log detailed output with device context using structured metadata
-                    // Use 2000 char limit for better debugging while staying within log size constraints
-                    let truncationLimit = 2000
-                    let stdoutTruncated = output.count > truncationLimit
-                    let stderrTruncated = error.count > truncationLimit
-
-                    var additionalInfo: [String: String] = [
-                        "stdout": output.isEmpty ? "(empty)" : String(output.prefix(truncationLimit)),
-                        "stderr": error.isEmpty ? "(empty)" : String(error.prefix(truncationLimit)),
-                        "exit_code": "\(exitCode)",
-                        "output_size": "\(totalSize)"
-                    ]
-
-                    // Add truncation flags when output was truncated
-                    if stdoutTruncated {
-                        additionalInfo["stdout_truncated"] = "true"
-                        additionalInfo["stdout_original_length"] = "\(output.count)"
-                    }
-                    if stderrTruncated {
-                        additionalInfo["stderr_truncated"] = "true"
-                        additionalInfo["stderr_original_length"] = "\(error.count)"
-                    }
-
-                    let outputMetadata = LogMetadata(
-                        deviceUDID: capturedDeviceUDID,
-                        iosVersion: capturedIOSVersion,
-                        operationType: "location_injection",
-                        additionalInfo: additionalInfo
-                    )
-
-                    // Log for debugging with device context
-                    if !output.isEmpty || !error.isEmpty {
-                        Logger.info("Python subprocess completed", category: .device, metadata: outputMetadata)
-                    }
-
-                    // Security: Log successful completion with full context
-                    Logger.debug("[SECURITY] Subprocess completed, exit_code=\(exitCode), output_size=\(totalSize) bytes", category: .security, deviceUDID: capturedDeviceUDID, iosVersion: capturedIOSVersion, operation: "subprocess_complete")
-
-                    // Combine output and error for analysis
-                    continuation.resume(returning: output + error)
-                } catch {
-                    resumeLock.lock()
-                    defer { resumeLock.unlock() }
-
-                    guard !hasResumed else { return }
-                    hasResumed = true
-
-                    // Log error with full device context and command info
-                    let errorMetadata = LogMetadata(
-                        deviceUDID: capturedDeviceUDID,
-                        iosVersion: capturedIOSVersion,
-                        operationType: "subprocess_error",
-                        additionalInfo: [
-                            "error": error.localizedDescription,
-                            "command": capturedCommand
-                        ]
-                    )
-                    Logger.error("Failed to execute python: \(error.localizedDescription)", category: .device, metadata: errorMetadata)
-                    Logger.error("[SECURITY] Subprocess execution failed: \(error.localizedDescription)", category: .security, deviceUDID: capturedDeviceUDID, iosVersion: capturedIOSVersion, operation: "subprocess_error")
-                    continuation.resume(throwing: LocationInjectionError.injectionFailed("Python execution failed: \(error.localizedDescription)"))
-                }
-            }
-        }
-    }
-
-#if DEBUG
-    func runPythonForTesting(
-        arguments: [String],
-        device: Device? = nil,
-        keepAlive: Bool = false
-    ) async throws -> String {
-        try await runPython(
-            arguments: arguments,
-            device: device,
-            keepAlive: keepAlive,
-            validateCommand: false
-        )
-    }
-
-    func hasHeldSimulationProcessForTesting() -> Bool {
-        heldSimulationProcess?.isRunning == true
-    }
-#endif
-
-    // MARK: - Security Testing Support
-
-    /// Returns the maximum output size limit for testing purposes
-    static var maxOutputSizeLimit: Int {
-        return maxOutputSize
-    }
-}
-
-// MARK: - Location Bridge Manager
-
-/// High-level manager for location injection with retry and recovery
-@MainActor
-class LocationBridgeManager: ObservableObject {
-    @Published var isInjecting: Bool = false
-    @Published var lastInjectedLocation: LocationCoordinate?
-    @Published var lastError: LocationInjectionError?
-    @Published var injectionStats: InjectionStats = InjectionStats()
-
-    private let bridge = DevLocationBridge()
-    private var retryCount: Int = 0
-    private let maxRetries: Int = 3
-
-    func setLocation(_ coordinate: LocationCoordinate, for device: Device) async {
-        isInjecting = true
-        lastError = nil
-
-        do {
-            // Legacy fire-and-forget path: acknowledgement intentionally not consumed (receipts govern the five-mode path; PRODUCT_REQUIREMENTS.md §7).
-            let _ = try await bridge.setLocation(coordinate, for: device)
-            lastInjectedLocation = coordinate
-            retryCount = 0
-            injectionStats = await bridge.getStats()
-        } catch let error as LocationInjectionError {
-            lastError = error
-
-            // Auto-retry for transient errors
-            if retryCount < maxRetries && shouldRetry(error) {
-                retryCount += 1
-                try? await Task.sleep(nanoseconds: 500_000_000) // 500ms delay
-                await setLocation(coordinate, for: device)
-                return
-            }
-        } catch {
-            lastError = .injectionFailed(error.localizedDescription)
-        }
-
-        isInjecting = false
-    }
-
-    func clearLocation(for device: Device) async {
-        isInjecting = true
-
-        do {
-            try await bridge.clearLocation(for: device)
-            lastInjectedLocation = nil
-            lastError = nil
-        } catch let error as LocationInjectionError {
-            lastError = error
-        } catch {
-            lastError = .clearFailed(error.localizedDescription)
-        }
-
-        isInjecting = false
-    }
-
-    func checkAvailability(for device: Device) async -> Bool {
-        let result = await bridge.checkAvailability(for: device)
-        switch result {
-        case .success:
-            return true
-        case .failure(let error):
-            lastError = error
-            return false
-        }
-    }
-
-    private func shouldRetry(_ error: LocationInjectionError) -> Bool {
-        switch error {
-        case .timeout, .rateLimited:
-            return true
-        default:
-            return false
-        }
     }
 }

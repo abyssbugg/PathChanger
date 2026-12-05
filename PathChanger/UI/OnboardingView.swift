@@ -306,7 +306,7 @@ struct OnboardingView: View {
                         if result.allDependenciesMet {
                             HStack {
                                 Image(systemName: "checkmark.circle.fill")
-                                    .foregroundColor(.green)
+                                    .foregroundColor(Organic.statusGreen)
                                     .font(.title2)
                                 Text("All dependencies are installed!")
                                     .font(.headline)
@@ -318,7 +318,7 @@ struct OnboardingView: View {
                         } else {
                             HStack {
                                 Image(systemName: "exclamationmark.triangle.fill")
-                                    .foregroundColor(.orange)
+                                    .foregroundColor(Organic.statusOrange)
                                     .font(.title2)
                                 Text("Some dependencies are missing")
                                     .font(.headline)
@@ -404,7 +404,7 @@ struct OnboardingView: View {
 
             Image(systemName: "checkmark.circle.fill")
                 .font(.system(size: 80))
-                .foregroundColor(.green)
+                .foregroundColor(Organic.statusGreen)
 
             Text("You're All Set!")
                 .font(.title)
@@ -432,7 +432,7 @@ struct OnboardingView: View {
     private var copiedToast: some View {
         HStack {
             Image(systemName: "checkmark.circle.fill")
-                .foregroundColor(.green)
+                .foregroundColor(Organic.statusGreen)
             Text("Copied to clipboard")
                 .fontWeight(.medium)
         }
@@ -480,7 +480,7 @@ struct DependencyCard: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Image(systemName: installed && valid ? "checkmark.circle.fill" : "xmark.circle.fill")
-                    .foregroundColor(installed && valid ? .green : .red)
+                    .foregroundColor(installed && valid ? Organic.statusGreen : Organic.statusRed)
 
                 Text(title)
                     .fontWeight(.semibold)
@@ -528,7 +528,7 @@ struct SetupStep: View {
         HStack(alignment: .top, spacing: 16) {
             ZStack {
                 Circle()
-                    .fill(Color.blue)
+                    .fill(Organic.actionBlue)
                     .frame(width: 32, height: 32)
                 Text("\(number)")
                     .foregroundColor(.white)

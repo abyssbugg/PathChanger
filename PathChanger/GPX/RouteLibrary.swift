@@ -7,7 +7,6 @@
 
 import Foundation
 import SwiftUI
-import UniformTypeIdentifiers
 
 // MARK: - Saved Route
 
@@ -114,15 +113,74 @@ class RouteLibraryManager: ObservableObject {
         lastError = nil
     }
 
-    private let storageURL: URL
+    let storageURL: URL
     private let maxRecent: Int = 10
 
-    init() {
-        let documentsPath = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        storageURL = documentsPath.appendingPathComponent("PathChanger/routes.json")
+    /// Reads and parses a GPX file; injectable so tests observe the calling thread.
+    typealias GPXFileParser = @Sendable (URL) throws -> GPXFile
+    /// Parses GPX bytes; injectable like `GPXFileParser`.
+    typealias GPXDataParser = @Sendable (Data) throws -> GPXFile
+
+    nonisolated static let gpxFileParser: GPXFileParser = { url in
+        try GPXParser().parse(fileURL: url)
+    }
+    nonisolated static let gpxDataParser: GPXDataParser = { data in
+        try GPXParser().parse(data: data)
+    }
+
+    /// Picks the routes file's location: Application Support by default, migrating a
+    /// legacy `~/Documents/PathChanger/routes.json` into it without losing the data
+    /// (F-16). If the legacy file cannot be moved or copied, the library keeps serving
+    /// from the location the data already lives in rather than silently starting empty.
+    nonisolated static func resolveStorageLocation(appSupport: URL, legacy: URL, fileManager: FileManager) -> URL {
+        var legacyIsDirectory: ObjCBool = false
+        let appSupportExists = fileManager.fileExists(atPath: appSupport.path)
+        let legacyExists = fileManager.fileExists(atPath: legacy.path, isDirectory: &legacyIsDirectory)
+        guard legacyExists, !legacyIsDirectory.boolValue, !appSupportExists else {
+            return appSupport
+        }
+        do {
+            try fileManager.createDirectory(
+                at: appSupport.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try fileManager.moveItem(at: legacy, to: appSupport)
+            return appSupport
+        } catch {
+            do {
+                try fileManager.copyItem(at: legacy, to: appSupport)
+                try? fileManager.removeItem(at: legacy)
+                return appSupport
+            } catch {
+                return legacy
+            }
+        }
+    }
+
+    /// - Parameter storageURL: where routes persist. Nil picks the user's real
+    ///   Application Support store — except under the test host, which gets a
+    ///   per-instance temp file so tests never read or write real user data (F-18).
+    ///   A legacy `~/Documents` store is migrated forward, never silently dropped (F-16).
+    init(storageURL: URL? = nil) {
+        if let storageURL {
+            self.storageURL = storageURL
+        } else if AppRuntimeEnvironment.isHostingTests {
+            self.storageURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent(
+                    "PathChangerTests-routes-\(UUID().uuidString)/routes.json",
+                    isDirectory: false
+                )
+        } else {
+            let appSupport = FileManager.default
+                .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("PathChanger/routes.json")
+            let legacy = FileManager.default
+                .urls(for: .documentDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("PathChanger/routes.json")
+            self.storageURL = Self.resolveStorageLocation(
+                appSupport: appSupport, legacy: legacy, fileManager: .default)
+        }
 
         // Ensure directory exists
-        let directory = storageURL.deletingLastPathComponent()
+        let directory = self.storageURL.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 
         loadRoutes()
@@ -197,14 +255,24 @@ class RouteLibraryManager: ObservableObject {
 
     // MARK: - Import/Export
 
-    func importGPX(from url: URL) async throws -> SavedRoute {
+    func importGPX(from url: URL, parser: @escaping GPXFileParser = RouteLibraryManager.gpxFileParser) async throws -> SavedRoute {
         isLoading = true
         lastError = nil
         defer { isLoading = false }
 
         do {
-            let parser = GPXParser()
-            let gpx = try parser.parse(fileURL: url)
+            // Read and parse off the main actor inside a balanced security scope, so a
+            // large file never stalls the UI and a sandboxed pick stays readable (F-16).
+            let gpx = try await Task.detached(priority: .userInitiated) {
+                let accessed = url.startAccessingSecurityScopedResource()
+                defer {
+                    if accessed {
+                        url.stopAccessingSecurityScopedResource()
+                    }
+                }
+                return try parser(url)
+            }.value
+            try Task.checkCancellation()
             let coords = gpx.allCoordinates
 
             guard !coords.isEmpty else {
@@ -230,14 +298,16 @@ class RouteLibraryManager: ObservableObject {
         }
     }
 
-    func importGPX(from data: Data, name: String) async throws -> SavedRoute {
+    func importGPX(from data: Data, name: String, parser: @escaping GPXDataParser = RouteLibraryManager.gpxDataParser) async throws -> SavedRoute {
         isLoading = true
         lastError = nil
         defer { isLoading = false }
 
         do {
-            let parser = GPXParser()
-            let gpx = try parser.parse(data: data)
+            let gpx = try await Task.detached(priority: .userInitiated) {
+                try parser(data)
+            }.value
+            try Task.checkCancellation()
             let coords = gpx.allCoordinates
 
             guard !coords.isEmpty else {
@@ -247,7 +317,7 @@ class RouteLibraryManager: ObservableObject {
             }
 
             let route = SavedRoute(
-                name: gpx.name.isEmpty ? name : gpx.name,
+                name: (gpx.name.isEmpty || gpx.name == GPXParser.defaultName) ? name : gpx.name,
                 description: gpx.description,
                 coordinates: coords
             )
@@ -288,14 +358,21 @@ class RouteLibraryManager: ObservableObject {
             routes = try JSONDecoder().decode([SavedRoute].self, from: data)
             updateDerivedLists()
         } catch {
+            // An undecodable store is moved aside for recovery and reported; the next
+            // save writes a fresh file while the corrupt bytes stay available (F-16).
+            let preserved = storageURL.deletingPathExtension().appendingPathExtension("corrupt")
+            try? FileManager.default.removeItem(at: preserved)
+            try? FileManager.default.moveItem(at: storageURL, to: preserved)
             lastError = .loadFailed(error)
+            routes = []
+            updateDerivedLists()
         }
     }
 
     private func saveRoutes() {
         do {
             let data = try JSONEncoder().encode(routes)
-            try data.write(to: storageURL)
+            try data.write(to: storageURL, options: .atomic)
         } catch {
             lastError = .saveFailed(error)
         }
@@ -335,29 +412,5 @@ class RouteLibraryManager: ObservableObject {
             let route = SavedRoute(name: name, coordinates: coords)
             addRoute(route)
         }
-    }
-}
-
-// MARK: - GPX Document Type
-
-struct GPXDocument: FileDocument {
-    static var readableContentTypes: [UTType] { [.xml, UTType(filenameExtension: "gpx") ?? .xml] }
-
-    var text: String
-
-    init(text: String = "") {
-        self.text = text
-    }
-
-    init(configuration: ReadConfiguration) throws {
-        if let data = configuration.file.regularFileContents {
-            text = String(data: data, encoding: .utf8) ?? ""
-        } else {
-            text = ""
-        }
-    }
-
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-        FileWrapper(regularFileWithContents: text.data(using: .utf8) ?? Data())
     }
 }

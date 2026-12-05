@@ -6,7 +6,7 @@
 */
 
 // MARK: - App
-"app.name" = "Location Spoofer";
+"app.name" = "PathChanger";
 "app.version" = "Version %@";
 
 // MARK: - Common Actions
@@ -28,7 +28,7 @@
 "action.help" = "Help";
 
 // MARK: - Onboarding
-"onboarding.welcome.title" = "Welcome to Location Spoofer";
+"onboarding.welcome.title" = "Welcome to PathChanger";
 "onboarding.welcome.subtitle" = "Simulate GPS locations on your iOS device";
 "onboarding.step1.title" = "Connect Device";
 "onboarding.step1.description" = "Connect your iOS device via USB or WiFi";
@@ -99,6 +99,7 @@
 "route.export" = "Export GPX";
 "route.library" = "Route Library";
 "route.noRoute" = "No route loaded";
+"route.atEachStop" = "At each stop";
 "route.pointCount" = "%d points";
 
 // MARK: - Settings
@@ -155,8 +156,8 @@
 "error.rateLimited" = "Too many requests. Please slow down.";
 "error.timeout" = "Operation timed out";
 "error.developerModeRequired" = "Developer Mode must be enabled on the device";
-"error.pythonNotFound" = "Python 3 not found. Please install it.";
-"error.pymobiledeviceNotFound" = "pymobiledevice3 not found. Please install it.";
+"error.pythonNotFound" = "PathChanger's managed Python runtime is missing. Reinstall it from the app's dependency check.";
+"error.pymobiledeviceNotFound" = "pymobiledevice3 is missing from PathChanger's managed runtime. Reinstall it from the app's dependency check.";
 "error.connectionFailed" = "Failed to connect to device";
 
 // MARK: - Toasts
@@ -188,7 +189,7 @@
 "dependency.pymobiledevice" = "pymobiledevice3 is required";
 "dependency.installInstructions" = "Installation Instructions";
 "dependency.brewCommand" = "brew install python@3.13";
-"dependency.pipCommand" = "Managed automatically by PathChanger: Python 3.13 + pymobiledevice3 11.12.5";
+"dependency.pipCommand" = "Managed automatically by PathChanger (pyenv-managed Python, rolling-latest pymobiledevice3)";
 
 // MARK: - Verified Location Session
 "location.status.connection" = "Connection";
@@ -204,6 +205,8 @@
 "location.status.connection.unavailable" = "Unavailable";
 "location.status.connection.ready.usb" = "Ready over USB";
 "location.status.connection.ready.wifi" = "Ready over Wi-Fi";
+"location.status.connection.ready.unknown" = "Ready · transport unknown";
+"location.status.connection.unconfirmed" = "Not confirmed";
 "location.status.connection.reconnecting" = "Reconnecting";
 "location.status.connection.failed" = "Lost";
 
@@ -260,3 +263,56 @@
 "quit.preserveAndQuit" = "Preserve and Quit";
 "quit.cancel" = "Cancel";
 "quit.failed.title" = "Unable to Quit Safely";
+
+/* G5 U3: Stop latch and Retry Disconnect */
+"location.action.disabled.stopLatch" = "Stop requested — disconnection not confirmed. Start the tunnel again before moving.";
+"location.action.disabled.stopLatch.subtitle" = "Move is unavailable while the tunnel is stopped by request.";
+"location.action.disabled.stopLatchNeutral" = "Tunnel stopped by request. Start the tunnel again before moving.";
+"tunnel.retryDisconnect.remaining" = "Retry disconnect (%1$d of %2$d remaining)";
+"clear.connectionNotLive.status" = "PathChanger could not confirm that the phone ended the spoofed location. Reconnect and press Clear again.";
+"clear.acknowledgedUnconfirmed.status" = "The iPhone acknowledged the Clear, but PathChanger could not confirm it. Press Clear again to make sure.";
+"quit.quitWithoutClearing" = "Quit Without Clearing";
+"autoReconnect.exhausted.bursts" = "PathChanger stopped trying to reconnect after 10 attempts. The phone may still show the last location. Press Reapply to try again, Clear to end it, or Start to reconnect.";
+"autoReconnect.exhausted.duration" = "PathChanger stopped trying to reconnect after 30 minutes. The phone may still show the last location. Press Reapply to try again, Clear to end it, or Start to reconnect.";
+
+/* Settings panel sections moved from the removed Settings window (UX-4) */
+"settingsPanel.tunnel" = "Tunnel";
+"settingsPanel.tunnel.status" = "Status";
+"settingsPanel.tunnel.lastError" = "Last error";
+"settingsPanel.tunnel.starting" = "Starting…";
+"settingsPanel.tunnel.running" = "Running";
+"settingsPanel.tunnel.notRunning" = "Not running";
+"settingsPanel.tunnel.stopReconnecting" = "Stop Reconnecting";
+"settingsPanel.tunnel.reconnect" = "Reconnect Tunnel";
+"settingsPanel.tunnel.stopConfirm.title" = "Stop the tunnel?";
+"settingsPanel.tunnel.stopConfirm.message" = "The simulated location is held over this tunnel. Stopping it ends the location on the device.";
+"settingsPanel.commandTimeout" = "Command timeout";
+"settingsPanel.commandTimeout.detail" = "How long to wait for the device; raise it on slow connections";
+"settingsPanel.seconds" = "%d s";
+"settingsPanel.shortcuts" = "Keyboard Shortcuts";
+"settingsPanel.key.space" = "Space";
+"settingsPanel.shortcut.setLocation" = "Set location";
+"settingsPanel.shortcut.clearLocation" = "Clear location";
+"settingsPanel.shortcut.refreshDevices" = "Refresh devices";
+"settingsPanel.shortcut.startSimulation" = "Start simulation";
+"settingsPanel.shortcut.pauseSimulation" = "Pause simulation";
+"settingsPanel.shortcut.stopSimulation" = "Stop simulation";
+"settingsPanel.shortcut.openSettings" = "Open Settings";
+"settingsPanel.troubleshooting" = "Troubleshooting";
+"settingsPanel.runDiagnostics" = "Run Diagnostics";
+"settingsPanel.runDiagnostics.detail" = "Read-only check of the runtime, location helper, connection and device";
+"settingsPanel.run" = "Run";
+"settingsPanel.version" = "Version";
+"settingsPanel.versionAndBuild" = "%1$@ (build %2$@)";
+"settingsPanel.version.unknown" = "Unknown";
+"settingsPanel.iosSupport" = "iOS support";
+"settingsPanel.iosSupport.value" = "iOS 17 or later";
+"settingsPanel.documentation" = "Documentation";
+"settingsPanel.open" = "Open";
+"settingsPanel.menuItem" = "Settings…";
+
+/* Diagnostics: tunnel endpoint (UX-4b) */
+"diagnostics.tunnelEndpoint" = "Tunnel endpoint";
+"diagnostics.tunnelAddress" = "RSD address: %@";
+"diagnostics.tunnelPort" = "Port: %@";
+"diagnostics.tunnelInterface" = "Interface: %@";

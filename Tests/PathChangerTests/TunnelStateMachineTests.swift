@@ -53,7 +53,7 @@ final class TunnelStateMachineTests: XCTestCase {
         defer { stateMachine.testModeEnabled = true }
         let info = TunnelInfo(
             rsdAddress: "", rsdPort: 0, mode: .wifi, interface: nil, processId: 4242,
-            channel: .helperUserspace, deviceId: "00008130-000C5144019A001C"
+            channel: .helperUserspace, deviceId: "00000000-0000000000000002"
         )
 
         stateMachine.send(.startRequested(mode: .wifi))
@@ -61,6 +61,46 @@ final class TunnelStateMachineTests: XCTestCase {
         stateMachine.send(.connectionEstablished(info: info))
 
         XCTAssertEqual(stateMachine.currentState, .running)
+    }
+
+    func testStartRequestedIsNeverDebounced() {
+        // Stop then Start inside the 300 ms debounce window: the Start is an explicit
+        // user action and must reach the transition table, not be dropped into a
+        // no-op that leaves the tunnel stopped.
+        stateMachine.testModeEnabled = false
+        defer { stateMachine.testModeEnabled = true }
+        let info = TunnelInfo(
+            rsdAddress: "", rsdPort: 0, mode: .usb, interface: nil, processId: 4242,
+            channel: .helperUserspace, deviceId: "00000000-0000000000000002"
+        )
+
+        stateMachine.send(.startRequested(mode: .usb))
+        stateMachine.send(.processLaunched(pid: 4242))
+        stateMachine.send(.connectionEstablished(info: info))
+        stateMachine.send(.stopRequested)
+        stateMachine.send(.processStopped)
+        XCTAssertEqual(stateMachine.currentState, .idle)
+
+        // All of the above landed inside one debounce window; this Start must still
+        // transition .idle -> .starting.
+        stateMachine.send(.startRequested(mode: .wifi))
+        XCTAssertEqual(stateMachine.currentState, .starting)
+    }
+
+    func testStartingProcessExitedRunsCleanupResources() {
+        // A tunnel process that dies during startup must run the same resource
+        // cleanup as every other terminal path, not leak timers/handlers.
+        stateMachine.send(.startRequested(mode: .usb))
+        XCTAssertEqual(stateMachine.currentState, .starting)
+
+        let result = stateMachine.send(.processExited(pid: 4242))
+
+        guard case .success(_, let actions) = result else {
+            XCTFail("Expected a successful transition to error")
+            return
+        }
+        XCTAssertTrue(actions.contains(.cleanupResources))
+        XCTAssertFalse(stateMachine.currentContext.isRecovering)
     }
 
     func testInitialStateIsIdle() {
@@ -152,7 +192,7 @@ final class TunnelStateMachineTests: XCTestCase {
         stateMachine.send(.startRequested(mode: .usb))
 
         let tunnelInfo = TunnelInfo(
-            rsdAddress: "192.168.1.100",
+            rsdAddress: "192.0.2.100",
             rsdPort: 55000,
             mode: .usb,
             interface: "en0",
@@ -265,7 +305,10 @@ final class TunnelStateMachineTests: XCTestCase {
 
         if case .success(let newState, let actions) = result {
             if case .error = newState {
-                XCTAssertTrue(stateMachine.currentContext.isRecovering)
+                // No recovery is scheduled from a health failure (privileged relaunch
+                // needs an explicit user action), so nothing is "recovering": the flag
+                // must not claim a retry loop that does not exist.
+                XCTAssertFalse(stateMachine.currentContext.isRecovering)
             } else {
                 XCTFail("Expected error state")
             }
@@ -434,6 +477,84 @@ final class TunnelStateMachineTests: XCTestCase {
         }
     }
 
+    // MARK: - Start from Error (defect 10, Wi-Fi injection repair Stage 2)
+
+    /// A user asking to start again while the tunnel sits in `.error` must be
+    /// honoured. Before the fix the pair fell through to `default:` and returned
+    /// `.invalidTransition`, so the only ways out of `.error` were stop or the
+    /// bounded recovery path — the documented start-from-error dead-end.
+    ///
+    /// The transition carries the stop half of stop -> idle -> start: leftover
+    /// processes are terminated before a new one is launched. It stays
+    /// user-initiated; it must not become an automatic retry (auto-recovery from
+    /// `.error` once produced a permanent "Connecting..." loop).
+    func testStartRequestedFromErrorIsAcceptedViaStopIdleStart() {
+        stateMachine.send(.startRequested(mode: .usb))
+        stateMachine.send(.errorOccurred("Device not found"))
+        XCTAssertEqual(stateMachine.currentState, .error("Device not found"))
+
+        let result = stateMachine.send(.startRequested(mode: .usb))
+
+        guard case .success(let newState, let actions) = result else {
+            return XCTFail("A start requested from .error must be accepted, got \(result)")
+        }
+        XCTAssertEqual(newState, .starting)
+        XCTAssertEqual(stateMachine.currentState, .starting)
+        XCTAssertTrue(actions.contains(.terminateProcesses),
+                      "the stop half of stop -> idle -> start must clear leftover processes")
+        XCTAssertTrue(actions.contains(.launchProcess(mode: .usb)),
+                      "the start half must launch the requested mode")
+    }
+
+    /// The retry budget belongs to automatic recovery, not to the user. An
+    /// explicit start from `.error` is accepted even once recovery is exhausted,
+    /// which is what distinguishes it from `.recoveryAttempted`.
+    func testStartRequestedFromErrorIsAcceptedEvenAfterRecoveryIsExhausted() {
+        stateMachine.send(.startRequested(mode: .usb))
+        stateMachine.send(.errorOccurred("Device not found"))
+
+        var exhausted = false
+        for _ in 0..<10 {
+            if case .invalidTransition = stateMachine.send(.recoveryAttempted) {
+                exhausted = true
+                break
+            }
+            stateMachine.send(.errorOccurred("Device not found"))
+        }
+        XCTAssertTrue(exhausted, "the recovery budget should run out")
+        XCTAssertEqual(stateMachine.currentState, .error("Device not found"))
+
+        guard case .success(let newState, _) = stateMachine.send(.startRequested(mode: .usb)) else {
+            return XCTFail("A user start must not be bounded by the recovery budget")
+        }
+        XCTAssertEqual(newState, .starting)
+    }
+
+    /// The error text stays on screen while the retry is in flight and is cleared
+    /// only once the tunnel actually comes up.
+    func testLastErrorStaysVisibleUntilAStartSucceeds() {
+        stateMachine.send(.startRequested(mode: .usb))
+        stateMachine.send(.errorOccurred("Device not found"))
+        XCTAssertEqual(stateMachine.lastError, "Device not found")
+
+        stateMachine.send(.startRequested(mode: .usb))
+        XCTAssertEqual(stateMachine.lastError, "Device not found",
+                       "the error must stay visible while the restart is in flight")
+
+        stateMachine.send(.processLaunched(pid: 4242))
+        XCTAssertEqual(stateMachine.lastError, "Device not found",
+                       "still visible until the connection is established")
+
+        let info = TunnelInfo(
+            rsdAddress: "127.0.0.1", rsdPort: 50000, mode: .usb,
+            interface: nil, processId: 4242
+        )
+        stateMachine.send(.connectionEstablished(info: info))
+
+        XCTAssertEqual(stateMachine.currentState, .running)
+        XCTAssertNil(stateMachine.lastError, "a successful start clears the error")
+    }
+
     // MARK: - Context Tests
 
     func testContextTracksActiveMode() {
@@ -505,7 +626,7 @@ final class TunnelStateMachineTests: XCTestCase {
 
         // Connection established
         let info = TunnelInfo(
-            rsdAddress: "192.168.1.1",
+            rsdAddress: "192.0.2.1",
             rsdPort: 62078,
             mode: .usb,
             interface: "en0",

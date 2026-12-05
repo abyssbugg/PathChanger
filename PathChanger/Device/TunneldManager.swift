@@ -222,6 +222,56 @@ protocol DeviceConnectionOpening: AnyObject {
     func suspendLocationCommands(for deviceId: String)
     /// Lift a Stop after an explicit user action (Start Tunnel, Move, Reconnect).
     func resumeLocationCommands(for deviceId: String)
+    /// SHA-256 device hashes of the helper's held sessions: the attached helper's adopted
+    /// sessions, otherwise a live helper's recorded ones. Never attaches.
+    var heldSessionDeviceHashes: [String] { get }
+    /// True when a live helper's record lists held sessions. Never attaches.
+    var hasRecordedHeldSessions: Bool { get }
+    /// Attach to (or launch) the unprivileged helper; never a tunnel. True when attached.
+    func attachHelperIfNeeded() async -> Bool
+}
+
+#if DEBUG
+/// G5 Risk 1: the connector an un-injected TunneldManager uses under the test host. It never
+/// reaches the shared bridge: no helper, no connection, nothing held, no disconnect claimed.
+final class InertDeviceConnector: DeviceConnectionOpening {
+    struct NoDeviceUnderTestHost: Error {}
+
+    func connectDevice(_ deviceId: String, transport: LocationTransport) async throws -> HelperDeviceConnection {
+        throw NoDeviceUnderTestHost()
+    }
+    func deviceConnectionStatus(_ deviceId: String, transport: LocationTransport) async -> HelperConnectionStatus {
+        .notConnected("test host: inert connector")
+    }
+    func helperProcessIdentifierIfRunning() -> Int32? { nil }
+    @discardableResult
+    func disconnectDevice(_ deviceId: String, transport: LocationTransport) async -> Bool { false }
+    func markDeviceConnectionUnverified(_ deviceId: String) {}
+    var activeLocationDeviceId: String? { nil }
+    func suspendLocationCommands(for deviceId: String) {}
+    func resumeLocationCommands(for deviceId: String) {}
+    var heldSessionDeviceHashes: [String] { [] }
+    var hasRecordedHeldSessions: Bool { false }
+    func attachHelperIfNeeded() async -> Bool { false }
+}
+#endif
+
+/// What Stop (or a user Retry Disconnect) learned about closing the helper's device
+/// connections (G5). Only `.confirmed` and `.nothingHeld` are positive evidence.
+enum StopDisconnectStatus: Equatable {
+    case pending([String])
+    case confirmed([String])
+    case nothingHeld
+    case failed([String])
+    case notAsked([String])
+    case unidentified
+
+    var isUnconfirmed: Bool {
+        switch self {
+        case .failed, .notAsked, .unidentified: return true
+        case .pending, .confirmed, .nothingHeld: return false
+        }
+    }
 }
 
 /// Kernel start time of a process. A PID plus its start time identifies one process
@@ -275,6 +325,19 @@ struct OwnedTunnelRecord: Codable, Equatable, Sendable {
     }
 }
 
+/// Sends `signal` to `pid` exactly like `kill(2)`: returns 0 on success or the errno
+/// value on failure (ESRCH, EPERM, ...). Injectable so tests prove signal *intent*
+/// without ever signalling a real pid (F-18: a quit-stop test once signalled a live
+/// root-owned `logd` through this path).
+struct SignalSending: Sendable {
+    var send: @Sendable (_ pid: Int32, _ signal: Int32) -> Int32
+
+    /// The real `kill(2)`.
+    static let system = SignalSending { pid, signal in
+        kill(pid, signal) == 0 ? 0 : errno
+    }
+}
+
 /// Stops one tunnel process and waits for it to exit (SIGTERM, then SIGKILL).
 ///
 /// Quit must not return before the tunnel has exited: AppKit calls `exit()` right
@@ -304,7 +367,8 @@ enum TunnelProcessTerminator {
         requiredCommandPattern: String?,
         isAlive: @escaping () -> Bool,
         termGrace: TimeInterval = 2.0,
-        killGrace: TimeInterval = 1.0
+        killGrace: TimeInterval = 1.0,
+        sendSignal: SignalSending = .system
     ) async -> Outcome {
         guard pid > 1 else { return .refused("invalid PID \(pid)") }
         guard isAlive() else { return .notRunning }
@@ -324,18 +388,19 @@ enum TunnelProcessTerminator {
             return isAlive() ? .refused("PID \(pid) is not the recorded tunnel process") : .notRunning
         }
 
-        if kill(pid, SIGTERM) != 0 {
-            let code = errno
-            if code == ESRCH { return .notRunning }
-            let message = "PID \(pid) cannot be signalled: \(String(cString: strerror(code)))"
-            return code == EPERM ? .notPermitted(message) : .stillRunning(message)
+        let termResult = sendSignal.send(pid, SIGTERM)
+        if termResult != 0 {
+            if termResult == ESRCH { return .notRunning }
+            let message = "PID \(pid) cannot be signalled: \(String(cString: strerror(termResult)))"
+            return termResult == EPERM ? .notPermitted(message) : .stillRunning(message)
         }
         if await waitForExit(isAlive: isAlive, timeout: termGrace) { return .exited }
 
         // Re-verify before escalating: never SIGKILL a PID that was reused meanwhile.
         guard identityHolds() else { return .exited }
-        if kill(pid, SIGKILL) != 0, errno != ESRCH {
-            return .stillRunning("SIGKILL to PID \(pid) failed: \(String(cString: strerror(errno)))")
+        let killResult = sendSignal.send(pid, SIGKILL)
+        if killResult != 0, killResult != ESRCH {
+            return .stillRunning("SIGKILL to PID \(pid) failed: \(String(cString: strerror(killResult)))")
         }
         if await waitForExit(isAlive: isAlive, timeout: killGrace) { return .exited }
         return .stillRunning("PID \(pid) did not exit after SIGKILL")
@@ -343,14 +408,19 @@ enum TunnelProcessTerminator {
 
     /// Last-chance synchronous stop for `applicationWillTerminate`, where no awaited
     /// work can run. Bounded so app exit is never held up for more than `termGrace`.
-    static func stopBeforeExit(pid: Int32, isAlive: () -> Bool, termGrace: TimeInterval = 0.5) {
-        guard pid > 1, isAlive(), kill(pid, SIGTERM) == 0 else { return }
+    static func stopBeforeExit(
+        pid: Int32,
+        isAlive: () -> Bool,
+        termGrace: TimeInterval = 0.5,
+        sendSignal: SignalSending = .system
+    ) {
+        guard pid > 1, isAlive(), sendSignal.send(pid, SIGTERM) == 0 else { return }
         let deadline = Date().addingTimeInterval(termGrace)
         while isAlive(), Date() < deadline {
             usleep(20_000)
         }
         if isAlive() {
-            kill(pid, SIGKILL)
+            sendSignal.send(pid, SIGKILL)
         }
     }
 
@@ -367,6 +437,7 @@ enum TunnelProcessTerminator {
         let pipe = Pipe()
         process.executableURL = URL(fileURLWithPath: "/bin/ps")
         process.arguments = ["-o", "command=", "-p", String(pid)]
+        process.environment = ProcessEnvironment.configured()
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
         defer { try? pipe.fileHandleForReading.close() }
@@ -421,7 +492,7 @@ enum TunnelProcessTerminator {
 ///             Text("Tunnel active")
 ///         } else {
 ///             Button("Start Tunnel") {
-///                 Task { await tunnelManager.startTunnel(mode: .wifi) }
+///                 Task { await tunnelManager.startTunnel(deviceId: deviceID) }
 ///             }
 ///         }
 ///     }
@@ -445,10 +516,6 @@ enum TunnelProcessTerminator {
 /// - **Command validation**: Strict allowlist for subprocess commands
 /// - **Process ownership**: Verification of spawned processes
 /// - **Secure termination**: Proper cleanup of subprocess resources
-///
-/// ```swift
-/// await tunnelManager.startTunnel(mode: .usb)
-/// ```
 ///
 /// ## State Management
 ///
@@ -503,7 +570,7 @@ enum TunnelProcessTerminator {
 ///
 /// ### Lifecycle Control
 ///
-/// - ``startTunnel(mode:)``
+/// - ``startTunnel(deviceId:)``
 /// - ``stopTunnel()``
 /// - ``checkIfRunning()``
 @MainActor
@@ -673,8 +740,16 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
 
     /// Opens and closes the helper-owned device connection. Injectable for tests.
     var deviceConnector: (any DeviceConnectionOpening)?
+    /// G5 Risk 1: what an un-injected manager uses instead of the shared bridge - the inert
+    /// connector under the test host, so tests never reach or launch the real helper.
+#if DEBUG
+    private static let testHostConnector: (any DeviceConnectionOpening)? =
+        AppRuntimeEnvironment.isHostingTests ? InertDeviceConnector() : nil
+#else
+    private static let testHostConnector: (any DeviceConnectionOpening)? = nil
+#endif
     private var connector: any DeviceConnectionOpening {
-        deviceConnector ?? PersistentLocationBridge.shared
+        deviceConnector ?? Self.testHostConnector ?? PersistentLocationBridge.shared
     }
 
     /// Device the last explicit start targeted, so Reconnect reopens the same device.
@@ -682,7 +757,7 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
 
     /// A Stop of the helper connection closes it in the background; quit, restart,
     /// adoption and AppState await it. The task reports whether the close was confirmed.
-    private var helperStop: (deviceId: String, task: Task<Bool, Never>)?
+    private var helperStop: (deviceIds: Set<String>, task: Task<Bool, Never>)?
 
     /// Called when Start replaced a stalled helper connection, which ended any location
     /// held on it, so AppState can report the loss and re-apply.
@@ -690,7 +765,7 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
 
     /// The in-flight close started by Stop for `deviceId`, if any.
     func pendingHelperStop(for deviceId: String) -> Task<Bool, Never>? {
-        guard let helperStop, helperStop.deviceId == deviceId else { return nil }
+        guard let helperStop, helperStop.deviceIds.contains(deviceId) else { return nil }
         return helperStop.task
     }
 
@@ -712,6 +787,8 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
 
     /// Ensure log directory exists
     private func ensureLogDirectoryExists() {
+        // The test host must not create directories under the user's real ~/Library.
+        guard !AppRuntimeEnvironment.isHostingTests else { return }
         let logsDir = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)
             .first!.appendingPathComponent("Logs/PathChanger")
         try? FileManager.default.createDirectory(at: logsDir, withIntermediateDirectories: true)
@@ -805,10 +882,180 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
 
     // MARK: - Public API
 
-    /// Set by Stop Tunnel; cleared only by an explicit Start or Move. While set, neither
+    /// Set by Stop Tunnel; cleared only by an explicit Start. While set, neither
     /// the location nor the tunnel reconnects automatically (`startTunnelAutomatically`,
     /// `TunnelAutoReconnector`, `AutomaticReconnectPolicy`).
     private(set) var isStoppedByUser = false
+
+    /// What the last Stop or Retry learned about the disconnect (G5); nil after a Start.
+    @Published private(set) var stopDisconnect: StopDisconnectStatus?
+    /// User Retry Disconnect attempts left for this latch (H3).
+    @Published private(set) var retryDisconnectAttemptsRemaining = TunneldManager.retryDisconnectBudget
+    static let retryDisconnectBudget = 3
+    /// Device IDs DeviceManager already knows, for matching held-session hashes (C1).
+    var candidateDeviceIDs: () -> [String] = { [] }
+
+    /// Bumped by every Stop, Retry and Start: a disconnect result whose number is no
+    /// longer current is not reported (a later Stop, Retry or Start owns the outcome).
+    private var stopDisconnectGeneration: UInt64 = 0
+    /// Set while a user Retry Disconnect runs; a second press is refused, not queued.
+    private var isRetryingStopDisconnect = false
+    /// Adoption refused while latched is logged once per latch.
+    private var hasLoggedLatchedAdoptionRefusal = false
+
+    /// The devices a Stop or Retry closes: the distinct valid UDIDs from the helper
+    /// connection, the remembered phone and the active location, plus the helper's held
+    /// sessions matched by hash against `candidateDeviceIDs` (r6 sources 1-4). Held
+    /// sessions are read when the helper is attached, or when candidates could match
+    /// them. `unmatchedSessions` is true when a held session matched no known phone.
+    private func identifyStopDevices() -> (ids: [String], unmatchedSessions: Bool) {
+        var ids: [String] = []
+        func add(_ id: String?) {
+            guard let id, ArgumentSanitizer.isValidDeviceUDID(id), !ids.contains(id) else { return }
+            ids.append(id)
+        }
+        add(currentHelperConnection?.deviceId)
+        add(reconnectDeviceId)
+        add(connector.activeLocationDeviceId)
+        let attached = connector.helperProcessIdentifierIfRunning() != nil
+        let candidates = candidateDeviceIDs().filter { ArgumentSanitizer.isValidDeviceUDID($0) }
+        var unmatchedSessions = false
+        if attached || !candidates.isEmpty {
+            for hash in Set(connector.heldSessionDeviceHashes) {
+                if ids.contains(where: { ManagedLocationHelperSession.deviceIDHash($0) == hash }) { continue }
+                if let match = candidates.first(where: { ManagedLocationHelperSession.deviceIDHash($0) == hash }) {
+                    add(match)
+                } else {
+                    unmatchedSessions = true
+                }
+            }
+        }
+        return (ids, unmatchedSessions)
+    }
+
+    private func stopTransport(for deviceId: String) -> LocationTransport {
+        if let helper = currentHelperConnection, helper.deviceId == deviceId { return helper.transport }
+        return preferredMode == .usb ? .usb : .wifi
+    }
+
+    /// Record a finished disconnect, unless a later Stop, Retry or Start owns the outcome.
+    private func finishStopDisconnect(generation: UInt64, ids: [String], allConfirmed: Bool, unmatchedSessions: Bool) {
+        guard generation == stopDisconnectGeneration else { return }
+        if !allConfirmed {
+            stopDisconnect = .failed(ids)
+            Logger.info("[Tunnel] Stop: disconnection not confirmed", category: .device)
+        } else if unmatchedSessions {
+            stopDisconnect = .unidentified
+            Logger.info("[Tunnel] Stop: a held session matches no known phone", category: .device)
+        } else {
+            stopDisconnect = .confirmed(ids)
+        }
+    }
+
+    /// Stop's single disconnect per identified device (P1). Never attaches the helper.
+    private func beginStopDisconnect() {
+        stopDisconnectGeneration &+= 1
+        let generation = stopDisconnectGeneration
+        hasLoggedLatchedAdoptionRefusal = false
+        let found = identifyStopDevices()
+        let attached = connector.helperProcessIdentifierIfRunning() != nil
+        guard !found.ids.isEmpty else {
+            // Positive evidence only: an attached helper holding no session (Step 0 (i):
+            // without attach, `hasRecordedHeldSessions == false` is not reliable).
+            let nothingHeld = attached && !found.unmatchedSessions
+                && connector.heldSessionDeviceHashes.isEmpty && !connector.hasRecordedHeldSessions
+            stopDisconnect = nothingHeld ? .nothingHeld : .unidentified
+            if !nothingHeld { Logger.info("[Tunnel] Stop: no connection could be identified", category: .device) }
+            return
+        }
+        guard attached else {
+            // PLB's disconnect answers true without asking when no helper is attached.
+            stopDisconnect = .notAsked(found.ids)
+            Logger.info("[Tunnel] Stop: the helper is not attached; disconnection not asked", category: .device)
+            return
+        }
+        let connector = connector
+        let ids = found.ids
+        let unmatchedSessions = found.unmatchedSessions
+        let transports = Dictionary(uniqueKeysWithValues: ids.map { ($0, stopTransport(for: $0)) })
+        // Block first, synchronously: an update dequeued after this point must not
+        // reopen the connection the Stop is closing.
+        for id in ids { connector.suspendLocationCommands(for: id) }
+        stopDisconnect = .pending(ids)
+        let previous = helperStop?.task
+        helperStop = (Set(ids), Task { @MainActor [weak self] in
+            _ = await previous?.value
+            var allConfirmed = true
+            for id in ids {
+                let transport = transports[id] ?? .wifi
+                // Finding 3 (plan r2): confirmed only if the connection was live when it was closed.
+                let live = await connector.deviceConnectionStatus(id, transport: transport) == .connected
+                if !(await connector.disconnectDevice(id, transport: transport)) || !live { allConfirmed = false }
+            }
+            self?.finishStopDisconnect(generation: generation, ids: ids, allConfirmed: allConfirmed,
+                                       unmatchedSessions: unmatchedSessions)
+            return allConfirmed
+        })
+    }
+
+    /// A user Retry Disconnect (H3, H4): one bounded attempt per press, at most
+    /// `retryDisconnectBudget` per latch. It waits for any outstanding disconnect first,
+    /// then checks its guards; a refused Retry consumes no budget. It may attach to or
+    /// launch the unprivileged helper, but never starts a tunnel, never lifts the latch
+    /// and never adopts. User call sites only: nothing retries in the background (P3).
+    func retryStopDisconnect() async {
+        guard !isRetryingStopDisconnect else {
+            Logger.info("[Tunnel] Retry Disconnect refused: one is already running", category: .device)
+            return
+        }
+        isRetryingStopDisconnect = true
+        defer { isRetryingStopDisconnect = false }
+        _ = await helperStop?.task.value
+        guard isStoppedByUser,
+              let outcome = stopDisconnect, outcome.isUnconfirmed,
+              retryDisconnectAttemptsRemaining > 0 else {
+            Logger.info("[Tunnel] Retry Disconnect refused: nothing unconfirmed to retry", category: .device)
+            return
+        }
+        retryDisconnectAttemptsRemaining -= 1
+        stopDisconnectGeneration &+= 1
+        let generation = stopDisconnectGeneration
+        guard await connector.attachHelperIfNeeded() else {
+            Logger.info("[Tunnel] Retry Disconnect: the helper could not be attached", category: .device)
+            return
+        }
+        guard generation == stopDisconnectGeneration, isStoppedByUser else { return }
+        let found = identifyStopDevices()
+        guard !found.ids.isEmpty else {
+            stopDisconnect = connector.heldSessionDeviceHashes.isEmpty ? .nothingHeld : .unidentified
+            return
+        }
+        let connector = connector
+        let ids = found.ids
+        let unmatchedSessions = found.unmatchedSessions
+        let transports = Dictionary(uniqueKeysWithValues: ids.map { ($0, stopTransport(for: $0)) })
+        stopDisconnect = .pending(ids)
+        // Registered in the same slot as Stop's, chained behind it: disconnects never overlap.
+        let previous = helperStop?.task
+        let task = Task { @MainActor [weak self] in
+            _ = await previous?.value
+            var allConfirmed = true
+            for id in ids {
+                let transport = transports[id] ?? .wifi
+                // The attached helper reports no connection: nothing is held to close.
+                // Finding 3 (plan r2, same rule as Stop): probe, still close, confirmed only if live.
+                let live = await connector.deviceConnectionStatus(id, transport: transport) == .connected
+                if !live { allConfirmed = false }
+                connector.suspendLocationCommands(for: id)
+                if !(await connector.disconnectDevice(id, transport: transport)) { allConfirmed = false }
+            }
+            self?.finishStopDisconnect(generation: generation, ids: ids, allConfirmed: allConfirmed,
+                                       unmatchedSessions: unmatchedSessions)
+            return allConfirmed
+        }
+        helperStop = (Set(ids), task)
+        _ = await task.value
+    }
 
     /// Start the tunnel in the preferred mode. There is no fallback to another mode.
     func startTunnel(deviceId: String? = nil) async {
@@ -816,8 +1063,12 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
     }
 
     private func startTunnel(deviceId: String?, visibilityWait: DeviceVisibilityWait) async {
-        // An explicit Start (or Move) is the only thing that lifts Stop's hold.
+        // An explicit Start is the only thing that lifts Stop's hold.
         isStoppedByUser = false
+        // P6: a deliberate Start also ends the Stop's disconnect outcome and its Retry budget.
+        stopDisconnectGeneration &+= 1
+        stopDisconnect = nil
+        retryDisconnectAttemptsRemaining = Self.retryDisconnectBudget
         // An explicit Start after a failure begins again: the state machine has no
         // error -> starting transition, so Start used to do nothing at all.
         if case .error = stateMachine.currentState {
@@ -834,7 +1085,11 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
         }
 
         lastError = nil
-        lastStartDeviceId = deviceId
+        // Remember only a usable phone: a Start with no (or no valid) device must not erase
+        // the phone Reconnect and the automatic reconnector use. Another valid phone replaces it.
+        if let deviceId, ArgumentSanitizer.isValidDeviceUDID(deviceId) {
+            lastStartDeviceId = deviceId
+        }
 
         let mode = preferredMode
 
@@ -853,22 +1108,10 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
         stateMachine.send(.errorOccurred(lastError ?? "Failed to connect to the device"))
     }
 
-    /// Start tunnel with specific mode
-    func startTunnel(mode: TunnelMode, deviceId: String? = nil) async {
-        let previousMode = preferredMode
-        preferredMode = mode
-        await startTunnel(deviceId: deviceId)
-
-        // Direct access via state machine
-        let running = stateMachine.isActive
-
-        if !running {
-            preferredMode = previousMode
-        }
-    }
-
     /// Stop the tunnel
     func stopTunnel() {
+        // H3: the Retry budget is per latch; a Stop that starts a new latch renews it.
+        if !isStoppedByUser { retryDisconnectAttemptsRemaining = Self.retryDisconnectBudget }
         isStoppedByUser = true
         stopTunnel(disconnectHelper: true)
         // From idle the state machine ignores the Stop: the reconnect learns of it here.
@@ -883,16 +1126,8 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
 
         // The helper connection has no process here; closing it is the stop. It ends
         // any location held over it (the Stop button confirms that first).
-        if disconnectHelper, let helper = currentHelperConnection {
-            let connector = connector
-            // Block first, synchronously: an update dequeued after this point must not
-            // reopen the connection the Stop is closing.
-            connector.suspendLocationCommands(for: helper.deviceId)
-            let previous = helperStop?.task
-            helperStop = (helper.deviceId, Task { @MainActor in
-                _ = await previous?.value
-                return await connector.disconnectDevice(helper.deviceId, transport: helper.transport)
-            })
+        if disconnectHelper {
+            beginStopDisconnect()
         }
 
         // Send stop event to state machine
@@ -908,8 +1143,9 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
         // Process handle; stop it by its recorded PID + start time. Tunnels started by
         // anything else are only detached, never signalled.
         if let record = adoptedOwnedTunnel {
+            let sendSignal = tunnelSignalSender
             let stop = Task { @MainActor [weak self] () -> TunnelProcessTerminator.Outcome in
-                let outcome = await Self.stopRecordedTunnel(record)
+                let outcome = await Self.stopRecordedTunnel(record, sendSignal: sendSignal)
                 switch outcome {
                 case .notPermitted(let reason), .stillRunning(let reason):
                     self?.lastError = "Tunnel did not stop: \(reason)"
@@ -938,6 +1174,12 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
     /// Where the owned-tunnel record persists. Internal so tests use an isolated suite.
     var ownedTunnelDefaults: UserDefaults = AppPreferences.store
 
+    /// Signal sender for every tunnel teardown path (quit stop, exit backstop, the
+    /// owned-process SIGKILL escalation). Internal so tests inject a recorder that
+    /// proves signal intent without signalling a real pid (F-18). Production always
+    /// uses `.system` (the real `kill(2)`).
+    var tunnelSignalSender: SignalSending = .system
+
     /// The PathChanger-started tunnel adopted from an earlier session (PID + start time
     /// matched the persisted record). Nil for tunnels started by anything else.
     private var adoptedOwnedTunnel: OwnedTunnelRecord?
@@ -963,8 +1205,13 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
         _ = await helperStop?.task.value
         if let helper = currentHelperConnection {
             // No process to kill: closing the helper's connection is the stop. When the
-            // quit flow already shut the helper down this is a no-op.
-            await connector.disconnectDevice(helper.deviceId, transport: helper.transport)
+            // quit flow already shut the helper down this is a no-op. An unconfirmed
+            // disconnect must not be reported as a clean stop.
+            let disconnected = await connector.disconnectDevice(helper.deviceId, transport: helper.transport)
+            guard disconnected else {
+                Logger.error("[Tunnel] Quit could not confirm the device disconnect", category: .device)
+                return .failed("The device connection could not be confirmed closed")
+            }
             stopTunnel(disconnectHelper: false)
             return .stopped
         }
@@ -981,10 +1228,11 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
             outcome = await TunnelProcessTerminator.stop(
                 pid: process.processIdentifier,
                 requiredCommandPattern: nil,
-                isAlive: { process.isRunning }
+                isAlive: { process.isRunning },
+                sendSignal: tunnelSignalSender
             )
         } else if let record = adoptedOwnedTunnel {
-            outcome = await Self.stopRecordedTunnel(record)
+            outcome = await Self.stopRecordedTunnel(record, sendSignal: tunnelSignalSender)
         } else {
             outcome = nil
         }
@@ -1021,12 +1269,14 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
         if let process = tunneldProcess {
             TunnelProcessTerminator.stopBeforeExit(
                 pid: process.processIdentifier,
-                isAlive: { process.isRunning }
+                isAlive: { process.isRunning },
+                sendSignal: tunnelSignalSender
             )
         } else if let record = adoptedOwnedTunnel, record.isLive {
             TunnelProcessTerminator.stopBeforeExit(
                 pid: record.pid,
-                isAlive: { record.isLive }
+                isAlive: { record.isLive },
+                sendSignal: tunnelSignalSender
             )
         }
         if !(tunneldProcess?.isRunning ?? false), !(adoptedOwnedTunnel?.isLive ?? false) {
@@ -1061,22 +1311,16 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
         adoptedOwnedTunnel = record
     }
 
-#if DEBUG
-    /// Test seam: a root-owned stand-in process for a leftover tunnel cannot have a real
-    /// tunnel's command line, so the quit-failure test skips that one check.
-    static var skipsRecordedTunnelCommandCheckForTesting = false
-#endif
-
-    private static func stopRecordedTunnel(_ record: OwnedTunnelRecord) async -> TunnelProcessTerminator.Outcome {
-        var requiredCommandPattern: String? = record.mode.processPattern
-#if DEBUG
-        if skipsRecordedTunnelCommandCheckForTesting { requiredCommandPattern = nil }
-#endif
-        return await TunnelProcessTerminator.stop(
+    private static func stopRecordedTunnel(
+        _ record: OwnedTunnelRecord,
+        sendSignal: SignalSending
+    ) async -> TunnelProcessTerminator.Outcome {
+        await TunnelProcessTerminator.stop(
             pid: record.pid,
             expectedStartTime: record.startTime,
-            requiredCommandPattern: requiredCommandPattern,
-            isAlive: { record.isLive }
+            requiredCommandPattern: record.mode.processPattern,
+            isAlive: { record.isLive },
+            sendSignal: sendSignal
         )
     }
 
@@ -1094,7 +1338,25 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
     }
 
     var adoptedTunnelIsOwnedForTesting: Bool { adoptedOwnedTunnel != nil }
+
+    /// Test seam: the shared manager forgets the phone an earlier test started.
+    func forgetRememberedDeviceForTesting() {
+        lastStartDeviceId = nil
+    }
+
+    /// Test seam: lift Stop Tunnel's latch without a Start. It only unlatches: the Stop's
+    /// disconnect outcome and its Retry budget stay as they are (G5 U2).
+    func resetStopLatchForTesting() {
+        guard isStoppedByUser else { return }
+        isStoppedByUser = false
+        reconnectControlSubject.send()
+    }
     var hasOwnedTunnelProcessForTesting: Bool { tunneldProcess != nil }
+
+    /// Test seam: whether this manager's connector is the test host's inert one (G5 Risk 1).
+    func usesInertTestConnectorForTesting() -> Bool {
+        connector is InertDeviceConnector
+    }
 
 #endif
 
@@ -1119,15 +1381,6 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
 
     var reconnectControlChanges: AnyPublisher<Void, Never> {
         reconnectControlSubject.eraseToAnyPublisher()
-    }
-
-    /// Move is an explicit user action: it lifts Stop Tunnel's latch like Start does, so a
-    /// later loss reconnects the tunnel as well as the location (review 2026-11-03 issue 7).
-    func liftStopLatch() {
-        guard isStoppedByUser else { return }
-        isStoppedByUser = false
-        Logger.info("[Tunnel] Move lifted the Stop latch", category: .device)
-        reconnectControlSubject.send()
     }
 
     /// An automatic attempt (TunnelAutoReconnector): only in helper modes, never after Stop,
@@ -1172,6 +1425,35 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
         }
     }
 
+    /// The device a helper connection is actually holding right now, or nil — the one
+    /// definition of that gate. Pure, so every lifecycle row is table-testable without
+    /// the singleton.
+    ///
+    /// Only `.running` qualifies. `.starting` and `.stopping` are transitioning, and
+    /// `.error` must not qualify even though it keeps the record: all three
+    /// `.running` -> `.error` transitions (health-check failure, process exit, error)
+    /// leave `context.tunnelInfo` populated, and `.processStopped` may never arrive,
+    /// so a record alone would outlive the session and preserve a dead device.
+    nonisolated static func heldConnectionDeviceId(state: TunnelState, info: TunnelInfo?) -> String? {
+        guard state == .running,
+              let info,
+              info.channel == .helperUserspace,
+              let deviceId = info.deviceId,
+              !deviceId.isEmpty else {
+            return nil
+        }
+        return deviceId
+    }
+
+    /// `heldConnectionDeviceId(state:info:)` over the live state. The context is
+    /// authoritative; the published copy is only a fallback. Read-only.
+    var heldConnectionDeviceId: String? {
+        Self.heldConnectionDeviceId(
+            state: stateMachine.currentState,
+            info: stateMachine.currentContext.tunnelInfo ?? tunnelInfo
+        )
+    }
+
     private var currentHelperConnection: (deviceId: String, transport: LocationTransport)? {
         guard let info = stateMachine.currentContext.tunnelInfo ?? tunnelInfo,
               info.channel == .helperUserspace,
@@ -1200,27 +1482,38 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
             lastError = "Select a device before connecting."
             return false
         }
-        if mode == .usb {
-            guard await usbmuxReportsUSB() else {
-                lastError = "USB is not visible to this Mac. Use a data cable, unlock the phone, and tap Trust. Wi‑Fi is still available — choose Wi‑Fi to use it."
-                return false
-            }
-        }
-        let transport: LocationTransport = mode == .usb ? .usb : .wifi
-        // A quick Start after Stop waits for that close, then lifts its block.
-        _ = await helperStop?.task.value
-        connector.resumeLocationCommands(for: deviceId)
+        // Invalidate every prior Start/Stop before the first suspension point: a Stop
+        // that lands during the usbmux or helperStop awaits below bumps connectAttempt
+        // and must still win — bumping only after those awaits let a stale Start resume
+        // commands and reconnect behind the Stop.
         connectAttempt &+= 1
         let attempt = connectAttempt
         // Still this Start's to finish: no Stop and no newer Start since it began.
         let isCurrent = { self.connectAttempt == attempt && self.stateMachine.currentState == .starting }
+        defer { if connectAttempt == attempt { isWaitingForDevice = false } }
+        if mode == .usb {
+            guard await usbmuxReportsUSB(for: deviceId) else {
+                guard isCurrent() else { return true }
+                lastError = "USB is not visible to this Mac. Use a data cable, unlock the phone, and tap Trust. Wi‑Fi is still available — choose Wi‑Fi to use it."
+                return false
+            }
+        }
+        // A Stop during the usbmux probe overtook this Start: claim nothing.
+        guard isCurrent() else { return true }
+        let transport: LocationTransport = mode == .usb ? .usb : .wifi
+        // A quick Start after Stop waits for that close, then lifts its block.
+        _ = await helperStop?.task.value
+        // Re-check before resuming commands: the Stop's close may have finished (and
+        // bumped the attempt) while this Start was suspended on it.
+        guard isCurrent() else { return true }
+        connector.resumeLocationCommands(for: deviceId)
         let deadline = Date().addingTimeInterval(wait.timeout)
         // Once any attempt shows the phone answering while usbmuxd does not list it, a
         // later attempt that only missed Bonjour must not bring back the "not reachable"
         // advice (review 2026-11-02-173842 issue 3).
         var phoneAnsweredUnlisted = false
-        defer { if connectAttempt == attempt { isWaitingForDevice = false } }
         while true {
+            guard isCurrent() else { return true }
             do {
                 let connection = try await connector.connectDevice(deviceId, transport: transport)
                 if connection.replaced {
@@ -1302,7 +1595,7 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
             _ = await previous?.value
             return await connector.disconnectDevice(deviceId, transport: transport)
         }
-        helperStop = (deviceId, close)
+        helperStop = ([deviceId], close)
         _ = await close.value
     }
 
@@ -1311,6 +1604,8 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
     func adoptHelperConnectionIfPresent(deviceId: String, transport: LocationTransport) async {
         // A Stop's disconnect may still be in flight; never re-adopt what it is closing.
         _ = await helperStop?.task.value
+        // P3: while Stop's latch holds, nothing re-adopts what the Stop asked to close.
+        guard !isStoppedByUser else { return logLatchedAdoptionRefusal() }
         guard Self.mayAdoptHelperConnection(from: stateMachine.currentState),
               ArgumentSanitizer.isValidDeviceUDID(deviceId),
               let helperPID = connector.helperProcessIdentifierIfRunning() else {
@@ -1319,6 +1614,7 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
         guard await connector.deviceConnectionStatus(deviceId, transport: transport) == .connected else {
             return
         }
+        guard !isStoppedByUser else { return logLatchedAdoptionRefusal() }
         guard Self.mayAdoptHelperConnection(from: stateMachine.currentState) else { return }
         if case .error = stateMachine.currentState {
             // Recovery reconnected through the helper after a health failure: report
@@ -1335,18 +1631,42 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
         Logger.info("[Tunnel] Adopted the location helper's open device connection", category: .device)
     }
 
-    /// True only when usbmux lists a USB attachment (not Network).
-    func isUSBDeviceConnected() async -> Bool {
-        await usbmuxReportsUSB()
+    private func logLatchedAdoptionRefusal() {
+        guard !hasLoggedLatchedAdoptionRefusal else { return }
+        hasLoggedLatchedAdoptionRefusal = true
+        Logger.info("[Tunnel] Not adopting the helper connection: Stop is still in effect", category: .device)
     }
 
-    private func usbmuxReportsUSB() async -> Bool {
+    /// True only when usbmux lists a USB attachment (not Network).
+    func isUSBDeviceConnected() async -> Bool {
+        await usbmuxReportsUSB(for: nil)
+    }
+
+    /// Parses `usbmux list` JSON per device instead of substring-matching: a USB
+    /// attachment for ANY phone must not satisfy a check for THIS one. With no
+    /// deviceId, any USB attachment counts (the pill's generic USB indicator).
+    private func usbmuxReportsUSB(for deviceId: String?) async -> Bool {
         do {
             let output = try await runCommand(python3Path, arguments: [
                 "-m", "pymobiledevice3", "usbmux", "list"
             ])
-            return output.contains("\"ConnectionType\": \"USB\"")
-                || output.contains("\"ConnectionType\":\"USB\"")
+            guard let jsonStart = output.firstIndex(of: "["),
+                  let jsonEnd = output.lastIndex(of: "]"),
+                  let jsonData = String(output[jsonStart...jsonEnd]).data(using: .utf8),
+                  let devices = try? JSONSerialization.jsonObject(with: jsonData) as? [[String: Any]] else {
+                return false
+            }
+            for device in devices {
+                if let wanted = deviceId {
+                    let udid = device["UniqueDeviceID"] as? String ?? device["Identifier"] as? String
+                    guard udid == wanted else { continue }
+                }
+                if let type = device["ConnectionType"] as? String,
+                   type.caseInsensitiveCompare("USB") == .orderedSame {
+                    return true
+                }
+            }
+            return false
         } catch {
             return false
         }
@@ -1412,12 +1732,14 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
         }
 
         process.terminate()
+        let sendSignal = tunnelSignalSender
         Task { @MainActor [weak self, process] in
             try? await Task.sleep(nanoseconds: 200_000_000)
             guard process.isRunning else { return }
 
-            if kill(pid, SIGKILL) != 0 && errno != ESRCH {
-                let message = String(cString: strerror(errno))
+            let killResult = sendSignal.send(pid, SIGKILL)
+            if killResult != 0, killResult != ESRCH {
+                let message = String(cString: strerror(killResult))
                 self?.lastError = "Failed to force-stop owned tunnel process \(pid): \(message)"
                 Logger.error(
                     "Owned tunnel force-stop failed for PID \(pid): \(message)",
@@ -1492,79 +1814,25 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
     /// Run a command and return output with timeout protection and size limiting
     private func runCommand(_ command: String, arguments: [String], timeout: TimeInterval? = nil) async throws -> String {
         let effectiveTimeout = timeout ?? AppSettings.shared.commandTimeout
-        // Hoisted so the Sendable closure below captures a plain Int rather than reaching
-        // back into main-actor-isolated static storage.
-        let maxOutputSize = TunneldManager.maxOutputSize
-
-        return try await withCheckedThrowingContinuation { continuation in
-            var hasResumed = false
-            let resumeLock = NSLock()
-
-            DispatchQueue.global().async {
-                let process = Process()
-                let pipe = Pipe()
-
-                defer {
-                    // Ensure cleanup of file handles and process
-                    try? pipe.fileHandleForReading.close()
-                    if process.isRunning {
-                        process.terminate()
-                    }
-                }
-
-                process.executableURL = URL(fileURLWithPath: command)
-                process.arguments = arguments
-                process.standardOutput = pipe
-                process.standardError = pipe
-
-                // Set environment using centralized configuration
-                process.environment = ProcessEnvironment.configured()
-
-                do {
-                    try process.run()
-
-                    var didTimeout = false
-                    DispatchQueue.global().asyncAfter(deadline: .now() + effectiveTimeout) {
-                        if process.isRunning {
-                            didTimeout = true
-                            process.terminate()
-                        }
-                    }
-
-                    process.waitUntilExit()
-
-                    resumeLock.lock()
-                    defer { resumeLock.unlock() }
-
-                    guard !hasResumed else { return }
-                    hasResumed = true
-
-                    if didTimeout {
-                        continuation.resume(throwing: NSError(domain: "TunneldManager", code: -1, userInfo: [NSLocalizedDescriptionKey: "Command timed out after \(effectiveTimeout) seconds"]))
-                        return
-                    }
-
-                    let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                    pipe.fileHandleForReading.closeFile()
-
-                    // Security: Check output size limit (consistent with DevLocationBridge)
-                    if data.count > maxOutputSize {
-                        Logger.error("[SECURITY] Subprocess output exceeded limit: \(data.count) bytes (max: \(maxOutputSize))", category: .security)
-                        continuation.resume(throwing: NSError(domain: "TunneldManager", code: -2, userInfo: [NSLocalizedDescriptionKey: "Output exceeded safety limit (\(data.count) bytes)"]))
-                        return
-                    }
-
-                    continuation.resume(returning: String(data: data, encoding: .utf8) ?? "")
-                } catch {
-                    resumeLock.lock()
-                    defer { resumeLock.unlock() }
-
-                    guard !hasResumed else { return }
-                    hasResumed = true
-
-                    continuation.resume(throwing: error)
-                }
-            }
+        // One deadline, drain-while-running, output cap during the read, and both pipe
+        // ends closed on every path — the bounded runner owns all of it (the previous
+        // hand-rolled version waited for exit before draining and raced its timeout).
+        let result = await BoundedProcessRunner(timeout: effectiveTimeout).run(
+            executable: command,
+            arguments: arguments
+        )
+        switch result.termination {
+        case .exited:
+            return result.output
+        case .timedOut:
+            throw NSError(domain: "TunneldManager", code: -1, userInfo: [NSLocalizedDescriptionKey: "Command timed out after \(effectiveTimeout) seconds"])
+        case .outputLimitExceeded:
+            Logger.error("[SECURITY] Subprocess output exceeded limit for command: \(command)", category: .security)
+            throw NSError(domain: "TunneldManager", code: -2, userInfo: [NSLocalizedDescriptionKey: "Output exceeded safety limit"])
+        case .cancelled:
+            throw CancellationError()
+        case .launchFailed(let reason):
+            throw NSError(domain: "TunneldManager", code: -3, userInfo: [NSLocalizedDescriptionKey: reason])
         }
     }
 
@@ -1651,12 +1919,28 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             } else {
                 result = await terminationHandler.prepareForQuitWithoutLocation()
             }
-            terminationReplyPending = false
             switch result {
             case .terminate:
-                sender.reply(toApplicationShouldTerminate: true)
+                self.replyToApplicationShouldTerminate(sender, allow: true)
             case .cancel:
-                sender.reply(toApplicationShouldTerminate: false)
+                self.replyToApplicationShouldTerminate(sender, allow: false)
+            case .clearNotSent(let message):
+                let alert = NSAlert()
+                alert.alertStyle = .warning
+                alert.messageText = NSLocalizedString("quit.failed.title", comment: "Quit preparation failed")
+                alert.informativeText = message
+                alert.addButton(withTitle: NSLocalizedString("quit.quitWithoutClearing", comment: "Quit without clearing"))
+                alert.addButton(withTitle: NSLocalizedString("quit.cancel", comment: "Cancel quitting"))
+                switch QuitNotSentChoice.resolve(alert.runModal()) {
+                case .quitWithoutClearing:
+                    // terminationReplyPending stays set through this second await and
+                    // modal: a re-entrant applicationShouldTerminate must not start a
+                    // second quit preparation while this one is still deciding.
+                    let quit = await terminationHandler.prepareForQuitWithoutLocation()
+                    self.replyToApplicationShouldTerminate(sender, allow: quit == .terminate)
+                case .cancel:
+                    self.replyToApplicationShouldTerminate(sender, allow: false)
+                }
             case .failed(let message):
                 let errorAlert = NSAlert()
                 errorAlert.alertStyle = .critical
@@ -1666,10 +1950,19 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 )
                 errorAlert.informativeText = message
                 errorAlert.runModal()
-                sender.reply(toApplicationShouldTerminate: false)
+                self.replyToApplicationShouldTerminate(sender, allow: false)
             }
         }
         return .terminateLater
+    }
+
+    /// Clears the re-entry guard and answers AppKit — always together, so a second
+    /// `applicationShouldTerminate` during the quit flow's awaits/modals gets
+    /// `.terminateLater` instead of starting a parallel preparation.
+    @MainActor
+    private func replyToApplicationShouldTerminate(_ sender: NSApplication, allow: Bool) {
+        terminationReplyPending = false
+        sender.reply(toApplicationShouldTerminate: allow)
     }
 
     nonisolated func applicationDidFinishLaunching(_ notification: Notification) {
@@ -1687,5 +1980,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     nonisolated func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         return true
+    }
+}
+
+/// Fix A: the choice offered when Clear and Quit's Clear was not sent. Anything but the first button keeps the app open.
+enum QuitNotSentChoice: Equatable {
+    case quitWithoutClearing
+    case cancel
+    static func resolve(_ response: NSApplication.ModalResponse) -> QuitNotSentChoice {
+        response == .alertFirstButtonReturn ? .quitWithoutClearing : .cancel
     }
 }

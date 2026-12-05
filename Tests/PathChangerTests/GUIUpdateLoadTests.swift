@@ -149,7 +149,7 @@ private struct BenchHost: View {
     var body: some View {
         HStack(spacing: 0) {
             ContentView()
-                .frame(width: 1180, height: 760)
+                .frame(width: WindowLayout.minimumContentSize.width, height: WindowLayout.minimumContentSize.height)
             ZStack(alignment: .topLeading) {
                 SimulationView(
                     mode: .route,
@@ -384,7 +384,9 @@ final class GUIUpdateLoadTests: XCTestCase {
             await state.startSimulation()
             finished = true
         }
-        while !finished {
+        // F-18: bounded — a hung simulation must fail the benchmark, not hang the suite.
+        let runDeadline = Date().addingTimeInterval(120)
+        while !finished, Date() < runDeadline {
             let renders = counter.renders
             let builds = LocationStatusPresentation.debugBuildCount
             let frameStart = Self.threadCPUSeconds()
@@ -395,6 +397,10 @@ final class GUIUpdateLoadTests: XCTestCase {
                 sample.framesWithWork += 1
             }
             try await Task.sleep(nanoseconds: 16_000_000)
+        }
+        if !finished {
+            run.cancel()
+            XCTFail("harness: the benchmark run did not finish within 120s")
         }
         await run.value
         clicks.stop()
@@ -555,9 +561,7 @@ final class GUIUpdateLoadTests: XCTestCase {
 @MainActor
 final class HelperRefreshLoadTests: XCTestCase {
     func testTheHelperRefreshAfterEachPointBarelyUsesTheMainThread() async throws {
-        guard FileManager.default.isExecutableFile(atPath: PythonPathResolver.managedPythonPath) else {
-            throw XCTSkip("Managed Python runtime is unavailable")
-        }
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let repositoryRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let bridgeScript = repositoryRoot.appendingPathComponent("scripts/location_bridge.py")
@@ -646,6 +650,9 @@ private final class ThreadRecordingFileManager: FileManager, @unchecked Sendable
 /// drawing stale content. Every input the canvas draws must make it unequal.
 @MainActor
 final class SimulationMapCanvasEqualityTests: XCTestCase {
+    /// One map scope for every canvas: SimulationView's scope never changes.
+    private static let mapScope = Namespace().wrappedValue
+
     private func canvas(
         marker: LocationMarker? = LocationMarker(
             coordinate: LocationCoordinate(latitude: 35.6762, longitude: 139.6503), style: .spoofed),
@@ -663,7 +670,8 @@ final class SimulationMapCanvasEqualityTests: XCTestCase {
     ) -> SimulationMapCanvas {
         SimulationMapCanvas(
             marker: marker, mode: mode, legs: legs, trailSegments: trailSegments, routeStops: routeStops,
-            mapStyle: mapStyle, mapLayer: mapLayer, cameraPosition: cameraPosition, position: .constant(cameraPosition),
+            mapStyle: mapStyle, mapLayer: mapLayer, mapScope: Self.mapScope,
+            cameraPosition: cameraPosition, position: .constant(cameraPosition),
             onCameraChangeEnd: { _, _ in }, onTap: { _ in }, onRemoveStop: { _ in }
         )
     }

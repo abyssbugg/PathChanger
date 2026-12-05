@@ -18,6 +18,8 @@ class AppSettings: ObservableObject {
         "cooldownReminder",
         "cooldownSeconds",
         "autoCooldown",
+        // Removed dead setting (F-15/F-26): the tunnel layer never consumed it.
+        "tunnelTimeout",
     ]
 
     static func removeLegacyLocationSemantics(from defaults: UserDefaults) {
@@ -34,13 +36,6 @@ class AppSettings: ObservableObject {
         didSet {
             let clamped = min(max(commandTimeout, AppConstants.Timeout.commandTimeoutMin), AppConstants.Timeout.commandTimeoutMax)
             defaults.set(clamped, forKey: "commandTimeout")
-        }
-    }
-
-    @Published var tunnelTimeout: Double {
-        didSet {
-            let clamped = min(max(tunnelTimeout, AppConstants.Timeout.tunnelTimeoutMin), AppConstants.Timeout.tunnelTimeoutMax)
-            defaults.set(clamped, forKey: "tunnelTimeout")
         }
     }
 
@@ -67,9 +62,6 @@ class AppSettings: ObservableObject {
         let savedCommandTimeout = defaults.double(forKey: "commandTimeout")
         self.commandTimeout = savedCommandTimeout > 0 ? savedCommandTimeout : AppConstants.Timeout.defaultCommandTimeout
 
-        let savedTunnelTimeout = defaults.double(forKey: "tunnelTimeout")
-        self.tunnelTimeout = savedTunnelTimeout > 0 ? savedTunnelTimeout : AppConstants.Timeout.defaultTunnelTimeout
-
         let savedRateLimitCapacity = defaults.integer(forKey: "rateLimitCapacity")
         self.rateLimitCapacity = savedRateLimitCapacity > 0 ? savedRateLimitCapacity : AppConstants.RateLimiting.tokenBucketCapacity
 
@@ -81,7 +73,6 @@ class AppSettings: ObservableObject {
 
     func resetToDefaults() {
         commandTimeout = AppConstants.Timeout.defaultCommandTimeout
-        tunnelTimeout = AppConstants.Timeout.defaultTunnelTimeout
         rateLimitCapacity = AppConstants.RateLimiting.tokenBucketCapacity
         rateLimitRefillRate = AppConstants.RateLimiting.tokenRefillRate
     }

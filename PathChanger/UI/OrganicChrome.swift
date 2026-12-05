@@ -27,6 +27,11 @@ enum OrganicDeviceChromeText {
         }
     }
 
+    /// The Settings "iPhone" row value.
+    static func settingsSummary(_ device: Device?) -> String {
+        device.map { "\($0.chromeTitle) · iOS \($0.iosVersion)" } ?? "None selected"
+    }
+
     static func subtitle(device: Device?, reachability: DeviceReachability, mode: DeviceManager.ConnectionMode) -> String {
         guard let device else {
             return "No iOS device"
@@ -273,11 +278,6 @@ extension View {
     }
 }
 
-enum RailPanel: String {
-    case favorites
-    case places
-    case recent
-}
 
 /// The window's title bar: the phone and its connection choice, the tunnel pill, and the
 /// appearance and Settings buttons.
@@ -293,6 +293,8 @@ struct OrganicTitleBar: View {
     @ObservedObject private var reconnector: TunnelAutoReconnector
     @Binding var showDeviceMenu: Bool
     @State private var confirmTunnelStop = false
+    /// G5 H5: the Stop confirmation was asked for Stop Reconnecting, not Stop Tunnel.
+    @State private var confirmStopIsForReconnect = false
     @State private var pendingConnectionChange: ConnectionChoiceChange?
     @Binding var showSettings: Bool
     @Binding var appearanceRaw: String
@@ -339,6 +341,7 @@ struct OrganicTitleBar: View {
             // The centre group keeps its own width; the flexible sides give way.
             .fixedSize()
             .layoutPriority(1)
+            .recordsMapOverlayFrame("titleBar.centre")
 
             HStack(spacing: 8) {
                 chromeCircleButton(
@@ -355,11 +358,14 @@ struct OrganicTitleBar: View {
                 }
                 .accessibilityIdentifier("chrome.settings")
             }
+            .recordsMapOverlayFrame("titleBar.trailing")
             .frame(maxWidth: .infinity, alignment: .trailing)
             .padding(.trailing, 40)
         }
         .padding(.horizontal, 14)
-        .frame(height: 56)
+        // One line with the window buttons (UX-5): the row is the native title-bar band.
+        .frame(height: WindowChrome.titleBarHeight)
+        .recordsMapOverlayFrame("titleBar")
         .background(Organic.surface)
         .overlay(alignment: .bottom) {
             Rectangle().fill(Organic.neutral400).frame(height: 1)
@@ -401,7 +407,7 @@ struct OrganicTitleBar: View {
             Button { showDeviceMenu.toggle() } label: {
                 HStack(spacing: 9) {
                     OrganicGlyphView(glyph: .phone, size: 15)
-                        .foregroundStyle(hasSelectedDevice ? Organic.sage700 : Organic.neutral500)
+                        .foregroundStyle(hasSelectedDevice ? Organic.sage700 : Organic.neutral600)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(appState.selectedDevice?.chromeTitle ?? "No device")
                             .font(Organic.body(12, weight: .bold))
@@ -412,14 +418,14 @@ struct OrganicTitleBar: View {
                                 .frame(width: 6, height: 6)
                             Text(deviceSubtitle)
                                 .font(Organic.body(10.5))
-                                .foregroundStyle(Organic.neutral600)
+                                .foregroundStyle(Organic.neutral700)
                         }
                     }
                     .lineLimit(1)
                     .fixedSize()
                     Image(systemName: "chevron.down")
                         .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(Organic.neutral500)
+                        .foregroundStyle(Organic.neutral600)
                         .rotationEffect(.degrees(deviceMenuShown ? 180 : 0))
                 }
                 .contentShape(Rectangle())
@@ -482,12 +488,16 @@ struct OrganicTitleBar: View {
             // Computed from live state at the click, as the face it shows.
             switch tunnelPillModel.action {
             case .confirmStop:
+                confirmStopIsForReconnect = false
                 confirmTunnelStop = true
             case .stop:
                 // A live tunnel, or a wait that can run for minutes: clicking cancels it.
                 tunneldManager.stopTunnel()
             case .stopReconnecting:
                 appState.stopTunnelReconnect()
+            case .confirmStopReconnecting:
+                confirmStopIsForReconnect = true
+                confirmTunnelStop = true
             case .reconnect:
                 Task { await appState.reconnectTunnel() }
             case .start:
@@ -497,6 +507,14 @@ struct OrganicTitleBar: View {
             }
         } label: {
             TunnelPillFace(model: tunnelPillModel)
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if let retryTitle = tunnelPillModel.retryDisconnectTitle {
+                Button(retryTitle) { Task { await appState.retryStopDisconnect() } }
+                    .font(Organic.body(11, weight: .medium))
+                    .offset(y: 26)
+                    .accessibilityIdentifier("tunnel.retryDisconnect")
+            }
         }
         .buttonStyle(.plain)
         .disabled(!isTunnelPillEnabled)
@@ -510,7 +528,9 @@ struct OrganicTitleBar: View {
             "Stop the tunnel?",
             isPresented: $confirmTunnelStop
         ) {
-            Button("Stop Tunnel", role: .destructive) { tunneldManager.stopTunnel() }
+            Button("Stop Tunnel", role: .destructive) {
+                if confirmStopIsForReconnect { appState.stopTunnelReconnect() } else { tunneldManager.stopTunnel() }
+            }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("The simulated location is held over this tunnel. Stopping it ends the location on the device.")
@@ -560,7 +580,8 @@ struct OrganicTitleBar: View {
         TunnelPillAction.isEnabled(
             hasSelectedDevice: hasSelectedDevice,
             isWaitingForDevice: tunneldManager.isWaitingForDevice,
-            isAutoReconnecting: appState.isTunnelAutoReconnecting
+            isAutoReconnecting: appState.isTunnelAutoReconnecting,
+            isRunning: tunneldManager.isRunning
         )
     }
 
@@ -572,7 +593,10 @@ struct OrganicTitleBar: View {
             isStarting: tunneldManager.isStarting,
             isError: isTunnelError,
             isAutoReconnecting: appState.isTunnelAutoReconnecting,
-            hasSelectedDevice: hasSelectedDevice
+            hasSelectedDevice: hasSelectedDevice,
+            stopUnconfirmed: tunneldManager.isStoppedByUser && (tunneldManager.stopDisconnect?.isUnconfirmed ?? false),
+            retryRemaining: tunneldManager.retryDisconnectAttemptsRemaining,
+            retryBudget: TunneldManager.retryDisconnectBudget
         )
     }
 
@@ -671,7 +695,7 @@ struct OrganicDevicePopover: View {
                 .accessibilityAddTraits(.isHeader)
             Text(countText)
                 .font(Organic.body(11))
-                .foregroundStyle(Organic.neutral600)
+                .foregroundStyle(Organic.neutral700)
             Spacer()
             Button(action: onRefresh) {
                 Image(systemName: "arrow.clockwise")
@@ -742,7 +766,7 @@ struct OrganicDevicePopover: View {
             }
             Text(choice.detail)
                 .font(Organic.body(11))
-                .foregroundStyle(Organic.neutral600)
+                .foregroundStyle(Organic.neutral700)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -759,7 +783,7 @@ struct OrganicDevicePopover: View {
                          ? "Connect it with a data cable, unlock it and tap Trust."
                          : "Unlock it and keep it on this Mac's Wi\u{2011}Fi, or connect the cable.")
                         .font(Organic.body(11))
-                        .foregroundStyle(Organic.neutral600)
+                        .foregroundStyle(Organic.neutral700)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -793,7 +817,7 @@ struct OrganicDevicePopover: View {
                         .lineLimit(1)
                     HStack(spacing: 5) {
                         Text("iOS \(device.iosVersion)")
-                            .foregroundStyle(Organic.neutral600)
+                            .foregroundStyle(Organic.neutral700)
                         Circle()
                             .fill(OrganicDeviceChromeText.tone(reachable, hasDevice: true))
                             .frame(width: 6, height: 6)
@@ -927,267 +951,4 @@ struct TunnelPillFace: View {
     }
 }
 
-struct OrganicRail: View {
-    @ObservedObject var favorites = LocationFavoritesManager.shared
-    @Binding var openPanel: RailPanel?
-    var mode: AppMode = .teleport
-    let onSelect: (LocationCoordinate, String) -> Void
 
-    var body: some View {
-        ZStack(alignment: .topLeading) {
-            VStack(spacing: 4) {
-                railButton(.favorites, icon: "star", label: "Favorites")
-                railButton(.places, icon: "mappin.circle", label: "Places")
-                railButton(.recent, icon: "clock", label: "Recent")
-                Spacer(minLength: 0)
-            }
-            .padding(.top, 12)
-            .padding(.bottom, 10)
-            .padding(.horizontal, 8)
-            .frame(width: 76)
-            .frame(maxHeight: .infinity)
-            .background(Organic.surface)
-            .overlay(alignment: .trailing) {
-                Rectangle().fill(Organic.neutral300).frame(width: 1)
-            }
-
-            if let panel = openPanel {
-                flyout(for: panel)
-                    .frame(width: 218, alignment: .top)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxHeight: 520, alignment: .top)
-                    .padding(.leading, 84)
-                    .padding(.top, 10)
-                    .transition(.opacity.combined(with: .offset(x: -6)))
-            }
-        }
-        .frame(width: 76, alignment: .leading)
-        .zIndex(40)
-        .animation(.easeInOut(duration: 0.18), value: openPanel)
-    }
-
-    private func railButton(_ panel: RailPanel, icon: String, label: String) -> some View {
-        let selected = openPanel == panel
-        let ink: Color = (selected && panel == .recent) ? Organic.sage800 : (selected ? Organic.accent700 : Organic.neutral700)
-        return Button {
-            openPanel = selected ? nil : panel
-        } label: {
-            VStack(spacing: 5) {
-                Image(systemName: icon)
-                    .font(.system(size: 16, weight: .semibold))
-                Text(label)
-                    .font(Organic.body(10, weight: .bold))
-            }
-            .foregroundStyle(ink)
-            .frame(width: 58)
-            .padding(.top, 9)
-            .padding(.bottom, 8)
-            .background(selected ? Organic.accent100 : Color.clear)
-            .overlay(
-                RoundedRectangle(cornerRadius: Organic.radiusMD, style: .continuous)
-                    .stroke(selected ? Organic.accent400 : Color.clear, lineWidth: 1)
-            )
-            .clipShape(RoundedRectangle(cornerRadius: Organic.radiusMD, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .help(label)
-    }
-
-    private func flyout(for panel: RailPanel) -> some View {
-        let items: [FavoriteLocation] = {
-            switch panel {
-            case .favorites: return favorites.favorites
-            case .places: return favorites.places
-            case .recent: return favorites.recents
-            }
-        }()
-        let title: String = {
-            switch panel {
-            case .favorites: return "Favorites"
-            case .places: return "Places"
-            case .recent: return "Recent"
-            }
-        }()
-        let hint = mode == .route ? "Tap to add a stop" : "Tap to set location"
-
-        return VStack(spacing: 0) {
-            HStack {
-                Text(title)
-                    .font(Organic.body(12, weight: .bold))
-                    .lineLimit(1)
-                Spacer()
-                Button { openPanel = nil } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(Organic.neutral700)
-                        .frame(width: 20, height: 20)
-                        .background(Organic.neutral200)
-                        .clipShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .help("Close")
-            }
-            .padding(.horizontal, 10)
-            .padding(.top, 9)
-            .padding(.bottom, 8)
-            .overlay(alignment: .bottom) { Rectangle().fill(Organic.neutral300).frame(height: 1) }
-
-            VStack(spacing: 1) {
-                if items.isEmpty && panel == .favorites {
-                    Text("No favorites yet. Star a place, or use the star on the map.")
-                        .font(Organic.body(11))
-                        .foregroundStyle(Organic.neutral600)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 16)
-                } else if !items.isEmpty {
-                    ScrollView {
-                        VStack(spacing: 1) {
-                            ForEach(items) { item in
-                                HStack(spacing: 2) {
-                                    Button {
-                                        onSelect(item.coordinate, item.name)
-                                    } label: {
-                                        VStack(alignment: .leading, spacing: 1) {
-                                            Text(item.name)
-                                                .font(Organic.body(11.5, weight: .semibold))
-                                                .lineLimit(1)
-                                            Text(item.coordinate.formattedShort)
-                                                .font(Organic.mono(9.5))
-                                                .foregroundStyle(Organic.neutral600)
-                                        }
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .padding(.leading, 8)
-                                        .padding(.vertical, 7)
-                                    }
-                                    .buttonStyle(.plain)
-
-                                    Button {
-                                        favorites.toggleFavorite(name: item.name, coordinate: item.coordinate)
-                                    } label: {
-                                        Image(systemName: favorites.isFavorite(item.coordinate) ? "star.fill" : "star")
-                                            .font(.system(size: 11, weight: .semibold))
-                                            .foregroundStyle(favorites.isFavorite(item.coordinate) ? Organic.accent600 : Organic.neutral500)
-                                            .frame(width: 22, height: 22)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .help("Favorite")
-                                }
-                            }
-                        }
-                    }
-                    .frame(maxHeight: 360)
-                }
-                Text(hint)
-                    .font(Organic.body(9.5))
-                    .foregroundStyle(Organic.neutral600)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 8)
-                    .padding(.top, 6)
-                    .padding(.bottom, 3)
-            }
-            .padding(5)
-        }
-        .background(Organic.neutral100)
-        .clipShape(RoundedRectangle(cornerRadius: Organic.radiusMD, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: Organic.radiusMD, style: .continuous)
-                .stroke(Organic.neutral300, lineWidth: 1)
-        )
-        .shadow(color: Organic.shadow.opacity(0.16), radius: 16, y: 8)
-    }
-}
-
-struct OrganicTelemetryBar: View {
-    @EnvironmentObject var appState: AppState
-    let mode: AppMode
-
-    var body: some View {
-        HStack(spacing: 16) {
-            HStack(spacing: 10) {
-                Circle()
-                    .fill(appState.locationPresentation.isSpoofing ? Organic.sage600 : Organic.neutral500)
-                    .frame(width: 8, height: 8)
-                Text(appState.locationPresentation.applicationLabel)
-                    .accessibilityIdentifier("location.status.application")
-                    .font(Organic.body(12.5, weight: .bold))
-                    .lineLimit(1)
-                Text(appState.locationPresentation.appliedCoordinateLabel)
-                    .accessibilityIdentifier("location.status.coordinate")
-                    .font(Organic.mono(11.5))
-                    .foregroundStyle(Organic.neutral700)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 3)
-                    .background(Organic.neutral200)
-                    .overlay(Capsule().stroke(Organic.neutral300, lineWidth: 1))
-                    .clipShape(Capsule())
-                Text(mode.rawValue)
-                    .font(Organic.body(11, weight: .bold))
-                    .foregroundStyle(Organic.accent800)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 3)
-                    .background(Organic.accent200)
-                    .clipShape(Capsule())
-            }
-            Spacer(minLength: 8)
-            metric("ACCURACY", "5.0 m")
-            metric("ALTITUDE", "12.4 m")
-            metric("SPEED", speedText)
-            Button {
-                appState.pauseSimulation()
-            } label: {
-                Label("Pause", systemImage: "pause.fill")
-                    .font(Organic.body(12, weight: .bold))
-                    .padding(.horizontal, 10)
-                    .frame(height: 30)
-            }
-            .buttonStyle(.plain)
-            .disabled(!appState.locationPresentation.isMovementActive)
-            .accessibilityIdentifier("location.action.pauseMovement")
-
-            Button {
-                Task { await appState.stopSimulation() }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "stop.fill")
-                        .font(.system(size: 10, weight: .bold))
-                    Text("Stop")
-                        .font(Organic.body(12, weight: .bold))
-                }
-                .foregroundStyle(appState.locationPresentation.isMovementActive ? Organic.neutral100 : Organic.neutral700)
-                .padding(.horizontal, 12)
-                .frame(height: 30)
-                .background(appState.locationPresentation.isMovementActive ? Organic.accent600 : Organic.neutral200)
-                .clipShape(Capsule())
-            }
-            .accessibilityIdentifier("location.action.stopMovement")
-            .buttonStyle(.plain)
-            .disabled(!appState.locationPresentation.isMovementActive)
-        }
-        .padding(.horizontal, 14)
-        .frame(height: 52)
-        .background(Organic.surface)
-        .overlay(alignment: .top) {
-            Rectangle().fill(Organic.neutral300).frame(height: 1)
-        }
-    }
-
-    private var speedText: String {
-        // The speed of the movement under way: the travel speed the cards show, or
-        // Joystick's own speed while the joystick moves (PRODUCT_REQUIREMENTS 3.5).
-        // Previously this used the raw `simulationSpeed.metersPerSecond`, so the telemetry
-        // bar showed 1.4 m/s while the other panels showed 1.6 m/s for the same Walking preset.
-        String(format: "%.1f m/s", appState.shownMovementSpeedMetersPerSecond)
-    }
-
-    private func metric(_ title: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(title)
-                .font(Organic.body(10, weight: .semibold))
-                .tracking(0.6)
-                .foregroundStyle(Organic.neutral600)
-            Text(value)
-                .font(Organic.mono(12, weight: .semibold))
-        }
-    }
-}

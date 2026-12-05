@@ -14,7 +14,8 @@ enum SavedTab: String, CaseIterable {
 }
 
 struct SavedPlacesCard: View {
-    @ObservedObject private var favorites = LocationFavoritesManager.shared
+    /// Internal (not private) so tests can supply a throwaway manager; production uses `.shared`.
+    @ObservedObject var favorites = LocationFavoritesManager.shared
     @Binding var tab: SavedTab
     let onSelect: (LocationCoordinate, String) -> Void
     let onClose: () -> Void
@@ -25,7 +26,7 @@ struct SavedPlacesCard: View {
                 Text("SAVED & HISTORY")
                     .font(Organic.body(10, weight: .bold))
                     .tracking(0.8)
-                    .foregroundStyle(Organic.neutral600)
+                    .foregroundStyle(Organic.neutral700)
                 Spacer()
                 if !items.isEmpty {
                     Button(action: clearTab) {
@@ -81,12 +82,14 @@ struct SavedPlacesCard: View {
             .padding(.horizontal, 11)
             .padding(.bottom, 9)
 
-            ScrollView {
+            // UI-004: the list can overflow (50 favourites / places, 14 recents), so it keeps
+            // an always-visible scroll bar (owner decision 2026-12-01, see PersistentScrollView).
+            PersistentScrollView {
                 VStack(spacing: 5) {
                     if items.isEmpty {
                         Text(emptyText)
                             .font(Organic.body(11))
-                            .foregroundStyle(Organic.neutral600)
+                            .foregroundStyle(Organic.neutral700)
                             .multilineTextAlignment(.center)
                             .padding(20)
                     } else {
@@ -106,7 +109,7 @@ struct SavedPlacesCard: View {
                                                 .lineLimit(1)
                                             Text(item.coordinate.formattedShort)
                                                 .font(Organic.mono(10))
-                                                .foregroundStyle(Organic.neutral600)
+                                                .foregroundStyle(Organic.neutral700)
                                         }
                                         Spacer(minLength: 0)
                                     }
@@ -134,7 +137,7 @@ struct SavedPlacesCard: View {
             }
             .frame(maxHeight: 268)
         }
-        .frame(width: 336)
+        .frame(width: MapOverlayLayout.cardWidth)
         .background(Organic.neutral100)
         .clipShape(RoundedRectangle(cornerRadius: Organic.radiusMD, style: .continuous))
         .overlay(
@@ -142,6 +145,7 @@ struct SavedPlacesCard: View {
                 .stroke(Organic.neutral300, lineWidth: 1)
         )
         .shadow(color: Organic.shadow.opacity(0.18), radius: 18, y: 8)
+        .recordsMapOverlayFrame("savedCard")
     }
 
     private var items: [FavoriteLocation] {
