@@ -326,7 +326,7 @@ final class LocalizationTests: XCTestCase {
 }
 
 /// UX-2 (owner decision D-UX3): the stop options heading reads "At each stop", localized
-/// in English and Japanese, and the old "At the stops" is gone from the app.
+/// in English and Japanese, and the old heading is gone from every tracked current file.
 final class AtEachStopHeadingTests: XCTestCase {
     private let root = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -343,16 +343,33 @@ final class AtEachStopHeadingTests: XCTestCase {
         XCTAssertNotEqual(japaneseHeading, "At each stop", "the Japanese heading is translated")
     }
 
-    func testTheOldHeadingIsGoneFromTheApp() throws {
-        let folder = root.appendingPathComponent("PathChanger")
-        let files = try XCTUnwrap(FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil))
+    /// The whole tracked tree (app, tests, docs, scripts, README and the other root files),
+    /// except archived history under docs/archive/. The needle is built in two parts so this
+    /// file does not contain the old text itself (Agent B UX-2 finding, owner UX-2b).
+    func testTheOldHeadingIsGoneFromEveryTrackedCurrentFile() throws {
+        let needle = "At the " + "stops"
+        let git = Process()
+        git.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        git.arguments = ["-C", root.path, "ls-files", "-z"]
+        let pipe = Pipe()
+        git.standardOutput = pipe
+        try git.run()
+        let listing = pipe.fileHandleForReading.readDataToEndOfFile()
+        try? pipe.fileHandleForReading.close()
+        git.waitUntilExit()
+        XCTAssertEqual(git.terminationStatus, 0, "harness: git ls-files ran")
+        let tracked = try XCTUnwrap(String(bytes: listing, encoding: .utf8)).split(separator: "\0").map(String.init)
         var hits: [String] = []
-        var scanned = 0
-        for case let url as URL in files where ["swift", "strings"].contains(url.pathExtension) {
-            scanned += 1
-            if try String(contentsOf: url, encoding: .utf8).contains("At the stops") { hits.append(url.lastPathComponent) }
+        var scanned: [String] = []
+        for path in tracked where !path.hasPrefix("docs/archive/") {
+            guard let text = try? String(contentsOf: root.appendingPathComponent(path), encoding: .utf8) else { continue }
+            scanned.append(path)
+            if text.contains(needle) { hits.append(path) }
         }
-        XCTAssertGreaterThan(scanned, 50, "harness: the app sources were scanned")
-        XCTAssertEqual(hits, [], "the old heading text is still in the app")
+        for area in ["PathChanger/", "Tests/", "docs/", "scripts/", "README.md"] where !scanned.contains(where: { $0.hasPrefix(area) }) {
+            XCTFail("harness: nothing under \(area) was scanned")
+        }
+        XCTAssertGreaterThan(scanned.count, 200, "harness: the tracked tree was scanned")
+        XCTAssertEqual(hits, [], "the old heading text is still in tracked current files")
     }
 }
