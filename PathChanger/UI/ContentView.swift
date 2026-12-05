@@ -493,6 +493,7 @@ struct ContentView: View {
             }
         }
         .frame(minWidth: WindowLayout.minimumContentSize.width, minHeight: WindowLayout.minimumContentSize.height)
+        .installsWindowChrome()
         .background(Organic.bg)
         .preferredColorScheme(OrganicAppearance.persisted(appearanceRaw).colorScheme)
         .onAppear {

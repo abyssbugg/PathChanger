@@ -104,9 +104,9 @@ final class StopPanelLayoutTests: XCTestCase {
     private static let snapshotPhase = "after"
     /// ContentView's placement of the card in the map area.
     private static let insets = ModeContextCard.placementInsets
-    /// The map area of the smallest window (760 pt minus the 56 pt title bar), a smaller
+    /// The map area of the smallest window (760 pt minus the title-bar row), a smaller
     /// one, and a tall one.
-    private static let minimumMapHeight: CGFloat = 704
+    private static let minimumMapHeight = WindowLayout.minimumContentSize.height - WindowChrome.titleBarHeight
     private static let smallMapHeight: CGFloat = 506
     private static let tallMapHeight: CGFloat = 986
     private static let mapWidth: CGFloat = 368
@@ -456,12 +456,12 @@ final class GUIArrangementSnapshotTests: XCTestCase {
     }
 
     @discardableResult
-    private func render<V: View>(_ view: V, size: CGSize, dark: Bool, name: String) async -> NSView {
+    private func render<V: View>(_ view: V, size: CGSize, dark: Bool, name: String, titled: Bool = false) async -> NSView {
         let hosting = NSHostingView(rootView: view
             .defaultAppStorage(storage(dark: dark))
             .environment(\.colorScheme, dark ? .dark : .light))
         hosting.sizingOptions = []
-        let window = NSWindow(
+        let window = titled ? TestAppWindow.make(size: size) : NSWindow(
             contentRect: NSRect(origin: NSPoint(x: -20_000, y: -20_000), size: size),
             styleMask: [.borderless],
             backing: .buffered,
@@ -480,6 +480,7 @@ final class GUIArrangementSnapshotTests: XCTestCase {
             RunLoop.main.run(until: Date().addingTimeInterval(0.04))
             await Task.yield()
         }
+        if titled { await TestAppWindow.settle(window, hosting, size: size) }
         XCTAssertEqual(hosting.bounds.size, size, "harness: the host keeps its size (\(name))")
         write(container, name: "\(name)-\(dark ? "dark" : "light")")
         return container
@@ -504,7 +505,7 @@ final class GUIArrangementSnapshotTests: XCTestCase {
 
     private func renderWindow(_ state: AppState, _ initial: ContentViewInitialState, name: String) async {
         for dark in [false, true] {
-            await render(window(state, initial), size: Self.windowSize, dark: dark, name: "window-\(name)")
+            await render(window(state, initial), size: Self.windowSize, dark: dark, name: "window-\(name)", titled: true)
         }
     }
 
@@ -654,7 +655,7 @@ final class GUIArrangementSnapshotTests: XCTestCase {
                 TunnelPillFace(model: fixture.model)
                 Spacer()
             }
-            .frame(height: 56)
+            .frame(height: WindowChrome.titleBarHeight)
             .background(Organic.surface)
             .overlay(alignment: .bottom) { Rectangle().fill(Organic.neutral400).frame(height: 1) }
             if let notice = fixture.notice {
@@ -767,7 +768,7 @@ extension GUIArrangementSnapshotTests {
 
     private func measureOverlays(_ state: AppState, _ initial: ContentViewInitialState, size: CGSize, name: String) async -> MapOverlayMeasurement {
         MapOverlayFrames.frames = [:]
-        let container = await render(window(state, initial), size: size, dark: false, name: "overlays-\(name)")
+        let container = await render(window(state, initial), size: size, dark: false, name: "overlays-\(name)", titled: true)
         for _ in 0..<10 {
             container.layoutSubtreeIfNeeded()
             RunLoop.main.run(until: Date().addingTimeInterval(0.1))

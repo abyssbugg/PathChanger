@@ -42,11 +42,12 @@ final class PersistentScrollCueTests: XCTestCase {
         try await super.tearDown()
     }
 
-    private func host<V: View>(_ view: V, size: CGSize) async -> NSView {
+    private func host<V: View>(_ view: V, size: CGSize, titled: Bool = false) async -> NSView {
         let hosting = NSHostingView(rootView: view)
         hosting.sizingOptions = []
-        let window = NSWindow(contentRect: NSRect(origin: NSPoint(x: -20_000, y: -20_000), size: size),
-                              styleMask: [.borderless], backing: .buffered, defer: false)
+        let window = titled ? TestAppWindow.make(size: size)
+            : NSWindow(contentRect: NSRect(origin: NSPoint(x: -20_000, y: -20_000), size: size),
+                       styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         let container = NSView(frame: NSRect(origin: .zero, size: size))
         hosting.frame = container.bounds
@@ -60,6 +61,7 @@ final class PersistentScrollCueTests: XCTestCase {
             RunLoop.main.run(until: Date().addingTimeInterval(0.03))
             await Task.yield()
         }
+        if titled { await TestAppWindow.settle(window, hosting, size: size) }
         return container
     }
 
@@ -84,7 +86,7 @@ final class PersistentScrollCueTests: XCTestCase {
         }
     }
 
-    /// The map area of the smallest window (760 pt minus the 56 pt title bar); on 1cd6de9
+    /// The map area of the smallest window (760 pt minus the title-bar row); on 1cd6de9
     /// every stop card overflows here (Jump 12 stops 1164 pt, Two-Spot 619 pt, Multi-Spot
     /// 24 stops 1521 pt of content in a 392 pt region) with an auto-hiding overlay scroller.
     private func assertModeCardShowsAPersistentScroller(_ mode: AppMode, stops: Int,
@@ -98,7 +100,7 @@ final class PersistentScrollCueTests: XCTestCase {
         }
         .environmentObject(state)
         .environmentObject(TunneldManager.shared)
-        let root = await host(card, size: CGSize(width: 368, height: WindowLayout.minimumContentSize.height - 56))
+        let root = await host(card, size: CGSize(width: 368, height: WindowLayout.minimumContentSize.height - WindowChrome.titleBarHeight))
         assertPersistentScroller(in: root, "\(mode.rawValue) card", file: file, line: line)
     }
 
@@ -120,7 +122,7 @@ final class PersistentScrollCueTests: XCTestCase {
             .environmentObject(state)
             .environmentObject(TunneldManager.shared)
         let root = await host(sheet, size: CGSize(width: WindowLayout.minimumContentSize.width,
-                                                  height: WindowLayout.minimumContentSize.height - 56))
+                                                  height: WindowLayout.minimumContentSize.height - WindowChrome.titleBarHeight))
         assertPersistentScroller(in: root, "Settings panel")
     }
 
@@ -133,7 +135,7 @@ final class PersistentScrollCueTests: XCTestCase {
             .environmentObject(state)
             .environmentObject(TunneldManager.shared)
         let size = WindowLayout.minimumContentSize
-        let root = await host(window, size: size)
+        let root = await host(window, size: size, titled: true)
         XCTAssertNil(MapOverlayFrames.frames["settingsPanel"], "harness: the panel starts closed")
         state.isSettingsPanelShown = true
         for _ in 0..<10 {
@@ -147,6 +149,110 @@ final class PersistentScrollCueTests: XCTestCase {
         XCTAssertTrue(panel.isNull || panel.height <= size.height - 2 * margin + 0.5,
                       "the panel \(panel) fits the minimum window less its margins")
         XCTAssertTrue(state.isSettingsPanelShown, "the window keeps the flag set while the panel is shown")
+    }
+
+    /// UX-5: the window buttons sit in the title-bar row, which is one line at the top of the
+    /// window: no empty band above it (on d96f937 a 32 pt band held only the buttons), the
+    /// buttons vertically centred in the row with the system's spacing, the tunnel section
+    /// on the window's centre line and theme/settings at the far right.
+    func testTheTitleBarIsOneLineWithTheWindowButtons() async throws {
+        let state = makeState(mode: .teleport, stopCount: 0)
+        MapOverlayFrames.frames = [:]
+        let content = ContentView(initialState: ContentViewInitialState(mode: .teleport, cardOpen: false))
+            .environmentObject(state)
+            .environmentObject(TunneldManager.shared)
+        let spacing = try XCTUnwrap(TestAppWindow.defaultButtonSpacing(), "harness: a plain titled window has buttons")
+        let root = await host(content, size: WindowLayout.minimumContentSize, titled: true)
+        let window = try XCTUnwrap(root.window)
+        XCTAssertTrue(WindowChrome.isApplied(to: window), "the window has the one-line title bar")
+        for size in [WindowLayout.minimumContentSize, CGSize(width: 1800, height: 1100)] {
+            window.setContentSize(size)
+            await TestAppWindow.settle(window, root, size: size)
+            let name = "\(Int(size.width))x\(Int(size.height))"
+            XCTAssertEqual(window.frame.height, size.height, accuracy: 0.5, "\(name): no band above the content")
+            XCTAssertEqual(window.frame.height - window.contentLayoutRect.height, WindowChrome.titleBarHeight,
+                           accuracy: 0.5, "\(name): the native title bar is the row's height")
+            let bar = MapOverlayFrames.frames["titleBar"] ?? .null
+            let centre = MapOverlayFrames.frames["titleBar.centre"] ?? .null
+            let trailing = MapOverlayFrames.frames["titleBar.trailing"] ?? .null
+            XCTAssertFalse(bar.isNull || centre.isNull || trailing.isNull, "\(name): the row's sections are measured")
+            guard !bar.isNull, !centre.isNull, !trailing.isNull else { continue }
+            XCTAssertEqual(bar.minY, 0, accuracy: 0.5, "\(name): the row is the top of the window")
+            XCTAssertEqual(bar.height, WindowChrome.titleBarHeight, accuracy: 0.5, "\(name): the row height")
+            let buttons = TestAppWindow.buttonFrames(window)
+            XCTAssertEqual(buttons.count, 3, "\(name): close, minimise and zoom")
+            guard buttons.count == 3 else { continue }
+            for button in buttons {
+                XCTAssertEqual(button.midY, bar.midY, accuracy: 0.5, "\(name): \(button) is centred in the row \(bar)")
+            }
+            XCTAssertGreaterThanOrEqual(buttons[0].minX, 12, "\(name): the buttons have room from the window edge")
+            XCTAssertEqual(buttons[1].minX - buttons[0].minX, spacing, accuracy: 0.5, "\(name): system spacing")
+            XCTAssertEqual(buttons[2].minX - buttons[1].minX, spacing, accuracy: 0.5, "\(name): system spacing")
+            XCTAssertEqual(centre.midX, size.width / 2, accuracy: 1, "\(name): the tunnel section is on the centre line")
+            XCTAssertLessThan(buttons[2].maxX, centre.minX, "\(name): the buttons do not overlap the tunnel section")
+            XCTAssertLessThan(centre.maxX, trailing.minX, "\(name): the tunnel section does not overlap theme/settings")
+            XCTAssertGreaterThanOrEqual(trailing.maxX, size.width - 60, "\(name): theme and settings are at the far right")
+            // A click in the row reaches the content (the tunnel button), not an AppKit band.
+            let frameView = try XCTUnwrap(window.contentView?.superview)
+            let hit = frameView.hitTest(NSPoint(x: centre.midX, y: window.frame.height - centre.midY))
+            XCTAssertTrue(hit.map { $0.isDescendant(of: root) } ?? false, "\(name): the row's controls take clicks")
+        }
+    }
+}
+
+/// The app's main window as `.windowStyle(.hiddenTitleBar)` builds it: titled, with the
+/// content under a transparent, title-less title bar. ContentView adds the rest (UX-5).
+enum TestAppWindow {
+    /// A shown titled window is clamped to the screen; the layout sizes (1800×1100) can be
+    /// taller than this Mac's screen, so the test window keeps the size it is given.
+    final class Unclamped: NSWindow {
+        override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+    }
+
+    @MainActor
+    static func make(size: CGSize) -> NSWindow {
+        let window = Unclamped(contentRect: NSRect(origin: NSPoint(x: -20_000, y: -20_000), size: size),
+                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                               backing: .buffered, defer: false)
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        // AppKit lays out the title bar only for a window on screen; it is shown fully transparent.
+        window.alphaValue = 0
+        return window
+    }
+
+    /// Shows the window and lays it out again at `size` once ContentView has changed its title bar.
+    @MainActor
+    static func settle(_ window: NSWindow, _ view: NSView, size: CGSize) async {
+        if !window.isVisible { window.orderFront(nil) }
+        window.setContentSize(size)
+        for _ in 0..<8 {
+            view.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+            await Task.yield()
+        }
+    }
+
+    /// Close, minimise and zoom in top-left coordinates of the window.
+    @MainActor
+    static func buttonFrames(_ window: NSWindow) -> [CGRect] {
+        [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].compactMap { type in
+            guard let button = window.standardWindowButton(type) else { return nil }
+            var frame = button.convert(button.bounds, to: nil)
+            frame.origin.y = window.frame.height - frame.maxY
+            return frame
+        }
+    }
+
+    /// The distance between neighbouring buttons in a plain titled window.
+    @MainActor
+    static func defaultButtonSpacing() -> CGFloat? {
+        let window = make(size: CGSize(width: 400, height: 300))
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let frames = buttonFrames(window)
+        guard frames.count == 3 else { return nil }
+        return frames[1].minX - frames[0].minX
     }
 }
 
@@ -218,8 +324,8 @@ final class SavedPlacesCardLayoutTests: XCTestCase {
         return (container, cardFrame)
     }
 
-    /// The map area of the smallest window (760 pt minus the 56 pt title bar).
-    private static let minimumMapHeight = WindowLayout.minimumContentSize.height - 56
+    /// The map area of the smallest window (760 pt minus the title-bar row).
+    private static let minimumMapHeight = WindowLayout.minimumContentSize.height - WindowChrome.titleBarHeight
 
     private func assertListShowsAPersistentScroller(_ manager: LocationFavoritesManager, tab: SavedTab,
                                                     file: StaticString = #filePath, line: UInt = #line) async {

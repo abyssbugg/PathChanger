@@ -401,7 +401,7 @@ final class DesignSystemContrastTests: XCTestCase {
 final class MountedViewCoverageTests: XCTestCase {
     /// File -> why it is believed unmounted. Each entry is re-proved below; F-26 deleted the old six.
     static let unmounted: [String: String] = [:]
-    static let colourFree = ["Accessibility"]
+    static let colourFree = ["Accessibility", "WindowChrome"]
 
     private func uiFiles() throws -> [String] {
         let folder = UI006.root.appendingPathComponent("PathChanger/UI")

@@ -670,7 +670,7 @@ final class LegacyLocationSemanticsPresentationTests: XCTestCase {
         XCTAssertTrue(content.contains(".init(titleKey: \"location.status.domain.application\""), "a separate application cell")
         XCTAssertTrue(content.contains(".init(titleKey: \"location.status.domain.movement\""), "a separate movement cell")
         XCTAssertFalse(chrome.contains("Circle().fill(Color(hex: 0xE8695E))"))
-        XCTAssertTrue(chrome.contains(".frame(height: 56)"))
+        XCTAssertTrue(chrome.contains(".frame(height: WindowChrome.titleBarHeight)"))
     }
 
     func testNoDeviceChromeDisablesUnavailableActions() throws {

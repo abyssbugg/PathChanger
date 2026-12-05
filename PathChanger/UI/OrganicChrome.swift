@@ -341,6 +341,7 @@ struct OrganicTitleBar: View {
             // The centre group keeps its own width; the flexible sides give way.
             .fixedSize()
             .layoutPriority(1)
+            .recordsMapOverlayFrame("titleBar.centre")
 
             HStack(spacing: 8) {
                 chromeCircleButton(
@@ -357,11 +358,14 @@ struct OrganicTitleBar: View {
                 }
                 .accessibilityIdentifier("chrome.settings")
             }
+            .recordsMapOverlayFrame("titleBar.trailing")
             .frame(maxWidth: .infinity, alignment: .trailing)
             .padding(.trailing, 40)
         }
         .padding(.horizontal, 14)
-        .frame(height: 56)
+        // One line with the window buttons (UX-5): the row is the native title-bar band.
+        .frame(height: WindowChrome.titleBarHeight)
+        .recordsMapOverlayFrame("titleBar")
         .background(Organic.surface)
         .overlay(alignment: .bottom) {
             Rectangle().fill(Organic.neutral400).frame(height: 1)
