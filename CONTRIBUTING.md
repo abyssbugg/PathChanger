@@ -26,9 +26,8 @@
 All PRs trigger automated checks (`.github/workflows/ci.yml`):
 - **Config & Lockfile Validation**: release-config coherence, W1 SwiftPM/Xcode-wrapper lockfile convergence, generated-project parity — all required gates
 - **Build**: Debug + Release configurations via `swift build`
-- **Tests**: `swift test --enable-code-coverage` with `PATHCHANGER_RUN_DEVICE_TESTS=0` (SwiftPM Debug; device tests stay skipped)
 - **Scheme Gate (ReleaseTesting)**: the Xcode scheme's test action under `ReleaseTesting` on the committed project, with device, privileged and managed-runtime tests off. What each gate proves, and what none proves: [docs/test-gates.md](docs/test-gates.md)
-- **Coverage**: `llvm-cov` export to `coverage.lcov` (fails the job on error; no external upload)
+- **Coverage**: not measured in CI at present (the SwiftPM test job was retired by A1); measure locally with `scripts/coverage.sh`
 - **Lint**: `scripts/lint.sh` (SwiftLint against `.swiftlint-baseline.json`, size rules against `.swiftlint-size-ratchet.json`; install and lint failures fail the job)
 - **Security**: secret-pattern scan, `scripts/check-sensitive-data.py` identity gate, entitlements lint (unsandboxed contract enforced)
 
@@ -41,8 +40,8 @@ All PRs trigger automated checks (`.github/workflows/ci.yml`):
 ## Testing Requirements
 
 ### Standards
-- **All tests must pass** — the suite is 60+ XCTest files / ~2000 tests; CI runs `swift test` with device tests disabled
-- **Code coverage** is measured via `scripts/coverage.sh` / CI `llvm-cov` export; there is no enforced percentage threshold — do not claim a coverage number without a fresh measurement
+- **All tests must pass** — the suite is 60+ XCTest files / ~2000 tests; CI runs the app-hosted Scheme Gate (`ReleaseTesting`) with device tests disabled; the SwiftPM job only builds
+- **Code coverage** is measured via `scripts/coverage.sh` ; there is no enforced percentage threshold — do not claim a coverage number without a fresh measurement
 - Add tests for new features/bug fixes; device- and privilege-dependent tests stay opt-in via `PATHCHANGER_RUN_DEVICE_TESTS=1`
 
 ### Running Tests

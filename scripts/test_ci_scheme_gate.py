@@ -71,7 +71,7 @@ def scheme_gate_checks(workflow: str, scheme: str, project: str) -> None:
 
 def docs_checks(doc: str, contributing: str) -> None:
     report(bool(doc), "docs/test-gates.md exists")
-    for phrase in ("Run Unit Tests", "Scheme Gate (ReleaseTesting)", "local FlowDeck gate",
+    for phrase in ("Build (Debug)", "Scheme Gate (ReleaseTesting)", "local FlowDeck gate",
                    "PATHCHANGER_MANAGED_RUNTIME_PRESENT", "No gate here is a device test"):
         report(phrase in doc, f"docs/test-gates.md explains {phrase}")
     report("docs/test-gates.md" in contributing, "CONTRIBUTING.md links docs/test-gates.md")

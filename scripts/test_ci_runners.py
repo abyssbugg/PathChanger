@@ -77,8 +77,24 @@ def repository_checks() -> None:
     report(RUNNER in doc and "Xcode 27.2" in doc, "docs/test-gates.md names the runner and Xcode 27.2")
 
 
+def a1_checks() -> None:
+    """A1 (owner decision 2026-12-05): SwiftPM jobs only build; the app-hosted scheme gate runs
+    the tests. `swift test` runs outside the app (Bundle.main is the xctest tool), so 49
+    resource/localization tests can only fail there."""
+    strip = lambda text: "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
+    ci = strip((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    cci = strip((ROOT / ".circleci/config.yml").read_text(encoding="utf-8"))
+    build = re.search(r"(?ms)^  build:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)", ci)
+    report(bool(build) and "swift test" not in build.group(1), "ci.yml build job does not run swift test")
+    report(bool(build) and "swift build -c debug" in build.group(1) and "swift build -c release" in build.group(1),
+           "ci.yml build job still builds Debug and Release")
+    job = re.search(r"(?ms)^  build-test:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|^workflows:|\Z)", cci)
+    report(bool(job) and "swift test" not in job.group(1), "CircleCI build-test job does not run swift test")
+    report("xcodebuild test" in ci and "xcodebuild test" in cci, "both CIs run the app-hosted scheme gate")
+
+
 def main() -> int:
-    for section in (self_tests, repository_checks):
+    for section in (self_tests, repository_checks, a1_checks):
         try:
             section()
         except Exception as error:  # a crash is a failure, never a skip

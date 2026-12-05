@@ -126,30 +126,16 @@ jobs:
         set -euo pipefail
         swift build -c release
 
-    - name: Run Unit Tests
-      timeout-minutes: 20
-      env:
-        PATHCHANGER_RUN_DEVICE_TESTS: "0"
-      run: |
-        set -euo pipefail
-        swift test --enable-code-coverage
-
+    # A1 (owner decision 2026-12-05): this SwiftPM job only builds. `swift test` runs
+    # outside the app (Bundle.main is the xctest tool), so resource, localization and
+    # layout tests cannot pass there; the app-hosted Scheme Gate below runs the suite.
     # build-app-bundle.sh is deliberately not invoked here: it is fail-closed now, but it
     # builds and signs the release bundle, which only the two release workflows do, both
-    # under REQUIRE_PRODUCTION_SIGNING=1 with a Developer ID identity (release.yml publishes;
-    # release-validation.yml is the manual validation drill); agents never run it
+    # under REQUIRE_PRODUCTION_SIGNING=1 with a Developer ID identity; agents never run it
     # (CLAUDE.md §10), so CI does not enforce a bundle path.
-    # F-22: coverage generation failure now fails the job (the || true is gone).
-    - name: Generate Coverage Report
-      run: |
-        set -euo pipefail
-        xcrun llvm-cov export \
-          .build/debug/PathChangerPackageTests.xctest/Contents/MacOS/PathChangerPackageTests \
-          -instr-profile=.build/debug/codecov/default.profdata \
-          -format=lcov > coverage.lcov
 
   # P1-4: the Xcode scheme's test action under ReleaseTesting, the configuration the
-  # local FlowDeck gate runs (SwiftPM's `swift test` above builds Debug). Owner decision
+  # local FlowDeck gate runs (the SwiftPM job above only builds). Owner decision
   # 2026-12-01: xcodebuild is allowed inside GitHub workflows because FlowDeck is not
   # available on runners; the FlowDeck-only rule still binds every local agent command.
   # It builds the committed PathChanger.xcodeproj as-is (never regenerated here), after
