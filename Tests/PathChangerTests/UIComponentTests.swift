@@ -1284,8 +1284,8 @@ final class MapPreferenceSharingTests: XCTestCase {
         let settings = try Self.source("OrganicSettingsSheet.swift")
         XCTAssertFalse(settings.contains("\"Basemap\""))
         XCTAssertFalse(settings.contains("showStreetLabels"))
-        let oldWindow = try Self.source("SettingsView.swift")
-        XCTAssertFalse(oldWindow.contains("defaultMapStyle"))
+        let movedSections = try Self.source("SettingsPanelSections.swift")
+        XCTAssertFalse(movedSections.contains("defaultMapStyle"))
     }
 
     /// Satellite imagery has no traffic or place layers: Settings says why the switch is off.

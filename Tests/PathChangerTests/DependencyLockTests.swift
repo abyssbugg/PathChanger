@@ -160,7 +160,7 @@ final class DependencyLockTests: XCTestCase {
             "PathChanger/Device/DevLocationBridge.swift",
             "PathChanger/UI/ErrorDialogView.swift",
             "PathChanger/UI/OnboardingView.swift",
-            "PathChanger/UI/SettingsView.swift",
+            "PathChanger/UI/SettingsPanelSections.swift",
             "PathChanger/UI/DiagnosticsView.swift",
         ]
         for path in paths {

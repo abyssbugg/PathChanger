@@ -11,7 +11,7 @@ import SwiftUI
 import AppKit
 @testable import PathChanger
 
-// MARK: - UI-002/UI-003: overflow shows a persistent scroller; the Settings window fits
+// MARK: - UI-002/UI-003: overflow shows a persistent scroller; the Settings panel fits
 
 /// Scroll views whose content is taller than the visible area.
 @MainActor
@@ -124,17 +124,29 @@ final class PersistentScrollCueTests: XCTestCase {
         assertPersistentScroller(in: root, "Settings panel")
     }
 
-    /// The Settings window opens at its content's ideal height; it must fit the app's own
-    /// minimum window height (it asked for 1494 pt on 1cd6de9).
-    func testTheSettingsWindowIdealHeightFitsTheMinimumWindowHeight() {
+    /// UX-4: the Settings window is gone (it asked for 1494 pt on 1cd6de9, UI-003). ⌘, sets
+    /// `isSettingsPanelShown`; the window then shows the panel inside the minimum window.
+    func testTheSettingsFlagShowsThePanelInsideTheMinimumWindow() async {
         let state = makeState(mode: .teleport, stopCount: 0)
-        let hosting = NSHostingView(rootView: SettingsView()
+        MapOverlayFrames.frames = [:]
+        let window = ContentView(initialState: ContentViewInitialState(mode: .teleport, cardOpen: false))
             .environmentObject(state)
-            .defaultAppStorage(AppPreferences.store))
-        let ideal = hosting.fittingSize
-        XCTAssertTrue(ideal.width > 0 && ideal.height > 0, "harness: the Settings content was measured (\(ideal))")
-        XCTAssertLessThanOrEqual(ideal.height, WindowLayout.minimumContentSize.height,
-                                 "the Settings window's ideal height \(ideal.height) must fit the minimum window height")
+            .environmentObject(TunneldManager.shared)
+        let size = WindowLayout.minimumContentSize
+        let root = await host(window, size: size)
+        XCTAssertNil(MapOverlayFrames.frames["settingsPanel"], "harness: the panel starts closed")
+        state.isSettingsPanelShown = true
+        for _ in 0..<10 {
+            root.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            await Task.yield()
+        }
+        let panel = MapOverlayFrames.frames["settingsPanel"] ?? .null
+        XCTAssertFalse(panel.isNull, "the flag ⌘, sets shows the panel")
+        let margin = OrganicSettingsSheet.windowMargin
+        XCTAssertTrue(panel.isNull || panel.height <= size.height - 2 * margin + 0.5,
+                      "the panel \(panel) fits the minimum window less its margins")
+        XCTAssertTrue(state.isSettingsPanelShown, "the window keeps the flag set while the panel is shown")
     }
 }
 

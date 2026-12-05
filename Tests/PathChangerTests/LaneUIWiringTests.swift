@@ -195,8 +195,10 @@ final class MountedUIHonestyTests: XCTestCase {
     /// Settings with no consumer must not pretend to work: the auto-refresh toggle and
     /// interval picker controlled nothing (DeviceManager's refresh is fixed at 120 s),
     /// and "Tunnel Start Timeout" wrote a setting nothing reads.
-    func testTheSettingsWindowDropsControlsThatControlledNothing() throws {
-        let settings = try Self.source("PathChanger/UI/SettingsView.swift")
+    /// UX-4: the window is gone; its controls moved to the panel, still without the dead ones.
+    func testTheSettingsPanelDropsControlsThatControlledNothing() throws {
+        let settings = try Self.source("PathChanger/UI/OrganicSettingsSheet.swift")
+            + Self.source("PathChanger/UI/SettingsPanelSections.swift")
         XCTAssertFalse(settings.contains("autoRefreshDevices"),
                        "the auto-refresh toggle had no consumer")
         XCTAssertFalse(settings.contains("refreshInterval"),
@@ -217,14 +219,15 @@ final class MountedUIHonestyTests: XCTestCase {
                        "the dead toggle's label is gone")
     }
 
-    /// The Settings window's shortcut list must only name shortcuts that exist.
-    func testTheSettingsWindowListsOnlyRealShortcuts() throws {
-        let settings = try Self.source("PathChanger/UI/SettingsView.swift")
-        XCTAssertFalse(settings.contains("Toggle sidebar"),
+    /// The Settings panel's shortcut list must only name shortcuts that exist (UX-4: the list
+    /// is `AppShortcut`, which the menus attach; see SettingsMergeTests).
+    func testTheSettingsPanelListsOnlyRealShortcuts() throws {
+        let strings = try Self.source("PathChanger/Resources/en.lproj/Localizable.strings")
+        XCTAssertFalse(strings.contains("Toggle sidebar"),
                        "there is no sidebar and no ⌘⇧S shortcut")
-        XCTAssertFalse(settings.contains("Increase simulation speed"),
+        XCTAssertFalse(strings.contains("Increase simulation speed"),
                        "no ⌘⌥↑/↓ speed shortcuts exist")
-        XCTAssertTrue(settings.contains("⌘L"), "real shortcuts stay listed")
+        XCTAssertEqual(AppShortcut.setLocation.symbol, "⌘L", "real shortcuts stay listed")
     }
 
     /// Help links point at the real repository, not a stale org or a wiki that never
@@ -240,8 +243,8 @@ final class MountedUIHonestyTests: XCTestCase {
                       "help links name the real repository")
     }
 
-    func testTheSettingsWindowDocumentationLinkNamesPathChanger() throws {
-        let settings = try Self.source("PathChanger/UI/SettingsView.swift")
+    func testTheSettingsPanelDocumentationLinkNamesPathChanger() throws {
+        let settings = try Self.source("PathChanger/UI/SettingsPanelSections.swift")
         XCTAssertFalse(settings.contains("doronz88/pymobiledevice3"),
                        "the Documentation link must not point at the dependency repo")
         XCTAssertTrue(settings.contains("github.com/abyssbugg/PathChanger"))
@@ -319,5 +322,256 @@ final class AccessibilityStubRemovalTests: XCTestCase {
         let toast = Toast(type: .success, message: "Lane wiring check")
         manager.show(toast)
         XCTAssertEqual(announced, [toast])
+    }
+}
+
+// MARK: - UX-4 (D-UX5): the Settings window is merged into the in-window panel
+
+/// Source checks for the merge; they read the files, so they fail on assertions before it.
+final class SettingsMergeSourceTests: XCTestCase {
+    private static let root = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+
+    /// A missing file reads as empty, so a check on it fails on its assertion.
+    private static func source(_ relativePath: String) -> String {
+        (try? String(contentsOf: root.appendingPathComponent(relativePath), encoding: .utf8)) ?? ""
+    }
+
+    private static func block(_ text: String, after marker: String, lines count: Int) -> String {
+        guard let start = text.range(of: marker) else { return "" }
+        return text[start.lowerBound...].split(separator: "\n", omittingEmptySubsequences: false)
+            .prefix(count).joined(separator: "\n")
+    }
+
+    func testThereIsNoSettingsSceneSettingsViewOrSettingsLink() throws {
+        let app = Self.source("PathChanger/PathChangerApp.swift")
+        XCTAssertFalse(app.isEmpty, "harness: the app source was read")
+        XCTAssertNil(app.range(of: #"(?m)^\s*Settings\s*\{"#, options: .regularExpression), "no separate Settings scene")
+        XCTAssertFalse(app.contains("SettingsView("), "the old window is not mounted")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: Self.root.appendingPathComponent("PathChanger/UI/SettingsView.swift").path))
+        let files = try FileManager.default.subpathsOfDirectory(atPath: Self.root.appendingPathComponent("PathChanger").path)
+            .filter { $0.hasSuffix(".swift") }
+        XCTAssertGreaterThan(files.count, 40, "harness: the app sources were listed")
+        let linking = files.filter { Self.source("PathChanger/" + $0).contains("SettingsLink") }
+        XCTAssertEqual(linking, [], "nothing links the removed Settings window")
+    }
+
+    /// The app menu's Settings… (⌘,) shows the panel; it stays enabled while the panel is shown.
+    func testCommandCommaShowsTheSettingsPanel() {
+        let command = Self.block(Self.source("PathChanger/PathChangerApp.swift"), after: "CommandGroup(replacing: .appSettings)", lines: 6)
+        XCTAssertTrue(command.contains("appState.isSettingsPanelShown = true"), "⌘, sets the panel flag")
+        XCTAssertTrue(command.contains(".appShortcut(.openSettings)"), "Settings… carries ⌘,")
+        XCTAssertFalse(command.contains(".disabled("), "⌘, is not switched off behind the panel")
+        XCTAssertTrue(Self.source("PathChanger/UI/ContentView.swift").contains(".mirrorsSettingsPanel($showSettings, flag: $appState.isSettingsPanelShown)"), "the window mirrors the flag")
+        let sync = Self.block(Self.source("PathChanger/UI/SettingsPanelSections.swift"), after: "func mirrorsSettingsPanel(", lines: 7)
+        XCTAssertTrue(sync.contains("flag.wrappedValue = isShown"), "the panel reports that it is shown")
+        XCTAssertTrue(sync.contains("if isShown != shown.wrappedValue { shown.wrappedValue = isShown }"), "the window shows the panel when the flag is set")
+    }
+
+    /// The menus attach every shortcut through `AppShortcut`, the list the panel shows.
+    func testTheMenusAttachEveryShortcutThroughTheListedSet() {
+        let app = Self.source("PathChanger/PathChangerApp.swift")
+        XCTAssertFalse(app.contains(".keyboardShortcut("), "no shortcut outside the listed set")
+        for name in ["setLocation", "clearLocation", "refreshDevices", "startSimulation", "pauseSimulation", "stopSimulation", "openSettings"] {
+            XCTAssertEqual(app.components(separatedBy: ".appShortcut(.\(name))").count - 1, 1, "\(name) is attached once")
+        }
+        XCTAssertTrue(Self.source("PathChanger/UI/SettingsPanelSections.swift").contains("ForEach(AppShortcut.allCases"), "the panel lists the attached set")
+    }
+
+    /// The panel's tunnel buttons go through the old window's paths (UX-4: same methods).
+    func testThePanelTunnelActionsForwardToTheOldWindowPaths() {
+        let sections = Self.source("PathChanger/UI/SettingsPanelSections.swift")
+        let adapter = Self.block(sections, after: "struct AppSettingsTunnelActions", lines: 9)
+        for line in [
+            "var requiresLocationQuitDecision: Bool { appState.requiresLocationQuitDecision }",
+            "func stopTunnel() { tunnel.stopTunnel() }",
+            "func stopTunnelReconnect() { appState.stopTunnelReconnect() }",
+            "func reconnectTunnel() async { await appState.reconnectTunnel() }",
+            "func startSelectedTunnel() async { await appState.startSelectedTunnel() }"
+        ] {
+            XCTAssertTrue(adapter.contains(line), "adapter forwards: \(line)")
+        }
+        XCTAssertTrue(sections.contains("control.press(tunnelControlActions) == .confirmStop"), "the button presses through the model")
+        XCTAssertTrue(sections.contains("SettingsTunnelControl.confirmStop(tunnelControlActions)"), "the confirmation stops through the model")
+    }
+
+    /// About reads the bundle and names the supported iOS; nothing hard-codes a version.
+    func testAboutReadsTheBundleAndSaysIOS17OrLater() {
+        let sections = Self.source("PathChanger/UI/SettingsPanelSections.swift")
+        XCTAssertTrue(sections.contains("\"CFBundleShortVersionString\""))
+        XCTAssertTrue(sections.contains("\"CFBundleVersion\""))
+        XCTAssertTrue(sections.contains("Text(AppVersionInfo.current.display)"), "the About row shows the bundle's version")
+        XCTAssertFalse(sections.contains("1.0.0"), "no hard-coded version")
+        XCTAssertTrue(sections.contains("github.com/abyssbugg/PathChanger"), "the Documentation link")
+        let english = Self.source("PathChanger/Resources/en.lproj/Localizable.strings")
+        XCTAssertTrue(english.contains("\"settingsPanel.iosSupport.value\" = \"iOS 17 or later\";"))
+        XCTAssertFalse(Self.source("PathChanger/UI/OrganicSettingsSheet.swift").contains("iOS 15"))
+    }
+
+    /// Every key the panel reads exists in English and Japanese, and the Japanese is translated.
+    func testEveryPanelKeyIsLocalizedInEnglishAndJapanese() throws {
+        let helper = Self.source("PathChanger/Core/LocalizationHelper.swift")
+        let pattern = try NSRegularExpression(pattern: #"NSLocalizedString\("(settingsPanel\.[A-Za-z.]+)""#)
+        let keys = pattern.matches(in: helper, range: NSRange(helper.startIndex..., in: helper))
+            .compactMap { Range($0.range(at: 1), in: helper).map { String(helper[$0]) } }
+        XCTAssertGreaterThanOrEqual(keys.count, 30, "harness: the panel keys were found")
+        let english = Self.source("PathChanger/Resources/en.lproj/Localizable.strings")
+        let japanese = Self.source("PathChanger/Resources/ja.lproj/Localizable.strings")
+        var problems: [String] = []
+        for key in keys {
+            let inEnglish = Self.value(of: key, in: english), inJapanese = Self.value(of: key, in: japanese)
+            if inEnglish == nil || inJapanese == nil || inEnglish == inJapanese { problems.append(key) }
+        }
+        XCTAssertEqual(problems, [], "keys missing in en or ja, or not translated")
+    }
+
+    private static func value(of key: String, in strings: String) -> String? {
+        guard let line = strings.split(separator: "\n").first(where: { $0.hasPrefix("\"\(key)\" = ") }) else { return nil }
+        return String(line.dropFirst(key.count + 5))
+    }
+}
+
+// MARK: - Settings panel tunnel button, About and shortcuts (UX-4) as values
+
+/// Records which call the panel's tunnel button made.
+@MainActor
+private final class RecordingTunnelActions: SettingsTunnelActions {
+    var requiresLocationQuitDecision = false
+    private(set) var calls: [String] = []
+    var asyncCall: XCTestExpectation?
+
+    func stopTunnel() { calls.append("stopTunnel") }
+    func stopTunnelReconnect() { calls.append("stopTunnelReconnect") }
+    func reconnectTunnel() async {
+        calls.append("reconnectTunnel")
+        asyncCall?.fulfill()
+    }
+    func startSelectedTunnel() async {
+        calls.append("startSelectedTunnel")
+        asyncCall?.fulfill()
+    }
+}
+
+@MainActor
+final class SettingsTunnelControlTests: XCTestCase {
+    /// The removed window's order: running wins, then reconnecting, starting, error, else Start.
+    func testTheButtonFollowsTheRemovedWindowsOrder() {
+        typealias Control = SettingsTunnelControl
+        XCTAssertEqual(Control.resolve(isRunning: true, isAutoReconnecting: true, isStarting: true, isError: true), .stop)
+        XCTAssertEqual(Control.resolve(isRunning: false, isAutoReconnecting: true, isStarting: true, isError: true), .stopReconnecting)
+        XCTAssertEqual(Control.resolve(isRunning: false, isAutoReconnecting: false, isStarting: true, isError: true), .starting)
+        XCTAssertEqual(Control.resolve(isRunning: false, isAutoReconnecting: false, isStarting: false, isError: true), .reconnect)
+        XCTAssertEqual(Control.resolve(isRunning: false, isAutoReconnecting: false, isStarting: false, isError: false), .start)
+    }
+
+    func testStopStopsTheTunnelWhenNoLocationIsHeld() {
+        let actions = RecordingTunnelActions()
+        XCTAssertEqual(SettingsTunnelControl.stop.press(actions), .done)
+        XCTAssertEqual(actions.calls, ["stopTunnel"])
+    }
+
+    /// With a location held, Stop asks first and calls nothing; the confirmation then stops.
+    func testStopAsksFirstWhileALocationIsHeld() {
+        let actions = RecordingTunnelActions()
+        actions.requiresLocationQuitDecision = true
+        XCTAssertEqual(SettingsTunnelControl.stop.press(actions), .confirmStop)
+        XCTAssertEqual(actions.calls, [], "nothing is stopped before the user confirms")
+        SettingsTunnelControl.confirmStop(actions)
+        XCTAssertEqual(actions.calls, ["stopTunnel"])
+    }
+
+    func testStopReconnectingStopsOnlyTheReconnect() {
+        let actions = RecordingTunnelActions()
+        XCTAssertEqual(SettingsTunnelControl.stopReconnecting.press(actions), .done)
+        XCTAssertEqual(actions.calls, ["stopTunnelReconnect"])
+    }
+
+    func testStartingDoesNothing() {
+        let actions = RecordingTunnelActions()
+        XCTAssertEqual(SettingsTunnelControl.starting.press(actions), .done)
+        XCTAssertEqual(actions.calls, [])
+    }
+
+    func testReconnectCallsAppStateReconnect() async {
+        let actions = RecordingTunnelActions()
+        let called = expectation(description: "reconnect")
+        actions.asyncCall = called
+        XCTAssertEqual(SettingsTunnelControl.reconnect.press(actions), .done)
+        await fulfillment(of: [called], timeout: 2)
+        XCTAssertEqual(actions.calls, ["reconnectTunnel"])
+    }
+
+    func testStartCallsAppStateStartSelectedTunnel() async {
+        let actions = RecordingTunnelActions()
+        let called = expectation(description: "start")
+        actions.asyncCall = called
+        XCTAssertEqual(SettingsTunnelControl.start.press(actions), .done)
+        await fulfillment(of: [called], timeout: 2)
+        XCTAssertEqual(actions.calls, ["startSelectedTunnel"])
+    }
+
+    /// The panel only shows Start when the tunnel is not running.
+    func testStartIsNeverShownWhileTheTunnelRuns() {
+        for reconnecting in [false, true] {
+            for starting in [false, true] {
+                for failed in [false, true] {
+                    let control = SettingsTunnelControl.resolve(
+                        isRunning: true, isAutoReconnecting: reconnecting, isStarting: starting, isError: failed)
+                    XCTAssertEqual(control, .stop)
+                }
+            }
+        }
+    }
+}
+
+final class AppVersionInfoTests: XCTestCase {
+    func testVersionAndBuildComeFromTheDictionary() {
+        let info = AppVersionInfo(infoDictionary: ["CFBundleShortVersionString": "9.8.7", "CFBundleVersion": "654"])
+        XCTAssertEqual(info.display, String(format: L10n.SettingsPanel.versionAndBuild, "9.8.7", "654"))
+        XCTAssertTrue(info.display.contains("9.8.7"))
+        XCTAssertTrue(info.display.contains("654"))
+    }
+
+    func testAVersionWithoutABuildShowsTheVersion() {
+        XCTAssertEqual(AppVersionInfo(infoDictionary: ["CFBundleShortVersionString": "2.0"]).display, "2.0")
+    }
+
+    func testNoDictionaryReadsUnknown() {
+        XCTAssertEqual(AppVersionInfo(infoDictionary: nil).display, L10n.SettingsPanel.unknownVersion)
+    }
+
+    func testCurrentReadsTheMainBundle() {
+        let bundle = Bundle.main.infoDictionary
+        XCTAssertEqual(AppVersionInfo.current, AppVersionInfo(infoDictionary: bundle))
+        XCTAssertEqual(AppVersionInfo.current.version, bundle?["CFBundleShortVersionString"] as? String)
+        XCTAssertEqual(AppVersionInfo.current.build, bundle?["CFBundleVersion"] as? String)
+        XCTAssertNotNil(AppVersionInfo.documentationURL)
+    }
+}
+
+final class AppShortcutListTests: XCTestCase {
+    private static let root = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+
+    /// Each listed shortcut is attached exactly once in the menu commands, so the panel
+    /// can never list a shortcut that does nothing.
+    func testEveryListedShortcutIsAttachedExactlyOnce() throws {
+        let app = try String(contentsOf: Self.root.appendingPathComponent("PathChanger/PathChangerApp.swift"), encoding: .utf8)
+        for shortcut in AppShortcut.allCases {
+            let uses = app.components(separatedBy: ".appShortcut(.\(shortcut.rawValue))").count - 1
+            XCTAssertEqual(uses, 1, "\(shortcut.rawValue) is attached \(uses) times")
+        }
+        XCTAssertEqual(app.components(separatedBy: ".appShortcut(").count - 1, AppShortcut.allCases.count, "no attachment outside the list")
+    }
+
+    func testTheSymbolsMatchTheMenu() {
+        XCTAssertEqual(AppShortcut.setLocation.symbol, "⌘L")
+        XCTAssertEqual(AppShortcut.clearLocation.symbol, "⌘K")
+        XCTAssertEqual(AppShortcut.refreshDevices.symbol, "⌘R")
+        XCTAssertEqual(AppShortcut.pauseSimulation.symbol, "⌘P")
+        XCTAssertEqual(AppShortcut.stopSimulation.symbol, "⌘⎋")
+        XCTAssertEqual(AppShortcut.openSettings.symbol, "⌘,")
+        XCTAssertEqual(AppShortcut.startSimulation.symbol, "⌘" + L10n.SettingsPanel.spaceKey)
+        XCTAssertTrue(AppShortcut.allCases.allSatisfy { $0.modifiers == .command })
     }
 }

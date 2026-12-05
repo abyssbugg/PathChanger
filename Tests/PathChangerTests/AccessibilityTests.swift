@@ -239,7 +239,7 @@ final class DesignSystemContrastTests: XCTestCase {
     static let organicFiles = [
         "ContentView", "ModeContextCard", "OrganicChrome", "OrganicSettingsSheet", "SavedPlacesCard",
         "OrganicSlider", "JoystickControlView", "JoystickReadout", "StopTravelCardText", "SimulationView",
-        "DesignSystem"
+        "DesignSystem", "SettingsPanelSections"
     ].map { "PathChanger/UI/\($0).swift" }
     private static let mapOverlayFiles: Set<String> = ["PathChanger/UI/SimulationView.swift", "PathChanger/UI/JoystickControlView.swift"]
     private static let cardSurfaces = ["bg", "surface", "neutral100", "neutral200"]
@@ -335,7 +335,7 @@ final class DesignSystemContrastTests: XCTestCase {
 
     /// Files drawn on system backgrounds; ErrorDialogView (ContentView error sheet) and ToastView
     /// (`.withToasts()` in ContentView) are mounted too (UI-006b).
-    static let systemFiles = ["SettingsView", "OnboardingView", "DiagnosticsView", "DependencyErrorView",
+    static let systemFiles = ["OnboardingView", "DiagnosticsView", "DependencyErrorView",
                               "ErrorDialogView", "ToastView"]
         .map { "PathChanger/UI/\($0).swift" }
 

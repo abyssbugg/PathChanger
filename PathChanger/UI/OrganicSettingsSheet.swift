@@ -42,6 +42,10 @@ struct OrganicSettingsSheet: View {
     @AppStorage(MapLayerConfiguration.elevationKey) private var mapElevation3D: Bool = false
     @AppStorage(MapLayerConfiguration.trafficKey) private var mapShowsTraffic: Bool = false
     @AppStorage(MapLayerConfiguration.placesKey) private var mapShowsPlaces: Bool = true
+    // The sections moved from the removed Settings window (UX-4) read these.
+    @ObservedObject var appSettings = AppSettings.shared
+    @State var confirmTunnelStop = false
+    @State var showDiagnostics = false
 
     // MARK: Placement
 
@@ -90,7 +94,11 @@ struct OrganicSettingsSheet: View {
                         movementSection
                         mapSection
                         savedDataSection
-                        moreSettings
+                        tunnelSection
+                        advancedSection
+                        shortcutsSection
+                        troubleshootingSection
+                        aboutSection
                     }
                     .padding(20)
                 }
@@ -109,6 +117,7 @@ struct OrganicSettingsSheet: View {
         .accessibilityAddTraits(.isModal)
         .accessibilityLabel("Settings")
         .accessibilityIdentifier("settings.panel")
+        .recordsMapOverlayFrame("settingsPanel")
     }
 
     private var header: some View {
@@ -287,29 +296,14 @@ struct OrganicSettingsSheet: View {
         }
     }
 
-    /// The tunnel mode, diagnostics and the rest live in the app's Settings window.
-    private var moreSettings: some View {
-        HStack(spacing: 10) {
-            Text("Tunnel mode, diagnostics and keyboard shortcuts are in the Settings window.")
-                .font(Organic.body(11.5))
-                .foregroundStyle(Organic.neutral700)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 8)
-            SettingsLink {
-                Text("Open Settings window…")
-            }
-            .buttonStyle(OrganicOutlineButtonStyle(tone: .neutral))
-        }
-    }
-
     // MARK: Building blocks
 
-    private var divider: some View {
+    var divider: some View {
         Rectangle().fill(Organic.neutral300).frame(height: 1).padding(.leading, 14).accessibilityHidden(true)
     }
 
     /// A titled group of rows on one panel, with an optional note under it.
-    private func section(_ title: String, footnote: String? = nil, @ViewBuilder content: () -> some View) -> some View {
+    func section(_ title: String, footnote: String? = nil, @ViewBuilder content: () -> some View) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title)
                 .font(Organic.body(13, weight: .bold))
@@ -334,7 +328,7 @@ struct OrganicSettingsSheet: View {
         }
     }
 
-    private func row(_ title: String, _ subtitle: String?, @ViewBuilder trailing: () -> some View) -> some View {
+    func row(_ title: String, _ subtitle: String?, @ViewBuilder trailing: () -> some View) -> some View {
         HStack(spacing: 14) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)

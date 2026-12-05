@@ -294,6 +294,11 @@ struct PathChangerApp: App {
         .windowStyle(.hiddenTitleBar)
         .commands {
             CommandGroup(replacing: .newItem) {}
+            // The app menu's Settings… shows the in-window panel (UX-4); there is no Settings window.
+            CommandGroup(replacing: .appSettings) {
+                Button(L10n.SettingsPanel.menuItem) { appState.isSettingsPanelShown = true }
+                    .appShortcut(.openSettings)
+            }
 
             // Check for Updates menu item (in App menu after About)
             CommandGroup(after: .appInfo) {
@@ -306,7 +311,7 @@ struct PathChangerApp: App {
                 Button("Set Location...") {
                     appState.showLocationInput = true
                 }
-                .keyboardShortcut("l", modifiers: .command)
+                .appShortcut(.setLocation)
                 .disabled(!appState.acceptsWindowShortcuts)
 
                 Button("Clear Location") {
@@ -314,7 +319,7 @@ struct PathChangerApp: App {
                         await appState.clearLocation()
                     }
                 }
-                .keyboardShortcut("k", modifiers: .command)
+                .appShortcut(.clearLocation)
                 .disabled(!appState.acceptsWindowShortcuts)
 
                 Divider()
@@ -324,7 +329,7 @@ struct PathChangerApp: App {
                         await appState.refreshDevices()
                     }
                 }
-                .keyboardShortcut("r", modifiers: .command)
+                .appShortcut(.refreshDevices)
                 .disabled(!appState.acceptsWindowShortcuts)
             }
 
@@ -332,19 +337,19 @@ struct PathChangerApp: App {
                 Button("Start Simulation") {
                     Task { await appState.startSimulation() }
                 }
-                .keyboardShortcut(.space, modifiers: .command)
+                .appShortcut(.startSimulation)
                 .disabled(!appState.canStartSimulation || !appState.acceptsWindowShortcuts)
 
                 Button("Pause Simulation") {
                     appState.pauseSimulation()
                 }
-                .keyboardShortcut("p", modifiers: .command)
+                .appShortcut(.pauseSimulation)
                 .disabled(!appState.isSimulating || !appState.acceptsWindowShortcuts)
 
                 Button("Stop Simulation") {
                     Task { await appState.stopSimulation() }
                 }
-                .keyboardShortcut(.escape, modifiers: .command)
+                .appShortcut(.stopSimulation)
                 .disabled(!appState.isSimulating || !appState.acceptsWindowShortcuts)
 
                 Divider()
@@ -357,12 +362,6 @@ struct PathChangerApp: App {
                     }
                 }
             }
-        }
-
-        Settings {
-            SettingsView()
-                .environmentObject(appState)
-                .defaultAppStorage(AppPreferences.store)
         }
     }
 

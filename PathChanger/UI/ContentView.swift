@@ -504,9 +504,7 @@ struct ContentView: View {
             syncCoordFields()
             coachOpen = !dismissedCoach && initialState == .standard
         }
-        .onChange(of: showSettings) { _, shown in
-            appState.isSettingsPanelShown = shown
-        }
+        .mirrorsSettingsPanel($showSettings, flag: $appState.isSettingsPanelShown)
         .onDisappear { appState.isSettingsPanelShown = false }
         .onChange(of: selectedMode) { oldMode, newMode in
             if newMode != .settings {
