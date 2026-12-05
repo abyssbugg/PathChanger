@@ -193,9 +193,9 @@ final class PythonPathResolverTests: XCTestCase {
         XCTAssertTrue(path.hasPrefix("/"), "Python path should be absolute")
     }
 
-    func testIsAvailable() {
-        // On most macOS systems, Python 3 should be available
-        // This test may fail on systems without Python 3 installed
+    func testIsAvailable() throws {
+        // CI-TESTS: the managed runtime is installed on the owner's Mac, not on a CI host.
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled("Asserts that the managed Python runtime is installed.")
         XCTAssertTrue(PythonPathResolver.isAvailable, "Python 3 should be available on this system")
     }
 

@@ -157,6 +157,25 @@ private enum UI006 {
         return out
     }
 
+    /// CI-TESTS: the system backgrounds the status colours sit on, as macOS 27 resolves them in Aqua and
+    /// Dark Aqua (sRGB, measured 2026-12-05). The contrast check uses these fixed values because a host
+    /// may not honour a drawing appearance (the CircleCI host resolved Aqua as dark);
+    /// `testTheReferenceBackgroundsMatchTheSystem` keeps them in step with a host that does.
+    struct ReferenceBackground {
+        let name: String, color: NSColor, light: UInt, dark: UInt
+    }
+
+    static let referenceBackgrounds = [
+        ReferenceBackground(name: "windowBackgroundColor", color: .windowBackgroundColor, light: 0xFFFFFF, dark: 0x1E1E1E),
+        ReferenceBackground(name: "controlBackgroundColor", color: .controlBackgroundColor, light: 0xFFFFFF, dark: 0x1E1E1E),
+        ReferenceBackground(name: "underPageBackgroundColor", color: .underPageBackgroundColor, light: 0xF6F6F6, dark: 0x282828)
+    ]
+
+    /// Whether this host resolves a dynamic colour for the requested drawing appearance.
+    static var hostResolvesDrawingAppearances: Bool {
+        luminance(resolved(.windowBackgroundColor, dark: false)) > luminance(resolved(.windowBackgroundColor, dark: true)) + 0.3
+    }
+
     static func luminance(_ color: [Double]) -> Double {
         func channel(_ value: Double) -> Double {
             value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
@@ -386,13 +405,30 @@ final class DesignSystemContrastTests: XCTestCase {
         for token in ["statusGreen", "statusOrange", "statusRed", "statusBlue", "statusYellow"] {
             for dark in [false, true] {
                 guard let ink = colour(token, table, dark: dark) else { failures.append("Organic.\(token) missing"); break }
-                for background in [NSColor.windowBackgroundColor, .controlBackgroundColor, .underPageBackgroundColor] {
-                    let ratio = UI006.ratio(ink, UI006.resolved(background, dark: dark))
+                for background in UI006.referenceBackgrounds {
+                    let ratio = UI006.ratio(ink, UI006.rgb(dark ? background.dark : background.light))
                     if ratio < 4.5 { failures.append(String(format: "%@ (%@) %.2f", token, dark ? "dark" : "light", ratio)) }
                 }
             }
         }
         XCTAssertEqual(failures, [], "status colours below 4.5:1:\n" + failures.joined(separator: "\n"))
+    }
+
+    /// CI-TESTS: the fixed backgrounds above match what this macOS draws, where the host honours an appearance.
+    func testTheReferenceBackgroundsMatchTheSystem() throws {
+        let light = UI006.resolved(.windowBackgroundColor, dark: false), dark = UI006.resolved(.windowBackgroundColor, dark: true)
+        try XCTSkipUnless(UI006.hostResolvesDrawingAppearances,
+                          "This host does not resolve a drawing appearance: window background Aqua \(light), Dark Aqua \(dark)")
+        for background in UI006.referenceBackgrounds {
+            for isDark in [false, true] {
+                let expected = UI006.rgb(isDark ? background.dark : background.light)
+                let actual = UI006.resolved(background.color, dark: isDark)
+                for channel in 0..<3 {
+                    XCTAssertEqual(actual[channel], expected[channel], accuracy: 0.01,
+                                   "\(background.name) \(isDark ? "dark" : "light") channel \(channel)")
+                }
+            }
+        }
     }
 }
 
