@@ -178,6 +178,14 @@ enum L10n {
     }
 
     // MARK: - Settings panel sections moved from the removed Settings window (UX-4)
+    /// The Diagnostics sheet's tunnel endpoint block (UX-4b).
+    enum Diagnostics {
+        static var tunnelEndpoint: String { NSLocalizedString("diagnostics.tunnelEndpoint", comment: "Diagnostics heading") }
+        static var tunnelAddress: String { NSLocalizedString("diagnostics.tunnelAddress", comment: "Diagnostics: RSD address, %@ is the address") }
+        static var tunnelPort: String { NSLocalizedString("diagnostics.tunnelPort", comment: "Diagnostics: RSD port, %@ is the port number") }
+        static var tunnelInterface: String { NSLocalizedString("diagnostics.tunnelInterface", comment: "Diagnostics: network interface, %@ is its name") }
+    }
+
     enum SettingsPanel {
         static var tunnel: String { NSLocalizedString("settingsPanel.tunnel", comment: "Settings panel") }
         static var tunnelStatus: String { NSLocalizedString("settingsPanel.tunnel.status", comment: "Settings panel") }

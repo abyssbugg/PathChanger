@@ -39,9 +39,26 @@ struct DiagnosticResult: Identifiable {
     }
 }
 
+/// The tunnel endpoint the removed Settings window listed, as read-only localized lines
+/// (UX-4b). The port is written without digit grouping so it reads as the real number.
+struct TunnelEndpointLines: Equatable {
+    let address: String
+    let port: String
+    let interface: String?
+
+    init?(_ info: TunnelInfo?) {
+        guard let info else { return nil }
+        address = String(format: L10n.Diagnostics.tunnelAddress, info.rsdAddress)
+        port = String(format: L10n.Diagnostics.tunnelPort, String(info.rsdPort))
+        interface = info.interface.map { String(format: L10n.Diagnostics.tunnelInterface, $0) }
+    }
+}
+
 /// Diagnostics view for troubleshooting
 struct DiagnosticsView: View {
     @EnvironmentObject var appState: AppState
+    /// The one tunnel owner; read only, for the endpoint lines.
+    @ObservedObject var tunnel: TunneldManager = .shared
 
     @State private var results: [DiagnosticResult] = []
     @State private var isRunning = false
@@ -94,6 +111,9 @@ struct DiagnosticsView: View {
                 Text(appState.locationPresentation.deviceLifecycleLabel + " · " + appState.locationPresentation.connectionLabel)
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                if let endpoint = TunnelEndpointLines(tunnel.tunnelInfo) {
+                    tunnelEndpointLines(endpoint)
+                }
             }
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -177,6 +197,24 @@ struct DiagnosticsView: View {
     }
 
     @MainActor
+    private func tunnelEndpointLines(_ endpoint: TunnelEndpointLines) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(L10n.Diagnostics.tunnelEndpoint)
+                .font(.subheadline.weight(.semibold))
+            Text(endpoint.address)
+            Text(endpoint.port)
+            if let interface = endpoint.interface {
+                Text(interface)
+            }
+        }
+        .font(.system(.caption, design: .monospaced))
+        .foregroundStyle(.secondary)
+        .textSelection(.enabled)
+        .padding(.top, 4)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("diagnostics.tunnelEndpoint")
+    }
+
     func exportDiagnosticLogs() async {
         isExportingLogs = true
 

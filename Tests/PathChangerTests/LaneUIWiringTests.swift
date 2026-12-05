@@ -575,3 +575,85 @@ final class AppShortcutListTests: XCTestCase {
         XCTAssertTrue(AppShortcut.allCases.allSatisfy { $0.modifiers == .command })
     }
 }
+
+// MARK: - Diagnostics tunnel endpoint (UX-4b) and the command timeout's persistence
+
+final class DiagnosticsTunnelEndpointTests: XCTestCase {
+    private static let root = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+
+    private static func source(_ relativePath: String) -> String {
+        (try? String(contentsOf: root.appendingPathComponent(relativePath), encoding: .utf8)) ?? ""
+    }
+
+    private static func info(port: Int, interface: String?) -> TunnelInfo {
+        TunnelInfo(rsdAddress: "fd7b:2c3a::1", rsdPort: port, mode: .wifi, interface: interface, processId: nil)
+    }
+
+    func testNoTunnelShowsNoEndpoint() {
+        XCTAssertNil(TunnelEndpointLines(nil))
+    }
+
+    func testTheEndpointShowsAddressPortAndInterface() throws {
+        let lines = try XCTUnwrap(TunnelEndpointLines(Self.info(port: 49152, interface: "utun4")))
+        XCTAssertEqual(lines.address, String(format: L10n.Diagnostics.tunnelAddress, "fd7b:2c3a::1"))
+        XCTAssertEqual(lines.port, String(format: L10n.Diagnostics.tunnelPort, "49152"))
+        XCTAssertFalse(lines.port.contains("49,152") || lines.port.contains("49 152"), "the port is not digit-grouped")
+        XCTAssertEqual(lines.interface, String(format: L10n.Diagnostics.tunnelInterface, "utun4"))
+    }
+
+    func testNoInterfaceShowsNoInterfaceLine() throws {
+        XCTAssertNil(try XCTUnwrap(TunnelEndpointLines(Self.info(port: 62078, interface: nil))).interface)
+    }
+
+    /// The sheet reads the one tunnel owner and shows every line, read only.
+    func testTheDiagnosticsSheetShowsTheEndpointLines() {
+        let view = Self.source("PathChanger/UI/DiagnosticsView.swift")
+        XCTAssertTrue(view.contains("@ObservedObject var tunnel: TunneldManager = .shared"))
+        XCTAssertTrue(view.contains("if let endpoint = TunnelEndpointLines(tunnel.tunnelInfo) {"))
+        for line in ["Text(L10n.Diagnostics.tunnelEndpoint)", "Text(endpoint.address)", "Text(endpoint.port)", "if let interface = endpoint.interface {", ".textSelection(.enabled)"] {
+            XCTAssertTrue(view.contains(line), line)
+        }
+        let block = view.components(separatedBy: "private func tunnelEndpointLines(").dropFirst().first ?? ""
+        XCTAssertFalse(block.prefix(800).contains("Button"), "read only")
+    }
+
+    func testTheEndpointStringsExistInEnglishAndJapanese() {
+        let english = Self.source("PathChanger/Resources/en.lproj/Localizable.strings")
+        let japanese = Self.source("PathChanger/Resources/ja.lproj/Localizable.strings")
+        for key in ["tunnelEndpoint", "tunnelAddress", "tunnelPort", "tunnelInterface"] {
+            let line = "\"diagnostics.\(key)\" = "
+            let inEnglish = english.split(separator: "\n").first { $0.hasPrefix(line) }
+            let inJapanese = japanese.split(separator: "\n").first { $0.hasPrefix(line) }
+            XCTAssertNotNil(inEnglish, key)
+            XCTAssertNotNil(inJapanese, key)
+            XCTAssertNotEqual(inEnglish, inJapanese, key)
+        }
+    }
+}
+
+@MainActor
+final class CommandTimeoutPersistenceTests: XCTestCase {
+    /// The panel binds the shared settings and offers the default.
+    func testThePanelBindsTheSharedCommandTimeout() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let sheet = try String(contentsOf: root.appendingPathComponent("PathChanger/UI/OrganicSettingsSheet.swift"), encoding: .utf8)
+        let sections = try String(contentsOf: root.appendingPathComponent("PathChanger/UI/SettingsPanelSections.swift"), encoding: .utf8)
+        XCTAssertTrue(sheet.contains("@ObservedObject var appSettings = AppSettings.shared"))
+        XCTAssertTrue(sections.contains("selection: appSettings.commandTimeout,"))
+        XCTAssertTrue(sections.contains("onSelect: { appSettings.commandTimeout = $0 }"))
+        XCTAssertTrue(OrganicSettingsSheet.commandTimeoutChoices.contains(AppConstants.Timeout.defaultCommandTimeout))
+    }
+
+    /// A choice is written to the preferences store that the next launch's AppSettings reads.
+    func testAChoiceIsStoredForTheNextLaunch() {
+        let settings = AppSettings.shared
+        let before = settings.commandTimeout
+        defer { settings.commandTimeout = before }
+        settings.commandTimeout = 45
+        XCTAssertEqual(AppPreferences.store.double(forKey: "commandTimeout"), 45)
+        settings.commandTimeout = 60
+        XCTAssertEqual(AppPreferences.store.double(forKey: "commandTimeout"), 60)
+    }
+}

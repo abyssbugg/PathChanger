@@ -310,3 +310,9 @@
 "settingsPanel.documentation" = "Documentation";
 "settingsPanel.open" = "Open";
 "settingsPanel.menuItem" = "Settings…";
+
+/* Diagnostics: tunnel endpoint (UX-4b) */
+"diagnostics.tunnelEndpoint" = "Tunnel endpoint";
+"diagnostics.tunnelAddress" = "RSD address: %@";
+"diagnostics.tunnelPort" = "Port: %@";
+"diagnostics.tunnelInterface" = "Interface: %@";
