@@ -85,6 +85,16 @@ jobs:
       - run:
           name: Run Unit Tests
           command: swift test --enable-code-coverage
+      - run:
+          name: Generate Coverage Report
+          command: |
+            set -euo pipefail
+            xcrun llvm-cov export \
+              .build/debug/PathChangerPackageTests.xctest/Contents/MacOS/PathChangerPackageTests \
+              -instr-profile=.build/debug/codecov/default.profdata \
+              -format=lcov > coverage.lcov
+      - store_artifacts:
+          path: coverage.lcov
 
   scheme-gate:
     executor: mac
