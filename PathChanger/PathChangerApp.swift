@@ -77,7 +77,7 @@ struct LocationStatusPresentation: Equatable {
             return false
         }()
         isMovementPaused = { if case .paused = state.movement { return true }; return false }()
-        desiredCoordinate = state.desiredLocation
+        desiredCoordinate = state.stagedPick ?? state.desiredLocation
         appliedCoordinate = current?.coordinate
         switch state.connection {
         case .unavailable:
@@ -137,7 +137,7 @@ struct LocationStatusPresentation: Equatable {
         case .completed:
             movementLabel = Self.localizedStatus("location.status.movement.completed", comment: "Movement completed")
         }
-        desiredCoordinateLabel = state.desiredLocation?.formattedShort ?? "—"
+        desiredCoordinateLabel = (state.stagedPick ?? state.desiredLocation)?.formattedShort ?? "—"
         appliedCoordinateLabel = current?.coordinate.formattedShort ?? (state.lastAcknowledgedReceipt == nil ? "—" : "Uncertain")
         deviceLifecycleLabel = deviceVisible ? "Device visible" : "No visible device"
         canApply = !hasUnresolvedClear && ready != nil && state.desiredLocation != nil && !Self.isBusy(state.application)

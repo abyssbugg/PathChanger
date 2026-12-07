@@ -122,6 +122,7 @@ final class LocationInjectionReceiptTests: XCTestCase {
 final class LocationMayBeActiveTests: XCTestCase {
     private let held = LocationCoordinate(latitude: 36.30, longitude: -86.62)
     private let requested = LocationCoordinate(latitude: 36.40, longitude: -86.70)
+    private let picked = LocationCoordinate(latitude: 36.50, longitude: -86.80)
     private let helperError = "Failed to persist helper session ownership: record unavailable"
 
     private var repositoryRoot: URL {
@@ -207,7 +208,7 @@ final class LocationMayBeActiveTests: XCTestCase {
         coordinator.select(requested, mode: .teleport)
         let request = try coordinator.beginApplication()
         // A pick made while the reply is out does not replace what the phone may hold.
-        coordinator.select(LocationCoordinate(latitude: 36.50, longitude: -86.80), mode: .teleport)
+        coordinator.select(picked, mode: .teleport)
 
         _ = coordinator.reject(requestID: request.id, error: LocationMayBeActiveError(detail: helperError))
 
@@ -217,6 +218,10 @@ final class LocationMayBeActiveTests: XCTestCase {
         XCTAssertEqual(lastReceipt?.requestID, first.id, "nothing confirmed the new point: the last receipt stays")
         XCTAssertTrue(reason.contains("may hold"), reason)
         XCTAssertEqual(coordinator.state.desiredLocation, requested, "the request's coordinate is kept as possibly held")
+        // AUD2-2b (owner 2026-12-07): this test used to end the pick here (the map's target
+        // jumped back to the request). The pick now stays staged: visible, movable, never sent.
+        XCTAssertEqual(LocationStatusPresentation(state: coordinator.state, deviceVisible: true).desiredCoordinate,
+                       picked, "the newer pick stays on the map")
         guard case .failed = coordinator.state.connection else {
             return XCTFail("the connection reconciles (fails, then recovers), got \(coordinator.state.connection)")
         }
@@ -224,7 +229,52 @@ final class LocationMayBeActiveTests: XCTestCase {
         coordinator.connectionReady(LocationSessionIdentity(
             stableDeviceID: "device-123", transport: .wifi, endpointClass: .direct, generation: 2
         ))
-        XCTAssertEqual(try coordinator.beginApplication().coordinate, requested)
+        XCTAssertEqual(try coordinator.beginApplication().coordinate, requested, "recovery reapplies the phone's point, not the pick")
+        XCTAssertEqual(LocationStatusPresentation(state: coordinator.state, deviceVisible: true).desiredCoordinate, picked)
+    }
+
+    /// AUD2-2b, P0-4 path: an acknowledged receipt whose confirmation failed is the phone's
+    /// record; a pick made meanwhile stays staged and only Move sends it.
+    func testAPickMadeDuringAnUnconfirmedReplyStaysStagedAndOnlyMoveSendsIt() throws {
+        let coordinator = LocationSessionCoordinator(injector: FakeLocationInjector())
+        coordinator.connectionReady(LocationSessionIdentity(
+            stableDeviceID: "device-123", transport: .wifi, endpointClass: .direct, generation: 1
+        ))
+        coordinator.select(requested, mode: .teleport)
+        let request = try coordinator.beginApplication()
+        coordinator.select(picked, mode: .teleport)
+        let receipt = LocationInjectionReceipt(
+            requestID: request.id, session: UUID(), coordinate: requested, transport: .wifi,
+            endpointClass: .direct, sessionGeneration: 1, completedAt: Date(), outcome: .applied
+        )
+        _ = coordinator.reject(
+            requestID: request.id, error: LocationInjectionError.appliedButUnconfirmed(receipt, "record refresh failed")
+        )
+        XCTAssertEqual(coordinator.state.lastAcknowledgedReceipt?.requestID, request.id)
+        XCTAssertEqual(coordinator.state.desiredLocation, requested, "the phone's record takes the receipt's point")
+        XCTAssertEqual(LocationStatusPresentation(state: coordinator.state, deviceVisible: true).desiredCoordinate, picked)
+        coordinator.connectionReady(LocationSessionIdentity(
+            stableDeviceID: "device-123", transport: .wifi, endpointClass: .direct, generation: 2
+        ))
+        let reapply = try coordinator.beginApplication()
+        XCTAssertEqual(reapply.coordinate, requested, "reconnecting never sends the staged pick")
+        _ = coordinator.cancelPendingApplication(requestID: reapply.id)
+        coordinator.select(picked, mode: .teleport)
+        XCTAssertEqual(try coordinator.beginApplication().coordinate, picked, "Move sends the staged pick")
+        coordinator.select(held, mode: .teleport)
+        XCTAssertEqual(LocationStatusPresentation(state: coordinator.state, deviceVisible: true).desiredCoordinate,
+                       held, "a newer pick replaces the staged one")
+    }
+
+    func testWithoutANewerPickNothingIsStaged() throws {
+        let coordinator = LocationSessionCoordinator(injector: FakeLocationInjector())
+        coordinator.connectionReady(LocationSessionIdentity(
+            stableDeviceID: "device-123", transport: .wifi, endpointClass: .direct, generation: 1
+        ))
+        coordinator.select(requested, mode: .teleport)
+        let request = try coordinator.beginApplication()
+        _ = coordinator.reject(requestID: request.id, error: LocationMayBeActiveError(detail: helperError))
+        XCTAssertEqual(LocationStatusPresentation(state: coordinator.state, deviceVisible: true).desiredCoordinate, requested)
     }
 
     func testAQueuedPointThePhoneMayHoldIsALossNeverAFailedPoint() {

@@ -299,6 +299,9 @@ enum LocationMovementPhase: Equatable, Sendable {
 
 struct LocationSessionState: Equatable, Sendable {
     var desiredLocation: LocationCoordinate?
+    /// AUD2-2b: a pick made while a reply was out, after that reply left `desiredLocation`
+    /// as the point the phone may hold. Shown and movable; only Move sends it, never recovery.
+    var stagedPick: LocationCoordinate?
     var lastAcknowledgedReceipt: LocationInjectionReceipt?
     var connection: LocationConnectionPhase = .unavailable
     var application: LocationApplicationPhase = .idle

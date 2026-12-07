@@ -141,7 +141,7 @@ final class LocationSessionCoordinator: ObservableObject {
 
   /// Select a target coordinate and desired mode (app inactive).
   func select(_ coordinate: LocationCoordinate, mode: LocationMode) {
-    self.state.desiredLocation = coordinate
+    replaceDesiredLocation(coordinate)
     self.selectedMode = mode
   }
 
@@ -753,13 +753,13 @@ final class LocationSessionCoordinator: ObservableObject {
   private func adoptUnconfirmedReceipt(_ receipt: LocationInjectionReceipt?) {
     guard let receipt else { return }
     state.lastAcknowledgedReceipt = receipt
-    state.desiredLocation = receipt.coordinate
+    adoptPhoneRecord(receipt.coordinate)
   }
 
   /// The device holds no simulated location (a Clear the injector or the helper
   /// confirmed): the location dimension is idle and nothing is desired or held.
   func commitConfirmedClear() {
-    self.state.desiredLocation = nil
+    replaceDesiredLocation(nil)
     self.state.lastAcknowledgedReceipt = nil
     self.state.heldWhileApplying = nil
     setApplicationPhase(.idle)
@@ -774,7 +774,7 @@ final class LocationSessionCoordinator: ObservableObject {
   /// claimed held, nothing is reapplied (no receipt, no desired location), and Clear
   /// stays available once the phone is connected again (PRODUCT_REQUIREMENTS 4.2, 5.2).
   func commitClearWithoutHeldSession(reason: String) {
-    self.state.desiredLocation = nil
+    replaceDesiredLocation(nil)
     self.state.lastAcknowledgedReceipt = nil
     self.state.heldWhileApplying = nil
     setApplicationPhase(.uncertain(lastReceipt: nil, reason: reason))
@@ -802,9 +802,27 @@ extension LocationSessionCoordinator {
       return true
     }
     if error is LocationMayBeActiveError {
-      state.desiredLocation = request.coordinate
+      adoptPhoneRecord(request.coordinate)
       return true
     }
     return false
+  }
+
+  /// A new pick (or a Clear) replaces the desired point; an older staged pick goes with it.
+  /// One write of the published state: observers see one change per pick.
+  fileprivate func replaceDesiredLocation(_ coordinate: LocationCoordinate?) {
+    var next = state
+    next.desiredLocation = coordinate
+    next.stagedPick = nil
+    state = next
+  }
+
+  /// AUD2-2b: the phone's record takes `coordinate`; a newer pick made while the reply was
+  /// out is kept as the staged pick (visible, movable, sent only by Move), never discarded.
+  fileprivate func adoptPhoneRecord(_ coordinate: LocationCoordinate) {
+    var next = state
+    if let pick = next.desiredLocation, pick != coordinate { next.stagedPick = pick }
+    next.desiredLocation = coordinate
+    state = next
   }
 }
