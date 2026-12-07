@@ -17,6 +17,7 @@ struct LocationStatusPresentation: Equatable {
     static var debugBuildCount = 0
 #endif
     let connectionLabel: String
+    var connectionReadyTransport: MeasuredTransport? // measured transport of a confirmed Ready only (P0-1; UX-3b glyph)
     let applicationLabel: String
     let movementLabel: String
     let desiredCoordinateLabel: String
@@ -87,13 +88,11 @@ struct LocationStatusPresentation: Equatable {
             // `transport` is only the requested connection key, so without a
             // current receipt the transport is not proven and reads unknown.
             let measured = current?.measuredTransport ?? .unknown
-            let transport: String = {
-                switch measured {
-                case .usb: return "usb"
-                case .network: return "wifi"
-                case .unknown: return "unknown"
-                }
-            }()
+            let transport = switch measured {
+            case .usb: "usb"
+            case .network: "wifi"
+            case .unknown: "unknown"
+            }
             let key = "location.status.connection.ready.\(transport)"
             // P0-5b: a provisional session is not a probe. While the helper cannot
             // confirm the connection it reads Not confirmed, never Ready; gating still
@@ -101,6 +100,7 @@ struct LocationStatusPresentation: Equatable {
             connectionLabel = connectionUnconfirmed
                 ? Self.localizedStatus("location.status.connection.unconfirmed", comment: "Connection not confirmed")
                 : Self.localizedStatus(key, comment: "Connection ready")
+            connectionReadyTransport = connectionUnconfirmed ? nil : measured
         case .reconnecting:
             connectionLabel = Self.localizedStatus("location.status.connection.reconnecting", comment: "Connection reconnecting")
         case .failed:

@@ -169,13 +169,16 @@ struct SimulationView: View {
                     if appState.locationPresentation.appliedCoordinate != nil, let resolver = appState.placeNameResolver {
                         PlaceNameLabel(resolver: resolver)
                     }
-                    Text(String(format: "%.6f, %.6f", location.latitude, location.longitude))
+                    // The full coordinate lives here; the location row's Applied cell shows a short value (UX-3b).
+                    Text(AppliedLocationText.coordinate(location))
                         .font(Organic.mono(10.5))
                         .foregroundStyle(Organic.neutral800)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 2)
                         .background(Organic.neutral100.opacity(0.75))
                         .clipShape(Capsule())
+                        .accessibilityIdentifier("map.coordinate")
+                        .recordsMapOverlayFrame("mapFooterCoordinate")
                 }
             }
             .recordsMapOverlayFrame("mapFooterContent")

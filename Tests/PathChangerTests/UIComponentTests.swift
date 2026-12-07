@@ -646,14 +646,14 @@ final class LegacyLocationSemanticsPresentationTests: XCTestCase {
     }
 
     func testLiveStatusMetricsExposeLocalizedLabelsAndValues() throws {
-        let source = try sourceFile("PathChanger/UI/ContentView.swift")
+        let source = try sourceFile("PathChanger/UI/ContentView.swift") + sourceFile("PathChanger/UI/DesignSystem.swift")
         let metrics = ["connection", "application", "movement", "coordinate"]
 
         for metric in metrics {
             XCTAssertTrue(source.contains("localizationKey: \"accessibility.location.status.\(metric)\""), metric)
         }
-        XCTAssertTrue(source.contains(".accessibilityLabel(NSLocalizedString(localizationKey"))
-        XCTAssertTrue(source.contains(".accessibilityValue(value)"))
+        XCTAssertTrue(source.contains(".accessibilityLabel(NSLocalizedString(cell.localizationKey"))
+        XCTAssertTrue(source.contains(".accessibilityValue(accessibilityValue)"))
     }
 
     func testStatusChromeUsesNativeTypographyAndSeparatedDomains() throws {
@@ -663,9 +663,10 @@ final class LegacyLocationSemanticsPresentationTests: XCTestCase {
 
         XCTAssertTrue(design.contains(".system(size: size, weight: weight, design: .rounded)"))
         XCTAssertFalse(design.contains(".custom(bodyName, size: size).weight(weight)"))
-        XCTAssertTrue(content.contains(".frame(maxWidth: LocationPanelMetrics.maxWidth)"), "the location panel is one panel of bounded width")
-        XCTAssertTrue(content.contains("private var statusCluster: some View"))
-        XCTAssertTrue(content.contains("private var clearLocationButton: some View"))
+        XCTAssertTrue(content.contains(".frame(height: LocationPanelMetrics.height)"), "the location row is one row of fixed height (UX-3b)")
+        XCTAssertTrue(content.contains("private func statusCluster(form: LocationRowPlan.StatusForm, records: Bool) -> some View"))
+        XCTAssertTrue(content.contains("searchFocused: searchFocused)") && content.contains(".frame(width: plan.searchWidth)"))
+        XCTAssertTrue(content.contains("private func clearLocationButton(iconOnly: Bool) -> some View"))
         XCTAssertTrue(content.contains(".init(titleKey: \"location.status.domain.connection\""), "a separate connection cell")
         XCTAssertTrue(content.contains(".init(titleKey: \"location.status.domain.application\""), "a separate application cell")
         XCTAssertTrue(content.contains(".init(titleKey: \"location.status.domain.movement\""), "a separate movement cell")
@@ -803,7 +804,7 @@ final class LegacyLocationSemanticsPresentationTests: XCTestCase {
 
     func testModeSelectorIsLabeledAccessibleAndUsesContrastSafeInk() throws {
         let content = try sourceFile("PathChanger/UI/ContentView.swift")
-        let start = try XCTUnwrap(content.range(of: "private var modePill: some View"))
+        let start = try XCTUnwrap(content.range(of: "private func modePill(iconOnly: Bool) -> some View"))
         let end = try XCTUnwrap(content.range(of: "private var handleButton"))
         let selector = String(content[start.lowerBound..<end.lowerBound])
         let design = try sourceFile("PathChanger/UI/DesignSystem.swift")

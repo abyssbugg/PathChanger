@@ -269,3 +269,51 @@ struct ToastView_Previews: PreviewProvider {
         .withToasts()
     }
 }
+
+// Moved unchanged from ContentView.swift so that file stays under its size limit.
+/// Why the tunnel is not live, in words, as a strip right under the title bar (the tunnel
+/// pill's own row): the first line says what is happening, a reconnect's "Last attempt"
+/// line carries its label, and nothing hides behind a hover.
+struct TunnelNoticeView: View {
+    let text: String
+    let isError: Bool
+
+    var body: some View {
+        let lines = TunnelNotice(text: text, isError: isError).lines
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: isError ? "exclamationmark.triangle.fill" : "antenna.radiowaves.left.and.right")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(isError ? Organic.danger : Organic.neutral700)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
+                    lineText(line, isFirst: index == 0)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .textSelection(.enabled)
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: 760, alignment: .leading)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity)
+        .background(isError ? Organic.accent100 : Organic.neutral200)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(isError ? Organic.accent300 : Organic.neutral300).frame(height: 1)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("tunnel.notice")
+    }
+
+    private func lineText(_ line: TunnelNotice.Line, isFirst: Bool) -> Text {
+        let body = Text(line.text)
+            .font(isFirst ? Organic.body(12, weight: .medium) : Organic.body(11.5))
+            .foregroundColor(isFirst ? Organic.text : Organic.neutral700)
+        guard let label = line.label else { return body }
+        return Text("\(label)  ")
+            .font(Organic.body(11.5, weight: .bold))
+            .foregroundColor(isError ? Organic.accent800 : Organic.neutral800)
+            + body
+    }
+}

@@ -1,4 +1,6 @@
 import XCTest
+import AppKit
+import SwiftUI
 @testable import PathChanger
 
 @MainActor
@@ -436,5 +438,162 @@ final class MeasuredTransportPresentationTests: XCTestCase {
     func testStaleReceiptMeasurementDoesNotLabelTheNewSession() {
         let p = LocationStatusPresentation(state: state(measured: .network, generation: 6), deviceVisible: true)
         XCTAssertEqual(p.connectionLabel, "Ready · transport unknown")
+        XCTAssertEqual(p.connectionReadyTransport, .unknown, "a stale receipt proves no transport (UX-3b glyph)")
+    }
+
+    /// UX-3b (owner decision 2026-12-07): the compact glyph follows the measured transport only.
+    func testTheReadyTransportIsTheMeasuredOne() {
+        XCTAssertEqual(LocationStatusPresentation(state: state(measured: .usb), deviceVisible: true).connectionReadyTransport, .usb)
+        XCTAssertEqual(LocationStatusPresentation(state: state(measured: .network), deviceVisible: true).connectionReadyTransport, .network)
+        XCTAssertEqual(LocationStatusPresentation(state: state(measured: .unknown), deviceVisible: true).connectionReadyTransport, .unknown)
+        XCTAssertNil(LocationStatusPresentation(state: LocationSessionState(), deviceVisible: true).connectionReadyTransport,
+                     "no transport without a Ready connection")
+    }
+}
+
+// MARK: - UX-3b row text and plan (moved from UIComponentTests.swift so that file stays under its size limit)
+
+/// UX-3b owner option 2 (2026-12-05): the Applied cell's short value, tooltip and VoiceOver value.
+@MainActor
+final class AppliedLocationTextTests: XCTestCase {
+    private let point = LocationCoordinate(latitude: -33.868820, longitude: -151.209296)
+
+    func testWithoutACoordinateTheCellReadsNoneAsBefore() {
+        let text = AppliedLocationText(coordinate: nil, placeName: "Somewhere")
+        XCTAssertEqual(text.value, LocationStatusStrip.noCoordinate)
+        XCTAssertEqual(text.accessibilityValue, LocationStatusStrip.noCoordinate)
+        XCTAssertFalse(text.help.contains("Somewhere"), "a name never shows without an acknowledged coordinate")
+    }
+
+    func testAKnownPlaceNameIsTheValueAndTheCoordinateIsInTheTooltipAndVoiceOver() {
+        let text = AppliedLocationText(coordinate: point, placeName: "  Circular Quay, Sydney ")
+        XCTAssertEqual(text.value, "Circular Quay, Sydney")
+        XCTAssertEqual(text.help, "Applied: Circular Quay, Sydney, -33.868820, -151.209296")
+        XCTAssertEqual(text.accessibilityValue, "Circular Quay, Sydney, -33.868820, -151.209296")
+    }
+
+    func testWithoutANameTheValueIsAppliedAndTheCoordinateStaysInTheTooltipAndVoiceOver() {
+        for name in [nil, "", "   "] as [String?] {
+            let text = AppliedLocationText(coordinate: point, placeName: name)
+            XCTAssertEqual(text.value, "Applied", "name \(String(describing: name))")
+            XCTAssertEqual(text.help, "Applied: -33.868820, -151.209296")
+            XCTAssertEqual(text.accessibilityValue, "-33.868820, -151.209296")
+        }
+    }
+
+    func testTheLastAppliedStepReadsAppliedAndKeepsTheNameInTheTooltipAndVoiceOver() {
+        let text = AppliedLocationText(coordinate: point, placeName: "Circular Quay, Sydney", showsName: false)
+        XCTAssertEqual(text.value, "Applied")
+        XCTAssertEqual(text.help, "Applied: Circular Quay, Sydney, -33.868820, -151.209296")
+        XCTAssertEqual(text.accessibilityValue, "Circular Quay, Sydney, -33.868820, -151.209296")
+        XCTAssertEqual(AppliedLocationText(coordinate: nil, placeName: "x", showsName: false).value, LocationStatusStrip.noCoordinate)
+    }
+
+    func testTheFooterAndTheCellUseTheSameFullCoordinate() throws {
+        XCTAssertEqual(AppliedLocationText.coordinate(point), "-33.868820, -151.209296")
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let map = try String(contentsOf: root.appendingPathComponent("PathChanger/UI/SimulationView.swift"), encoding: .utf8)
+        let content = try String(contentsOf: root.appendingPathComponent("PathChanger/UI/ContentView.swift"), encoding: .utf8)
+        XCTAssertTrue(map.contains("Text(AppliedLocationText.coordinate(location))"), "the map footer shows the full coordinate")
+        XCTAssertTrue(content.contains("help: applied.help, accessibilityValue: applied.accessibilityValue"),
+                      "the Applied cell carries the coordinate in its tooltip and VoiceOver value")
+        let strip = try String(contentsOf: root.appendingPathComponent("PathChanger/UI/DesignSystem.swift"), encoding: .utf8)
+        XCTAssertTrue(strip.contains(".help(cell.help ?? title)"), "LocationStatusStrip shows each cell's tooltip")
+        XCTAssertFalse(content.contains("status.appliedCoordinateLabel"), "the row no longer shows the coordinate itself")
+    }
+}
+
+/// Owner decision (2026-12-06): focus from a click or a key only, never by itself at launch.
+final class SearchFocusPolicyTests: XCTestCase {
+    func testOnlyAUserEventGivesTheSearchFieldFocus() {
+        for event in [NSEvent.EventType.leftMouseDown, .leftMouseUp, .keyDown] {
+            XCTAssertTrue(SearchFocusPolicy.acceptsFocus(during: event), "\(event.rawValue)")
+        }
+        for event in [nil, NSEvent.EventType.appKitDefined, .systemDefined, .applicationDefined, .mouseMoved] as [NSEvent.EventType?] {
+            XCTAssertFalse(SearchFocusPolicy.acceptsFocus(during: event), String(describing: event?.rawValue))
+        }
+    }
+}
+
+/// UX-3b owner decision (2026-12-07): the compact Connection cell shows only what the receipt measured.
+final class ConnectionCellTextTests: XCTestCase {
+    func testEachMeasuredTransportHasItsOwnGlyphAndTheFullTextStaysInTheTooltipAndVoiceOver() {
+        for (transport, label, glyph) in [(MeasuredTransport.usb, "Ready over USB", "cable.connector"),
+                                          (.network, "Ready over Wi-Fi", "wifi"),
+                                          (.unknown, "Ready · transport unknown", "questionmark.circle")] {
+            let compact = ConnectionCellText(label: label, readyTransport: transport, compact: true)
+            XCTAssertEqual(compact.value, "Ready", label)
+            XCTAssertEqual(compact.glyph, glyph, label)
+            XCTAssertEqual(compact.help, "Connection: \(label)")
+            XCTAssertEqual(compact.accessibilityValue, label)
+        }
+    }
+
+    func testTheUnknownTransportNeverShowsAUSBOrWiFiGlyph() {
+        let unknown = ConnectionCellText(label: "Ready · transport unknown", readyTransport: .unknown, compact: true)
+        XCTAssertNotEqual(unknown.glyph, ConnectionCellText.glyph(for: .usb))
+        XCTAssertNotEqual(unknown.glyph, ConnectionCellText.glyph(for: .network))
+    }
+
+    func testTheFullTextReturnsWhenThereIsRoomAndForEveryConnectionThatIsNotAConfirmedReady() {
+        let wide = ConnectionCellText(label: "Ready over Wi-Fi", readyTransport: .network, compact: false)
+        XCTAssertEqual(wide.value, "Ready over Wi-Fi")
+        XCTAssertNil(wide.glyph)
+        for label in ["Not confirmed", "Reconnecting", "Lost", "Unavailable"] {
+            let text = ConnectionCellText(label: label, readyTransport: nil, compact: true)
+            XCTAssertEqual(text.value, label)
+            XCTAssertNil(text.glyph, label)
+            XCTAssertEqual(text.accessibilityValue, label)
+        }
+    }
+}
+
+/// UX-3b: the pure compaction plan (a) titles, (b) icon actions, (e) Applied without its name,
+/// (f) compact Connection, (c) search width, and last (d) icon-only modes.
+final class LocationRowPlanTests: XCTestCase {
+    private let widths = LocationRowPlan.Widths(modesLabelled: 440, modesIconOnly: 240, status: [520, 400, 330, 300, 260])
+
+    private func plan(_ row: CGFloat, focused: Bool = false) -> LocationRowPlan {
+        LocationRowPlan.make(rowWidth: row, widths: widths, searchFocused: focused)
+    }
+
+    /// The row width at which a side of the labelled modes is exactly `status` wide.
+    private func row(fitting status: CGFloat, modes: CGFloat = 440) -> CGFloat { modes + 2 * (status + 10) }
+
+    func testAWideRowIsNotCompacted() {
+        let wide = plan(1800 - 32)
+        XCTAssertEqual(wide.status, .titled)
+        XCTAssertFalse(wide.modesIconOnly)
+        XCTAssertEqual(wide.searchWidth, min(LocationPanelMetrics.searchMaxWidth,
+                                             LocationPanelMetrics.searchBaseWidth + (1800 - 32 - LocationPanelMetrics.referenceRowWidth) / 4))
+    }
+
+    func testStepsEngageInOrderAsTheRowShrinks() {
+        XCTAssertEqual(plan(row(fitting: 520)).status, .titled)
+        XCTAssertEqual(plan(row(fitting: 520) - 2).status, .valuesOnly, "(a) first")
+        XCTAssertEqual(plan(row(fitting: 400) - 2).status, .iconActions, "(b) next")
+        XCTAssertEqual(plan(row(fitting: 330) - 2).status, .appliedShort, "(e) the Applied cell drops its name")
+        XCTAssertEqual(plan(row(fitting: 300) - 2).status, .connectionCompact, "(f) only when status still does not fit")
+        XCTAssertFalse(plan(row(fitting: 260)).modesIconOnly, "(d) not while the labelled modes leave room")
+        let tight = plan(row(fitting: 260) - 2)
+        XCTAssertTrue(tight.modesIconOnly, "(d) last, only where the most compact status no longer fits")
+        XCTAssertEqual(tight.side, (row(fitting: 260) - 2 - 240) / 2 - 10)
+        XCTAssertEqual(tight.status, .iconActions, "the room the icon-only modes free brings the name and the full text back")
+    }
+
+    func testSearchNeverExceedsItsSideAndTakesTheWholeSideWhileFocused() {
+        for row in stride(from: CGFloat(900), through: 2400, by: 50) {
+            let unfocused = plan(row)
+            XCTAssertLessThanOrEqual(unfocused.searchWidth, unfocused.side, "row \(row)")
+            XCTAssertLessThanOrEqual(unfocused.searchWidth, LocationPanelMetrics.searchMaxWidth, "row \(row)")
+            XCTAssertEqual(plan(row, focused: true).searchWidth, unfocused.side, "row \(row)")
+        }
+    }
+
+    func testAnUnmeasuredRowIsNotCompacted() {
+        let unmeasured = LocationRowPlan.make(rowWidth: 0, widths: widths, searchFocused: false)
+        XCTAssertEqual(unmeasured.status, .titled)
+        XCTAssertFalse(unmeasured.modesIconOnly)
+        XCTAssertEqual(unmeasured.searchWidth, LocationPanelMetrics.searchBaseWidth)
     }
 }

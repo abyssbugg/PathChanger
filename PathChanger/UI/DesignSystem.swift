@@ -58,25 +58,110 @@ enum MapOverlayLayout {
     }
 }
 
-/// The location panel's fixed geometry: the mode card is placed right under it.
+/// The location panel's fixed geometry (UX-3b): one row of three sections; the mode card is placed right under it.
 enum LocationPanelMetrics {
-    static let maxWidth: CGFloat = 820
     static let inset: CGFloat = 6
-    /// 44 pt search field and mode buttons, plus the inset above and below.
-    static let searchBarHeight: CGFloat = 56
-    static let modeBarHeight: CGFloat = 56
-    static let statusRowHeight: CGFloat = 46
-    static let barSpacing: CGFloat = 8
+    /// One row: the 44 pt search field and mode buttons plus the inset above and below.
+    static let height: CGFloat = 56
+    /// The least space between two sections.
+    static let sectionGap: CGFloat = 10
     static let actionHeight: CGFloat = 30
-    /// Search bar, mode bar and status bar, barSpacing apart (UX-3): 174 pt.
-    static let height: CGFloat = searchBarHeight + barSpacing + modeBarHeight + barSpacing + statusRowHeight
+    /// Search width: never below `searchMinWidth`; up to `searchBaseWidth` at the minimum window, growing by a
+    /// quarter of any extra row width up to `searchMaxWidth`; the whole side while the field is focused.
+    static let searchMinWidth: CGFloat = 240
+    static let searchBaseWidth: CGFloat = 300
+    static let searchMaxWidth: CGFloat = 420
+    /// The row's width at the minimum window (the map chrome keeps `Organic.space4` on each side).
+    static let referenceRowWidth: CGFloat = WindowLayout.minimumContentSize.width - 2 * 16
+    /// The status section (owner option 1, 2026-12-05): each cell's side padding, the space between the
+    /// cells and the action buttons, and Saved & History at 32 pt (its hit area stays above 28 pt).
+    static let statusCellPadding: CGFloat = 5
+    static let statusSpacing: CGFloat = 4
+    static let savedButtonSize: CGFloat = 32
+    /// The Applied cell's place name is cut short with an ellipsis past this width (owner option 2).
+    static let appliedValueMaxWidth: CGFloat = 160
 }
 
+/// UX-3b compaction (ux-batch addendum-1): the form of each section at a given row width. Applied only
+/// when space is short, in order: (a) status values without their titles, (b) icon-only Reapply and Clear,
+/// (c) search down to its minimum width, (d) icon-only modes. A wider row gives the extra space to search
+/// and the gaps, never to bigger controls. The modes stay centred, so search and status share equal sides.
+struct LocationRowPlan: Equatable {
+    /// Most to least room: titles, values only, icon actions, then the Applied cell without its place name,
+    /// then the Connection cell as Ready plus its measured-transport glyph (owner decision 2026-12-07).
+    enum StatusForm: Int, CaseIterable, Hashable { case titled, valuesOnly, iconActions, appliedShort, connectionCompact }
+
+    /// The ideal width of every form, measured from copies that are never shown.
+    struct Widths: Equatable {
+        var modesLabelled: CGFloat = 0
+        var modesIconOnly: CGFloat = 0
+        var status: [CGFloat] = Array(repeating: 0, count: StatusForm.allCases.count)
+    }
+
+    let status: StatusForm
+    let modesIconOnly: Bool
+    let searchWidth: CGFloat
+    /// The width each side of the centred modes leaves for search and for status.
+    let side: CGFloat
+
+    static func make(rowWidth: CGFloat, widths: Widths, searchFocused: Bool) -> LocationRowPlan {
+        guard rowWidth > 0, widths.status.count == StatusForm.allCases.count else {
+            return LocationRowPlan(status: .titled, modesIconOnly: false,
+                                   searchWidth: LocationPanelMetrics.searchBaseWidth, side: .greatestFiniteMagnitude)
+        }
+        func side(_ modes: CGFloat) -> CGFloat { max(0, (rowWidth - modes) / 2 - LocationPanelMetrics.sectionGap) }
+        let mostCompactStatus = widths.status[StatusForm.connectionCompact.rawValue]
+        let modesIconOnly = side(widths.modesLabelled) < max(LocationPanelMetrics.searchMinWidth, mostCompactStatus)
+        let available = side(modesIconOnly ? widths.modesIconOnly : widths.modesLabelled)
+        let status = StatusForm.allCases.first { widths.status[$0.rawValue] <= available } ?? .connectionCompact
+        let cap = min(LocationPanelMetrics.searchMaxWidth,
+                      LocationPanelMetrics.searchBaseWidth + max(0, rowWidth - LocationPanelMetrics.referenceRowWidth) / 4)
+        return LocationRowPlan(status: status, modesIconOnly: modesIconOnly,
+                               searchWidth: searchFocused ? available : min(available, cap), side: available)
+    }
+}
+
+/// Offers its content at most `maxWidth`, also inside `fixedSize()` (which offers no width at all), so a
+/// one-line text ends in an ellipsis instead of growing the row (the Applied cell's place name, UX-3b).
+struct MaxWidthLayout: Layout {
+    let maxWidth: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let content = subviews.first else { return .zero }
+        return content.sizeThatFits(ProposedViewSize(width: min(proposal.width ?? maxWidth, maxWidth), height: proposal.height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
+    }
+}
+
+#if DEBUG
+/// What the row last decided, for the UX-3b layout tests.
+struct LocationRowRecord: Equatable {
+    let rowWidth: CGFloat
+    let widths: LocationRowPlan.Widths
+    let searchFocused: Bool
+    let plan: LocationRowPlan
+}
+#endif
+
 extension View {
-    /// One bar of the location panel (UX-3): the panel's full width, a fixed height, and its
-    /// own background, border and shadow; its frame is recorded under `key` in debug builds.
-    func locationBar(_ key: String, height: CGFloat) -> some View {
-        frame(maxWidth: .infinity, minHeight: height, maxHeight: height)
+    /// Reports this view's width now and whenever it changes (UX-3b row measurements).
+    func reportsWidth(_ action: @escaping (CGFloat) -> Void) -> some View {
+        background(
+            GeometryReader { proxy in
+                Color.clear
+                    .onAppear { action(proxy.size.width) }
+                    .onChange(of: proxy.size.width) { _, width in action(width) }
+            }
+        )
+    }
+
+    /// One section of the location row (UX-3b): its content's width, the row's height, and its own
+    /// background, border and shadow; its frame is recorded under `key` in debug builds.
+    func locationSection(_ key: String?) -> some View {
+        frame(height: LocationPanelMetrics.height)
             .background(RoundedRectangle(cornerRadius: Organic.radiusMD, style: .continuous).fill(Organic.neutral100))
             .overlay(RoundedRectangle(cornerRadius: Organic.radiusMD, style: .continuous).strokeBorder(Organic.neutral300, lineWidth: 1))
             .shadow(color: Organic.shadow.opacity(0.10), radius: 10, y: 3)
@@ -89,22 +174,58 @@ extension View {
 @MainActor
 enum MapOverlayFrames {
     static var frames: [String: CGRect] = [:]
+    /// Every recorded frame of the content view's current tree after its latest layout pass (a preference,
+    /// so a view that is gone, or another window's view, can leave nothing behind).
+    static var settled: [String: CGRect] = [:]
+    static var locationRow: LocationRowRecord?
+}
+
+struct MapOverlayFramesKey: PreferenceKey {
+    static var defaultValue: [String: CGRect] = [:]
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue()) { _, next in next }
+    }
 }
 #endif
+
+/// UX-3b owner decision (2026-12-06): the search field takes focus only from the user — a click or a key
+/// (Tab) — never by itself when the window opens, so the row keeps its resting layout at launch.
+enum SearchFocusPolicy {
+    static func acceptsFocus(during event: NSEvent.EventType?) -> Bool {
+        guard let event else { return false }
+        return [.leftMouseDown, .leftMouseUp, .rightMouseDown, .otherMouseDown, .keyDown].contains(event)
+    }
+}
 
 extension View {
     /// Records this overlay's frame under `key` in debug builds (`MapOverlayFrames`).
     @ViewBuilder
-    func recordsMapOverlayFrame(_ key: String) -> some View {
+    func recordsMapOverlayFrame(_ key: String?) -> some View {
 #if DEBUG
-        background(
-            GeometryReader { proxy in
-                let frame = proxy.frame(in: .global)
-                Color.clear
-                    .onAppear { MapOverlayFrames.frames[key] = frame }
-                    .onChange(of: frame) { _, newFrame in MapOverlayFrames.frames[key] = newFrame }
-            }
-        )
+        if let key {
+            background(
+                GeometryReader { proxy in
+                    let frame = proxy.frame(in: .global)
+                    Color.clear
+                        .preference(key: MapOverlayFramesKey.self, value: [key: frame])
+                        .onAppear { MapOverlayFrames.frames[key] = frame }
+                        .onChange(of: frame) { _, newFrame in MapOverlayFrames.frames[key] = newFrame }
+                        .onDisappear { MapOverlayFrames.frames[key] = nil }
+                }
+            )
+        } else {
+            self
+        }
+#else
+        self
+#endif
+    }
+
+    /// Collects the frames recorded below into `MapOverlayFrames.settled` in debug builds.
+    @ViewBuilder
+    func collectsMapOverlayFrames() -> some View {
+#if DEBUG
+        onPreferenceChange(MapOverlayFramesKey.self) { MapOverlayFrames.settled = $0 }
 #else
         self
 #endif
@@ -545,5 +666,193 @@ private struct PersistentScrollBarsAnchor: NSViewRepresentable {
         deinit {
             if let styleObserver { NotificationCenter.default.removeObserver(styleObserver) }
         }
+    }
+}
+
+// MARK: - UX-3b location row cells (moved from ContentView.swift so that file stays under its size limit)
+
+/// Connection, Location, Movement and Applied, side by side, split by hairlines: a dot in
+/// the state's tone, a small label, the value. Equatable on what it shows.
+/// Reapply and Clear: icon and title, or icon-only in the compact row (UX-3b step b); the buttons keep
+/// their VoiceOver labels and tooltips either way.
+struct LocationActionLabelStyle: LabelStyle {
+    let iconOnly: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 5) {
+            configuration.icon
+            if !iconOnly {
+                configuration.title
+            }
+        }
+    }
+}
+
+struct LocationStatusStrip: View, Equatable {
+    struct Cell: Equatable {
+        let titleKey: String
+        let value: String
+        let tone: Color
+        let localizationKey: String
+        let id: String
+        /// The tooltip; the title when nil.
+        var help: String?
+        /// The VoiceOver value; the shown value when nil.
+        var accessibilityValue: String?
+        /// Past this width the value ends in an ellipsis (the Applied cell's place name).
+        var valueMaxWidth: CGFloat?
+        /// A symbol after the value (the compact Connection cell's measured transport).
+        var glyph: String?
+    }
+
+    static let noCoordinate = "None"
+
+    let cells: [Cell]
+    /// False in the compact form (UX-3b step a): the dot and value only; the title stays the VoiceOver
+    /// label and the tooltip.
+    var showsTitles = true
+    /// Records each cell's frame as `status.<id>` in debug builds (the shown strip, not the measuring copies).
+    var recordsFrames = false
+
+    var body: some View {
+#if DEBUG
+        // swiftlint:disable:next redundant_discardable_let - a view builder accepts only `let _ =` for a statement
+        let _ = GUIRenderCounts.statusPanel += 1
+#endif
+        HStack(spacing: 0) {
+            ForEach(Array(cells.enumerated()), id: \.offset) { index, cell in
+                if index > 0 {
+                    Rectangle().fill(Organic.neutral300).frame(width: 1, height: 24)
+                        .accessibilityHidden(true)
+                }
+                statusChip(cell)
+            }
+        }
+        .fixedSize()
+    }
+
+    private func statusChip(_ cell: Cell) -> some View {
+        let title = NSLocalizedString(cell.titleKey, comment: "Location status domain")
+        let accessibilityValue = cell.accessibilityValue ?? cell.value
+        return VStack(alignment: .leading, spacing: 1) {
+            if showsTitles {
+                Text(title)
+                    .font(Organic.body(10, weight: .semibold))
+                    .foregroundStyle(Organic.neutral700)
+            }
+            HStack(spacing: 6) {
+                Circle().fill(cell.tone).frame(width: 7, height: 7)
+                MaxWidthLayout(maxWidth: cell.valueMaxWidth ?? .greatestFiniteMagnitude) {
+                    Text(cell.value)
+                        .font(Organic.body(12, weight: .semibold))
+                        .foregroundStyle(cell.value == Self.noCoordinate ? Organic.neutral700 : Organic.neutral900)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .monospacedDigit()
+                }
+                if let glyph = cell.glyph {
+                    Image(systemName: glyph)
+                        .font(Organic.body(10.5, weight: .semibold))
+                        .foregroundStyle(Organic.neutral700)
+                }
+            }
+        }
+        .padding(.horizontal, LocationPanelMetrics.statusCellPadding)
+        .recordsMapOverlayFrame(recordsFrames ? "status.\(cell.id)" : nil)
+        .help(cell.help ?? title)
+        .accessibilityElement(children: .ignore)
+        .accessibilityIdentifier(cell.id)
+        .accessibilityLabel(NSLocalizedString(cell.localizationKey, comment: "Location status field"))
+        .accessibilityValue(accessibilityValue)
+    }
+}
+
+/// The Applied cell's short value, tooltip and VoiceOver value, and the coordinate text of the map footer
+/// (UX-3b owner option 2, 2026-12-05). Nothing about state truth changes: without an acknowledged
+/// coordinate the cell reads None exactly as before.
+struct AppliedLocationText: Equatable {
+    let value: String
+    let help: String
+    let accessibilityValue: String
+
+    /// The full coordinate, as the map footer shows it.
+    static func coordinate(_ coordinate: LocationCoordinate) -> String {
+        String(format: "%.6f, %.6f", coordinate.latitude, coordinate.longitude)
+    }
+
+    /// `showsName` false is the row's last Applied step: the value reads Applied, the name stays in the
+    /// tooltip and VoiceOver (and the map footer).
+    init(coordinate: LocationCoordinate?, placeName: String?, showsName: Bool = true) {
+        let title = NSLocalizedString("location.status.domain.applied", comment: "Location status domain")
+        guard let coordinate else {
+            value = LocationStatusStrip.noCoordinate
+            help = title
+            accessibilityValue = LocationStatusStrip.noCoordinate
+            return
+        }
+        let full = Self.coordinate(coordinate)
+        if let name = placeName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+            value = showsName ? name : title
+            help = "\(title): \(name), \(full)"
+            accessibilityValue = "\(name), \(full)"
+        } else {
+            value = title
+            help = "\(title): \(full)"
+            accessibilityValue = full
+        }
+    }
+}
+
+/// The Connection cell (UX-3b owner decision 2026-12-07). Its compact form, used only when the status
+/// section still does not fit, reads Ready plus a glyph of the MEASURED transport: a cable only when the
+/// receipt proves USB, Wi-Fi only when it proves Wi-Fi, a question mark when unknown (P0-1). The full label
+/// is always the tooltip and the VoiceOver value; a connection that is not a confirmed Ready keeps its text.
+struct ConnectionCellText: Equatable {
+    let value: String
+    let glyph: String?
+    let help: String
+    let accessibilityValue: String
+
+    static func glyph(for transport: MeasuredTransport) -> String {
+        switch transport {
+        case .usb: return "cable.connector"
+        case .network: return "wifi"
+        case .unknown: return "questionmark.circle"
+        }
+    }
+
+    init(label: String, readyTransport: MeasuredTransport?, compact: Bool) {
+        let title = NSLocalizedString("location.status.domain.connection", comment: "Location status domain")
+        help = "\(title): \(label)"
+        accessibilityValue = label
+        if compact, let readyTransport {
+            value = NSLocalizedString("location.status.connection.ready.short", comment: "Connection ready, compact")
+            glyph = Self.glyph(for: readyTransport)
+        } else {
+            value = label
+            glyph = nil
+        }
+    }
+}
+
+/// Hands `content` the resolver's current place name, and redraws it when the name changes; nil
+/// without a resolver (tests and previews).
+struct PlaceNameReader<Content: View>: View {
+    let resolver: PlaceNameResolver?
+    @ViewBuilder let content: (String?) -> Content
+
+    var body: some View {
+        if let resolver {
+            Observing(resolver: resolver, content: content)
+        } else {
+            content(nil)
+        }
+    }
+
+    private struct Observing: View {
+        @ObservedObject var resolver: PlaceNameResolver
+        let content: (String?) -> Content
+
+        var body: some View { content(resolver.placeName) }
     }
 }

@@ -401,27 +401,247 @@ final class LocationPanelBarsSourceTests: XCTestCase {
         let content = try source("PathChanger/UI/ContentView.swift")
         let design = try source("PathChanger/UI/DesignSystem.swift")
         var problems: [String] = []
-        let style = body(of: "func locationBar(", until: "\n    }\n", in: design) ?? ""
+        let style = body(of: "func locationSection(", until: "\n    }\n", in: design) ?? ""
         for part in [".background(", ".overlay(", ".shadow(", ".recordsMapOverlayFrame("] where !style.contains(part) {
             problems.append("the bar style lacks \(part)")
         }
-        for (bar, key) in [("searchBarPanel", "locationBar.search"), ("modeBarPanel", "locationBar.modes"),
-                           ("statusBarPanel", "locationBar.status")] {
-            let text = body(of: "private var \(bar): some View", until: "\n    }\n", in: content) ?? ""
-            if !text.contains(".locationBar(\"\(key)\"") { problems.append("\(bar) is not drawn as its own bar") }
+        // UX-3b: three sections in one row, each drawn with `locationSection`.
+        for (start, key) in [("private var searchBarPanel: some View", "\"locationBar.search\""),
+                             ("private func modeBarPanel(iconOnly: Bool) -> some View", "\"locationBar.modes\""),
+                             ("private func statusBarPanel(", "\"locationBar.status\"")] {
+            let text = body(of: start, until: "\n    }\n", in: content) ?? ""
+            if !text.contains(".locationSection(") || !text.contains(key) { problems.append("\(start) is not drawn as its own section") }
         }
         let panel = body(of: "private var locationPanel: some View", until: "\n    }\n", in: content) ?? ""
-        if !panel.contains("VStack(spacing: LocationPanelMetrics.barSpacing)") { problems.append("the bars are not stacked barSpacing apart") }
-        let pill = body(of: "private var modePill: some View", until: "private var savedHistoryButton", in: content) ?? ""
-        if pill.contains("location.savedHistory") || pill.contains("savedHistoryButton") { problems.append("Saved & History is still in the mode bar") }
-        let modeBar = body(of: "private var modeBarPanel: some View", until: "\n    }\n", in: content) ?? ""
+        if !panel.contains("ZStack {") || !panel.contains("HStack(spacing: 0)") || panel.contains("VStack(") {
+            problems.append("the sections are not one row (search and status in an HStack, the modes centred over it)")
+        }
+        let pill = body(of: "private func modePill(", until: "private var savedHistoryButton", in: content) ?? ""
+        if pill.isEmpty || pill.contains("location.savedHistory") || pill.contains("savedHistoryButton") {
+            problems.append("Saved & History is still in the mode bar")
+        }
+        let modeBar = body(of: "private func modeBarPanel(iconOnly: Bool) -> some View", until: "\n    }\n", in: content) ?? ""
         if modeBar.isEmpty || modeBar.contains("savedHistoryButton") { problems.append("Saved & History is in the mode bar panel") }
-        let status = body(of: "private var statusBarPanel: some View", until: "\n    }\n", in: content) ?? ""
+        let status = body(of: "private func statusBarPanel(", until: "\n    }\n", in: content) ?? ""
         if !status.contains("savedHistoryButton") { problems.append("Saved & History is not in the status bar") }
         let saved = body(of: "private var savedHistoryButton: some View", until: "private var handleButton", in: content) ?? ""
         for part in ["savedOpen.toggle()", ".help(NSLocalizedString(\"location.savedHistory\"",
                      ".accessibilityLabel(NSLocalizedString(\"location.savedHistory\""] where !saved.contains(part) {
             problems.append("savedHistoryButton lacks \(part)")
+        }
+        XCTAssertTrue(problems.isEmpty, problems.joined(separator: "\n"))
+    }
+}
+
+// MARK: - UX-3b one row: Search | Modes | Status (ux-batch addendum-1, replaces D-UX4)
+// Moved from StopPanelLayoutTests.swift so that file stays under its size limit.
+
+/// The frames one UX-3b row check needs: search, modes, status, mode group and Saved & History, the card
+/// under the row, the map and its zoom buttons.
+private struct RowMeasurement {
+    let frames: [CGRect]
+    let card: CGRect
+    let cardKey: String
+    let map: CGRect
+    let zoom: CGRect?
+    let atMinimum: Bool
+    let searchFocused: Bool
+}
+
+extension GUIArrangementSnapshotTests {
+    /// UX-3b: one 56 pt row of three separate sections at the top of the map: search at the leading
+    /// edge, the five modes centred on the window's centre line, status (ending with Saved & History) at
+    /// the trailing edge. The mode and Saved cards start one gap under the row (before, UX-3: three
+    /// stacked full-width bars, 174 pt).
+    func testTheLocationPanelIsOneRowOfThreeSections() async {
+        let keys = ["locationBar.search", "locationBar.modes", "locationBar.status", "modeGroup", "savedHistoryButton"]
+        var problems: [String] = []
+        if LocationPanelMetrics.height != 56 { problems.append("panel height \(LocationPanelMetrics.height), not 56") }
+        for size in Self.overlayWindowSizes {
+            let cases = [("card", "modeCard", ContentViewInitialState(mode: .jump, cardOpen: true)),
+                         ("saved", "savedCard", ContentViewInitialState(mode: .teleport, savedOpen: true))]
+            for (name, cardKey, initial) in cases {
+                let measured = await measureOverlays(makeState(mode: initial.mode, stops: [stops[0]]), initial,
+                                                     size: size, name: "row-\(name)-\(label(size))")
+                let place = "(\(name), \(label(size)))"
+                let frames = keys.compactMap { measured.overlays[$0] }
+                guard frames.count == keys.count, let card = measured.overlays[cardKey], !measured.map.isNull else {
+                    problems.append("not measured \(place): \((keys + [cardKey]).filter { measured.overlays[$0] == nil })")
+                    continue
+                }
+                guard let record = MapOverlayFrames.locationRow else { problems.append("no row record \(place)"); continue }
+                var found = rowProblems(RowMeasurement(frames: frames, card: card, cardKey: cardKey, map: measured.map,
+                                                       zoom: measured.overlays["zoomStack"], atMinimum: size == WindowLayout.minimumContentSize,
+                                                       searchFocused: record.searchFocused), at: place)
+                if record.plan != LocationRowPlan.make(rowWidth: record.rowWidth, widths: record.widths, searchFocused: record.searchFocused) {
+                    found.append("the row \(record.plan) is not the plan of its measured widths \(place)")
+                }
+                if !near(frames[0].width, record.plan.searchWidth) { found.append("search is \(frames[0].width) pt, the plan says \(record.plan.searchWidth) \(place)") }
+                problems += found.isEmpty ? [] : found + ["  row record \(place): \(record)"]
+            }
+        }
+        XCTAssertTrue(problems.isEmpty, problems.joined(separator: "\n"))
+    }
+
+    /// The UX-3b checks for one window: one row, 56 pt sections, separate and ordered, modes centred on the
+    /// window, budgets at the minimum window, Saved in the status section, the card under the row.
+    private func rowProblems(_ row: RowMeasurement, at place: String) -> [String] {
+        sectionProblems(row, at: place) + placementProblems(row, at: place)
+    }
+
+    /// One row of 56 pt sections inside the map, separate, at their edges, the modes centred on the window.
+    private func sectionProblems(_ row: RowMeasurement, at place: String) -> [String] {
+        let near = { (first: CGFloat, second: CGFloat, tolerance: CGFloat) in abs(first - second) <= tolerance }
+        var found: [String] = []
+        let (search, modes, status, group, map) = (row.frames[0], row.frames[1], row.frames[2], row.frames[3], row.map)
+        for (name, frame) in [("search", search), ("modes", modes), ("status", status)] {
+            if !near(frame.height, LocationPanelMetrics.height, 0.5) { found.append("\(name) section is \(frame.height) pt tall \(place)") }
+            if !near(frame.minY, search.minY, 0.5) { found.append("\(name) section \(frame) is not in one row with search \(search) \(place)") }
+            if !map.insetBy(dx: -0.5, dy: -0.5).contains(frame) { found.append("\(name) section \(frame) is clipped by the map \(map) \(place)") }
+        }
+        if modes.minX - search.maxX < 7.5 || status.minX - modes.maxX < 7.5 {
+            found.append("sections overlap or are under 8 pt apart: search \(search), modes \(modes), status \(status) \(place)")
+        }
+        if !near(search.minX, map.minX + Organic.space4, 1) { found.append("search \(search) is not at the leading edge of \(map) \(place)") }
+        if !near(status.maxX, map.maxX - Organic.space4, 1) { found.append("status \(status) is not at the trailing edge of \(map) \(place)") }
+        if !near(modes.midX, map.midX, 1) || !near(group.midX, map.midX, 1) {
+            found.append("the modes \(modes) are not centred on the window's centre line x = \(map.midX) \(place)")
+        }
+        return found
+    }
+
+    /// Budgets at the minimum window, Saved in the status section, the card under the row, the zoom buttons clear.
+    private func placementProblems(_ row: RowMeasurement, at place: String) -> [String] {
+        var found: [String] = []
+        let (search, modes, status, saved, card) = (row.frames[0], row.frames[1], row.frames[2], row.frames[4], row.card)
+        if row.atMinimum {
+            // A focused search field takes its whole side (LocationRowPlan); the 300 pt budget is for the field at rest.
+            let budgets = [("search", search, CGFloat(300)), ("modes", modes, 460), ("status", status, 420)].filter { !row.searchFocused || $0.0 != "search" }
+            for (name, frame, budget) in budgets where frame.width > budget + 0.5 {
+                found.append("\(name) section is \(frame.width) pt wide, over its \(budget) pt budget \(place)")
+            }
+        }
+        if !status.contains(saved) { found.append("Saved & History \(saved) is not in the status section \(status) \(place)") }
+        if card.minY < search.maxY || card.minY > search.maxY + Organic.space3 + 1 {
+            found.append("\(row.cardKey) \(card) does not start one gap under the row \(search) \(place)")
+        }
+        if let zoom = row.zoom, [search, modes, status].contains(where: { overlap($0, zoom) }) {
+            found.append("a section covers the zoom buttons \(zoom) \(place)")
+        }
+        return found
+    }
+
+    /// UX-3b owner options 2 + 1 + 4 (2026-12-05): with a long applied coordinate and a long place name the row
+    /// passes every one-row check at the minimum window and at 1800 pt, the modes stay centred, the row follows
+    /// `LocationRowPlan` of its measured widths, nothing is compacted at 1800, and the full coordinate is in the
+    /// map footer. Records the window width from which the modes keep their labels (option 4).
+    func testALongPlaceNameAndCoordinateStillFitTheOneRow() async {
+        let far = LocationCoordinate(latitude: -33.868820, longitude: -151.209296)
+        let street = PlaceDescription(subThoroughfare: "1909", thoroughfare: "Avenida Presidente Juscelino Kubitschek de Oliveira",
+                                      locality: "São Bernardo do Campo")
+        let keys = ["locationBar.search", "locationBar.modes", "locationBar.status", "modeGroup", "savedHistoryButton"]
+        var problems: [String] = []
+        for size in Self.overlayWindowSizes {
+            let geocoder = FakeReverseGeocoder()
+            await geocoder.setResult(.success(street), near: far)
+            let resolver = PlaceNameResolver(geocoder: geocoder, minimumInterval: 0)
+            resolver.update(for: far)
+            await resolver.pendingLookup?.value
+            XCTAssertEqual(resolver.placeName, PlaceNameFormatter.name(for: street), "harness: the place name is known")
+            let state = makeState(mode: .teleport, placeNameResolver: resolver)
+            await hold(far, on: state, thenMode: .teleport)
+            let measured = await measureOverlays(state, ContentViewInitialState(mode: .teleport, cardOpen: true),
+                                                 size: size, name: "row-long-\(label(size))")
+            let place = "(long name and coordinate, \(label(size)))"
+            let frames = keys.compactMap { measured.overlays[$0] }
+            guard frames.count == keys.count, let card = measured.overlays["modeCard"], !measured.map.isNull,
+                  let record = MapOverlayFrames.locationRow else {
+                problems.append("not measured \(place): \(keys.filter { measured.overlays[$0] == nil })")
+                continue
+            }
+            var found = rowProblems(RowMeasurement(frames: frames, card: card, cardKey: "modeCard", map: measured.map,
+                                                   zoom: measured.overlays["zoomStack"], atMinimum: size == WindowLayout.minimumContentSize,
+                                                   searchFocused: record.searchFocused), at: place)
+            let applied = measured.overlays["status.location.status.coordinate"] ?? .null
+            let appliedMost = LocationPanelMetrics.appliedValueMaxWidth + 7 + 6 + 2 * LocationPanelMetrics.statusCellPadding + 0.5
+            if applied.isNull || applied.width > appliedMost { found.append("the Applied cell \(applied) is not cut short to \(appliedMost) pt \(place)") }
+            if let width = measured.overlays["locationStatus.\(record.plan.status)"]?.width,
+               !near(width, record.widths.status[record.plan.status.rawValue]) {
+                found.append("the shown status is \(width) pt, its measured form \(record.widths.status[record.plan.status.rawValue]) \(place)")
+            }
+            let cells = measured.overlays.filter { $0.key.hasPrefix("status.") || $0.key.hasPrefix("locationStatus.") }
+                .sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }
+            problems += found.isEmpty ? [] : found + ["  row record \(place): \(record)", "  cells: \(cells)"]
+            if record.plan != LocationRowPlan.make(rowWidth: record.rowWidth, widths: record.widths, searchFocused: record.searchFocused) {
+                problems.append("the row \(record.plan) is not the plan of its measured widths \(record) \(place)")
+            }
+            // Wider than the minimum the row keeps labelled modes, the place name and the full connection text
+            // (owner decision 2026-12-07); with this worst-case name only the cell titles may go.
+            if size != WindowLayout.minimumContentSize,
+               record.plan.status.rawValue > LocationRowPlan.StatusForm.iconActions.rawValue || record.plan.modesIconOnly {
+                problems.append("the row is compacted at \(label(size)): \(record.plan)")
+            }
+            if measured.overlays["mapFooterCoordinate"] == nil { problems.append("the map footer shows no coordinate \(place)") }
+            // Option 4: the modes keep their labels while one side holds both the search minimum and the most
+            // compact status, so from this window width on (the row keeps `Organic.space4` on each side).
+            let need = max(LocationPanelMetrics.searchMinWidth, record.widths.status[LocationRowPlan.StatusForm.connectionCompact.rawValue])
+            let labelledFrom = record.widths.modesLabelled + 2 * (need + LocationPanelMetrics.sectionGap) + 2 * Organic.space4
+            let fitsFrom = record.widths.modesIconOnly + 2 * (need + LocationPanelMetrics.sectionGap) + 2 * Organic.space4
+            let fullTextFrom = { (form: LocationRowPlan.StatusForm) in
+                record.widths.modesLabelled + 2 * (record.widths.status[form.rawValue] + LocationPanelMetrics.sectionGap) + 2 * Organic.space4
+            }
+            if size == WindowLayout.minimumContentSize {
+                XCTContext.runActivity(named: "UX-3b option 4 thresholds (worst case: long name, transport unknown): fits from window \(fitsFrom), labelled modes from \(labelledFrom), name shown from \(fullTextFrom(.iconActions)), titled from \(fullTextFrom(.titled)); plan at 1180 \(record.plan.status) icon-only modes \(record.plan.modesIconOnly)") { _ in }
+            }
+            print("UX-3b row \(label(size)): plan \(record.plan) widths \(record.widths) labelled modes from window width \(labelledFrom) fits from \(fitsFrom)")
+        }
+        XCTAssertTrue(problems.isEmpty, problems.joined(separator: "\n"))
+    }
+
+    /// Owner decision (2026-12-06): the search field takes no focus when the window opens and keeps its 300 pt
+    /// resting width. That a click then widens it to its whole side is covered by `LocationRowPlanTests` (the
+    /// focused plan) and the ContentView source check; the rendered widening after a real click is an owner GUI
+    /// check, because a click posted in the test host does not reach a settled focused layout (UX-3b, 2026-12-07).
+    func testSearchTakesNoFocusAtLaunch() async {
+        let state = makeState(mode: .teleport)
+        let measured = await measureOverlays(state, ContentViewInitialState(mode: .teleport),
+                                             size: WindowLayout.minimumContentSize, name: "search-focus")
+        guard let atLaunch = MapOverlayFrames.locationRow, let search = measured.overlays["locationBar.search"] else {
+            return XCTFail("not measured")
+        }
+        XCTAssertFalse(atLaunch.searchFocused, "the search field takes no focus when the window opens")
+        XCTAssertEqual(search.width, min(LocationPanelMetrics.searchBaseWidth, atLaunch.plan.side), accuracy: 0.5)
+    }
+
+    /// UX-3 (owner option A, 2026-12-04): at the minimum window every mode card, a running Jump card and the
+    /// Saved card start below the bars and end one inset above the map bottom; Move and Reset stay reachable.
+    func testEveryCardFitsUnderTheBarsAtTheMinimumWindow() async {
+        struct FitCase { let name: String; let state: AppState; let initial: ContentViewInitialState; let key: String }
+        var cases: [FitCase] = [AppMode.teleport, .twospot, .route, .joystick].map { mode in
+            FitCase(name: mode.rawValue, state: makeState(mode: mode, stops: [.teleport, .joystick].contains(mode) ? [stops[0]] : [stops[0], stops[1], stops[2]]),
+                    initial: ContentViewInitialState(mode: mode, cardOpen: true), key: "modeCard")
+        }
+        let jump = makeState(mode: .jump, stops: [stops[0], stops[1], stops[2]], settings: settings(.jump) { $0.jumpTiming = .realistic })
+        await jump.startSimulation()
+        await start(jump) { jump.stopProgress?.phase == .waitingToJump }
+        cases += [FitCase(name: "Jump running", state: jump, initial: ContentViewInitialState(mode: .jump, cardOpen: true), key: "modeCard"),
+                  FitCase(name: "Saved", state: makeState(mode: .teleport), initial: ContentViewInitialState(mode: .teleport, savedOpen: true), key: "savedCard")]
+        var problems: [String] = []
+        for fit in cases {
+            let (name, key) = (fit.name, fit.key)
+            let measured = await measureOverlays(fit.state, fit.initial, size: WindowLayout.minimumContentSize, name: "fit-\(name)")
+            let bars = ["locationBar.search", "locationBar.modes", "locationBar.status"].compactMap { measured.overlays[$0] }
+            guard let card = measured.overlays[key], bars.count == 3, !measured.map.isNull else {
+                problems.append("\(name): card, bars or map not measured"); continue
+            }
+            if card.minY < bars[2].maxY || bars.contains(where: { overlap($0, card) }) { problems.append("\(name): \(card) overlaps the bars \(bars)") }
+            if card.maxY > measured.map.maxY - MapOverlayLayout.inset + 0.5 { problems.append("\(name): \(card) ends below the map area \(measured.map)") }
+            if key == "modeCard" {
+                let footer = measured.overlays["cardFooter"] ?? .null
+                if !card.insetBy(dx: -0.5, dy: -0.5).contains(footer) || footer.height < 20 {
+                    problems.append("\(name): Move and Reset not reachable, footer \(footer) in card \(card)")
+                }
+            }
         }
         XCTAssertTrue(problems.isEmpty, problems.joined(separator: "\n"))
     }
