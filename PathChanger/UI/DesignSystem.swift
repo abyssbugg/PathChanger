@@ -54,11 +54,9 @@ enum MapOverlayLayout {
     /// attribution row, one inset clear of it.
     static var bottomLeadingClearance: CGFloat { attributionRowHeight + inset }
 
-    /// The panel handle: one inset from the map's leading edge, or one inset beside an
-    /// open card so the card never covers it.
-    static func panelHandleLeading(panelOpen: Bool) -> CGFloat {
-        panelOpen ? ModeContextCard.placementInsets.leading + cardWidth + inset : inset
-    }
+    /// The panel handle's resting place, with no card open: one inset from the map's leading edge.
+    /// An open card carries the handle on its trailing edge instead (UX-7, `attachesPanelHandle`).
+    static var panelHandleRestingLeading: CGFloat { inset }
 }
 
 /// The location panel's fixed geometry (UX-3b): one row of three sections; the mode card is placed right under it.
@@ -239,11 +237,20 @@ extension View {
         recordsMapOverlayFrame("modeCard").padding(ModeContextCard.placementInsets)
     }
 
-    /// UI-005: the panel handle's place: one inset from the map's leading edge, or one
-    /// inset beside an open card (`MapOverlayLayout.panelHandleLeading`).
-    func panelHandlePlacement(panelOpen: Bool) -> some View {
+    /// UI-005: the panel handle at rest, with no card open: one inset from the map's leading edge.
+    func restingPanelHandlePlacement() -> some View {
         recordsMapOverlayFrame("panelHandle")
-            .padding(.leading, MapOverlayLayout.panelHandleLeading(panelOpen: panelOpen))
+            .padding(.leading, MapOverlayLayout.panelHandleRestingLeading)
+    }
+
+    /// UX-7 (ux-batch addendum-1): an open card, the mode card or the Saved card, carries the panel handle
+    /// on its trailing edge with no gap, centred on the card, so the card appears to come out of the handle.
+    func attachesPanelHandle<Handle: View>(_ handle: Handle) -> some View {
+        overlay(alignment: .trailing) {
+            handle
+                .recordsMapOverlayFrame("panelHandle")
+                .alignmentGuide(HorizontalAlignment.trailing) { $0[.leading] }
+        }
     }
 }
 

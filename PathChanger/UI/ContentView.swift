@@ -583,6 +583,7 @@ struct ContentView: View {
 
             if savedOpen {
                 SavedPlacesCard(tab: $savedTab, onSelect: applyPlace, onClose: { savedOpen = false })
+                    .attachesPanelHandle(handleButton)
                     .padding(.leading, ModeContextCard.placementInsets.leading)
                     .padding(.top, ModeContextCard.placementInsets.top)
                     .zIndex(26)
@@ -596,17 +597,20 @@ struct ContentView: View {
                     onMove: performMove,
                     onCommitCoords: commitTeleport
                 )
+                .attachesPanelHandle(handleButton)
                 .modeCardPlacement()
                 .zIndex(25)
             }
 
-            VStack {
-                Spacer().allowsHitTesting(false)
-                HStack {
-                    handleButton.panelHandlePlacement(panelOpen: cardOpen || savedOpen)
+            if !cardOpen && !savedOpen {
+                VStack {
+                    Spacer().allowsHitTesting(false)
+                    HStack {
+                        handleButton.restingPanelHandlePlacement()
+                        Spacer().allowsHitTesting(false)
+                    }
                     Spacer().allowsHitTesting(false)
                 }
-                Spacer().allowsHitTesting(false)
             }
 
             if coachOpen && !cardOpen && !savedOpen {

@@ -891,39 +891,38 @@ extension GUIArrangementSnapshotTests {
         }
     }
 
-    /// UI-005: the panel handle sits one inset from the map's leading edge, and one inset
-    /// beside an open card, the mode card or the Saved card, instead of under it. On 598ac22
-    /// it sat at x = 0 and the open card, drawn above it from x = 16, covered it.
-    func testThePanelHandleIsInsetAndSitsBesideAnOpenCard() async {
+    /// UI-005 + UX-7: at rest the panel handle sits one inset from the map's leading edge, centred on the map.
+    /// An open card, the mode card or the Saved card, carries it on its trailing edge: no gap (within 0.5 pt),
+    /// the handle within the card's height, so the card appears to come out of the handle.
+    func testThePanelHandleRestsInsetAndIsAttachedToAnOpenCard() async {
         for size in Self.overlayWindowSizes {
             let closed = await measureOverlays(makeState(mode: .jump, stops: [s0]), ContentViewInitialState(mode: .jump, cardOpen: false),
                                                size: size, name: "handle-closed-\(label(size))")
             if let handle = closed.overlays["panelHandle"], let required = closed.requiredInset {
-                XCTAssertGreaterThanOrEqual(handle.minX - closed.map.minX, required,
-                                            "closed: the handle \(handle) is one inset from the map's leading edge (\(label(size)))")
+                XCTAssertEqual(handle.minX - closed.map.minX, required, accuracy: 0.5,
+                               "closed: the handle \(handle) rests one inset from the map's leading edge (\(label(size)))")
+                // Resting place unchanged: measured on 9fc1a29 (before UX-7) at both sizes, (16, 383) at 1180×760 and
+                // (16, 553) at 1800×1100, a 17×46 handle whose centre is 26 pt below the map's centre.
+                XCTAssertEqual(handle.midY - closed.map.midY, 26, accuracy: 0.5, "closed: the handle keeps its resting height (\(label(size)))")
+                XCTAssertEqual(handle.size, CGSize(width: 17, height: 46), "closed: the handle keeps its size (\(label(size)))")
             } else {
                 XCTFail("harness: handle and map measured with the card closed (\(label(size))): \(closed)")
             }
             let open = await measureOverlays(makeState(mode: .jump, stops: [s0]), ContentViewInitialState(mode: .jump, cardOpen: true),
                                              size: size, name: "handle-open-\(label(size))")
-            guard let handle = open.overlays["panelHandle"], let card = open.overlays["modeCard"], let required = open.requiredInset else {
-                XCTFail("harness: handle and card measured with the card open (\(label(size))): \(open)")
-                continue
-            }
-            XCTAssertFalse(overlap(handle, card), "open: the handle \(handle) is not under the card \(card) (\(label(size)))")
-            XCTAssertGreaterThanOrEqual(handle.minX - card.maxX, required,
-                                        "open: the handle \(handle) sits one inset beside the card \(card) (\(label(size)))")
             let saved = await measureOverlays(makeState(mode: .teleport), ContentViewInitialState(mode: .teleport, savedOpen: true),
                                               size: size, name: "handle-saved-\(label(size))")
-            guard let savedHandle = saved.overlays["panelHandle"], let savedCard = saved.overlays["savedCard"],
-                  let savedRequired = saved.requiredInset else {
-                XCTFail("harness: handle and Saved card measured with the Saved card open (\(label(size))): \(saved)")
-                continue
+            for (name, measured, cardKey) in [("open", open, "modeCard"), ("saved", saved, "savedCard")] {
+                guard let handle = measured.overlays["panelHandle"], let card = measured.overlays[cardKey] else {
+                    XCTFail("harness: handle and \(cardKey) measured (\(name), \(label(size))): \(measured)")
+                    continue
+                }
+                XCTAssertEqual(handle.minX, card.maxX, accuracy: 0.5,
+                               "\(name): the handle \(handle) touches the trailing edge of \(cardKey) \(card) (\(label(size)))")
+                XCTAssertTrue(handle.minY >= card.minY - 0.5 && handle.maxY <= card.maxY + 0.5,
+                              "\(name): the handle \(handle) lies along \(cardKey) \(card) (\(label(size)))")
+                XCTAssertEqual(handle.midY, card.midY, accuracy: 0.5, "\(name): the handle is centred on \(cardKey) (\(label(size)))")
             }
-            XCTAssertFalse(overlap(savedHandle, savedCard),
-                           "saved: the handle \(savedHandle) is not under the Saved card \(savedCard) (\(label(size)))")
-            XCTAssertGreaterThanOrEqual(savedHandle.minX - savedCard.maxX, savedRequired,
-                                        "saved: the handle \(savedHandle) sits one inset beside the Saved card \(savedCard) (\(label(size)))")
         }
     }
 }
