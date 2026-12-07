@@ -105,7 +105,6 @@
 // MARK: - Settings
 "settings.title" = "Settings";
 "settings.general" = "General";
-"settings.appearance" = "Appearance";
 "settings.advanced" = "Advanced";
 "settings.about" = "About";
 
@@ -116,10 +115,6 @@
 "settings.general.rememberLastLocationDesc" = "Restore last location when app restarts";
 
 // Appearance Settings
-"settings.appearance.theme" = "Theme";
-"settings.appearance.themeLight" = "Light";
-"settings.appearance.themeDark" = "Dark";
-"settings.appearance.themeSystem" = "System";
 "settings.appearance.mapStyle" = "Map Style";
 "settings.appearance.mapStyleStandard" = "Standard";
 "settings.appearance.mapStyleSatellite" = "Satellite";

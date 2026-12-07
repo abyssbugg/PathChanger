@@ -118,7 +118,7 @@ final class PersistentScrollCueTests: XCTestCase {
 
     func testOverflowingSettingsPanelShowsAPersistentScroller() async {
         let state = makeState(mode: .teleport, stopCount: 0)
-        let sheet = OrganicSettingsSheet(isPresented: .constant(true), appearanceRaw: .constant("dark"))
+        let sheet = OrganicSettingsSheet(isPresented: .constant(true))
             .environmentObject(state)
             .environmentObject(TunneldManager.shared)
         let root = await host(sheet, size: CGSize(width: WindowLayout.minimumContentSize.width,

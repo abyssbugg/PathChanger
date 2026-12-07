@@ -143,7 +143,6 @@ enum L10n {
     enum Settings {
         static let title = LocalizedStringKey("settings.title")
         static let general = LocalizedStringKey("settings.general")
-        static let appearance = LocalizedStringKey("settings.appearance")
         static let advanced = LocalizedStringKey("settings.advanced")
         static let about = LocalizedStringKey("settings.about")
 
@@ -155,10 +154,6 @@ enum L10n {
         }
 
         enum Appearance {
-            static let theme = LocalizedStringKey("settings.appearance.theme")
-            static let themeLight = LocalizedStringKey("settings.appearance.themeLight")
-            static let themeDark = LocalizedStringKey("settings.appearance.themeDark")
-            static let themeSystem = LocalizedStringKey("settings.appearance.themeSystem")
             static let mapStyle = LocalizedStringKey("settings.appearance.mapStyle")
             static let mapStyleStandard = LocalizedStringKey("settings.appearance.mapStyleStandard")
             static let mapStyleSatellite = LocalizedStringKey("settings.appearance.mapStyleSatellite")

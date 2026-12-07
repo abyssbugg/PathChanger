@@ -22,6 +22,9 @@ enum OrganicAppearance: String, CaseIterable, Identifiable {
     static func persisted(_ rawValue: String?) -> OrganicAppearance {
         rawValue.flatMap(OrganicAppearance.init(rawValue:)) ?? .light
     }
+
+    /// The other theme: what the title-bar theme button switches to (UX-6: its only control).
+    var toggled: OrganicAppearance { self == .dark ? .light : .dark }
 }
 
 /// UI-001 / D8: the one minimum size for the main window and its content. The

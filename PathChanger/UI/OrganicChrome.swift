@@ -326,6 +326,12 @@ struct OrganicTitleBar: View {
         appearanceValue = appearanceRaw.wrappedValue
     }
 
+    /// UX-6: the title-bar button is the only theme control. It writes the saved theme through the
+    /// parent's binding, the `PathChanger.Appearance` key, so a theme saved by an earlier build still applies.
+    func toggleAppearance() {
+        appearanceRaw = OrganicAppearance.persisted(appearanceRaw).toggled.rawValue
+    }
+
     var body: some View {
 #if DEBUG
         let _ = GUIRenderCounts.titleBar += 1
@@ -349,9 +355,7 @@ struct OrganicTitleBar: View {
                     selected: false,
                     help: appearance == .dark ? "Switch to light" : "Switch to dark"
                 ) {
-                    appearanceRaw = appearance == .dark
-                        ? OrganicAppearance.light.rawValue
-                        : OrganicAppearance.dark.rawValue
+                    toggleAppearance()
                 }
                 chromeCircleButton(glyph: .settings, selected: settingsShown, help: "Settings") {
                     showSettings.toggle()

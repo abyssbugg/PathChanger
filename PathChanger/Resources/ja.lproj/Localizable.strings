@@ -105,7 +105,6 @@
 // MARK: - Settings
 "settings.title" = "設定";
 "settings.general" = "一般";
-"settings.appearance" = "外観";
 "settings.advanced" = "詳細設定";
 "settings.about" = "このアプリについて";
 
@@ -116,10 +115,6 @@
 "settings.general.rememberLastLocationDesc" = "アプリ再起動時に最後の位置を復元";
 
 // Appearance Settings
-"settings.appearance.theme" = "テーマ";
-"settings.appearance.themeLight" = "ライト";
-"settings.appearance.themeDark" = "ダーク";
-"settings.appearance.themeSystem" = "システム";
 "settings.appearance.mapStyle" = "マップスタイル";
 "settings.appearance.mapStyleStandard" = "標準";
 "settings.appearance.mapStyleSatellite" = "衛星";

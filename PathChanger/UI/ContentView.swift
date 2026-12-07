@@ -489,10 +489,7 @@ struct ContentView: View {
             .background(Organic.bg)
 
             if showSettings {
-                OrganicSettingsSheet(
-                    isPresented: $showSettings,
-                    appearanceRaw: $appearanceRaw
-                )
+                OrganicSettingsSheet(isPresented: $showSettings)
                     .zIndex(30)
             }
         }

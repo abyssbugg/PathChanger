@@ -31,7 +31,6 @@ struct OrganicSettingsSheet: View {
     @EnvironmentObject var tunneldManager: TunneldManager
     @ObservedObject private var favorites = LocationFavoritesManager.shared
     @Binding var isPresented: Bool
-    @Binding var appearanceRaw: String
 
     @AppStorage("showCoordinatesOnMap") private var showCoordinatesOnMap: Bool = true
     @AppStorage("keepLocationCentered") private var keepCentered: Bool = true
@@ -89,7 +88,6 @@ struct OrganicSettingsSheet: View {
             ContentHuggingLayout {
                 PersistentScrollView {
                     VStack(alignment: .leading, spacing: 22) {
-                        appearanceSection
                         connectionSection
                         movementSection
                         mapSection
@@ -150,21 +148,6 @@ struct OrganicSettingsSheet: View {
     }
 
     // MARK: Sections
-
-    private var appearanceSection: some View {
-        section("Appearance") {
-            row("Theme", "Light or dark, for the window and the map") {
-                OrganicSegmented(
-                    options: OrganicAppearance.allCases,
-                    selection: selectedAppearance,
-                    title: { $0 == .light ? "Light" : "Dark" },
-                    icon: { $0 == .light ? "sun.max" : "moon" },
-                    onSelect: { appearanceRaw = $0.rawValue }
-                )
-                .fixedSize()
-            }
-        }
-    }
 
     private var connectionSection: some View {
         section(
@@ -371,10 +354,6 @@ struct OrganicSettingsSheet: View {
                 .buttonStyle(OrganicOutlineButtonStyle(tone: tone))
                 .accessibilityLabel("\(actionLabel) \(title.lowercased())")
         }
-    }
-
-    private var selectedAppearance: OrganicAppearance {
-        OrganicAppearance.persisted(appearanceRaw)
     }
 
     private var historyDetail: String {

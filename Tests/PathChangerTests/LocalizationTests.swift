@@ -116,7 +116,6 @@ final class LocalizationTests: XCTestCase {
     func testSettingsNamespaceExists() {
         XCTAssertNotNil(L10n.Settings.title)
         XCTAssertNotNil(L10n.Settings.general)
-        XCTAssertNotNil(L10n.Settings.appearance)
         XCTAssertNotNil(L10n.Settings.advanced)
         XCTAssertNotNil(L10n.Settings.about)
 
@@ -127,10 +126,6 @@ final class LocalizationTests: XCTestCase {
         XCTAssertNotNil(L10n.Settings.General.rememberLastLocationDesc)
 
         // Appearance settings
-        XCTAssertNotNil(L10n.Settings.Appearance.theme)
-        XCTAssertNotNil(L10n.Settings.Appearance.themeLight)
-        XCTAssertNotNil(L10n.Settings.Appearance.themeDark)
-        XCTAssertNotNil(L10n.Settings.Appearance.themeSystem)
         XCTAssertNotNil(L10n.Settings.Appearance.mapStyle)
         XCTAssertNotNil(L10n.Settings.Appearance.mapStyleStandard)
         XCTAssertNotNil(L10n.Settings.Appearance.mapStyleSatellite)

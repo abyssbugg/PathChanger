@@ -753,3 +753,55 @@ final class OrganicTitleBarEqualityTests: XCTestCase {
         }
     }
 }
+
+/// UX-6 (ux-batch addendum-1): the theme is set only from the title bar. The Settings panel has no
+/// theme control, and the title-bar button keeps the saved `PathChanger.Appearance` key.
+@MainActor
+final class TitleBarThemeTests: XCTestCase {
+    private static let suiteName = "PathChangerTests.TitleBarTheme"
+    private static let key = "PathChanger.Appearance"
+
+    private func source(_ path: String) throws -> String {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        return try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8)
+    }
+
+    func testTheSettingsPanelHasNoThemeControl() throws {
+        let sheet = try source("PathChanger/UI/OrganicSettingsSheet.swift")
+        for removed in ["appearanceSection", "appearanceRaw", "OrganicAppearance", "row(\"Theme\"", "section(\"Appearance\")"] {
+            XCTAssertFalse(sheet.contains(removed), "the Settings panel still has \(removed)")
+        }
+        let content = try source("PathChanger/UI/ContentView.swift")
+        XCTAssertTrue(content.contains("OrganicSettingsSheet(isPresented: $showSettings)"), "Settings is opened without a theme binding")
+    }
+
+    func testTheTitleBarButtonTogglesAndPersistsTheSavedTheme() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: Self.suiteName))
+        defaults.removePersistentDomain(forName: Self.suiteName)
+        defer { defaults.removePersistentDomain(forName: Self.suiteName) }
+        defaults.set(OrganicAppearance.light.rawValue, forKey: Self.key)
+        let binding = Binding(get: { defaults.string(forKey: Self.key) ?? OrganicAppearance.light.rawValue },
+                              set: { defaults.set($0, forKey: Self.key) })
+        let titleBar = OrganicTitleBar(appState: AppState(startBackgroundServices: false), showDeviceMenu: .constant(false),
+                                       showSettings: .constant(false), appearanceRaw: binding, onRefresh: {})
+        titleBar.toggleAppearance()
+        XCTAssertEqual(defaults.string(forKey: Self.key), OrganicAppearance.dark.rawValue, "light switches to dark and is saved")
+        titleBar.toggleAppearance()
+        XCTAssertEqual(defaults.string(forKey: Self.key), OrganicAppearance.light.rawValue, "dark switches back to light and is saved")
+        defaults.set("unknown", forKey: Self.key)
+        titleBar.toggleAppearance()
+        XCTAssertEqual(defaults.string(forKey: Self.key), OrganicAppearance.dark.rawValue, "an unreadable saved theme reads as light")
+    }
+
+    func testTheButtonAndTheWindowUseTheSameSavedKey() throws {
+        let chrome = try source("PathChanger/UI/OrganicChrome.swift")
+        XCTAssertTrue(chrome.contains("help: appearance == .dark ? \"Switch to light\" : \"Switch to dark\"\n                ) {\n                    toggleAppearance()"),
+                      "the title-bar theme button runs toggleAppearance()")
+        let content = try source("PathChanger/UI/ContentView.swift")
+        XCTAssertTrue(content.contains("@AppStorage(\"PathChanger.Appearance\") private var appearanceRaw"), "the saved key is unchanged")
+        XCTAssertTrue(content.contains("appearanceRaw: $appearanceRaw,"), "the title bar writes the window's saved theme")
+        XCTAssertTrue(content.contains(".preferredColorScheme(OrganicAppearance.persisted(appearanceRaw).colorScheme)"))
+        XCTAssertEqual(OrganicAppearance.light.toggled, .dark)
+        XCTAssertEqual(OrganicAppearance.dark.toggled, .light)
+    }
+}
