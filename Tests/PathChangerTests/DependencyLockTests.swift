@@ -804,3 +804,155 @@ final class LintSizeRatchetTests: XCTestCase {
         return (process.terminationStatus, try String(contentsOf: outputURL, encoding: .utf8))
     }
 }
+
+/// AUD2-1: the app reads every string through `Bundle.main`, so the bundler must
+/// put the compiled `en.lproj` and `ja.lproj` into `Contents/Resources` (where the
+/// Xcode wrapper puts them). These tests run `scripts/bundle-localizations.sh`
+/// against a fixture SwiftPM resource bundle; they never run the bundler.
+final class BundleLocalizationsTests: XCTestCase {
+    private var repositoryRoot: URL {
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+    }
+
+    private var workRoot: URL!
+    private var binPath: URL { workRoot.appendingPathComponent("bin", isDirectory: true) }
+    private var resourcesDir: URL { workRoot.appendingPathComponent("PathChanger.app/Contents/Resources", isDirectory: true) }
+
+    override func setUpWithError() throws {
+        workRoot = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("tmp_rovodev-localizations-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: resourcesDir, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        if let workRoot {
+            try? FileManager.default.removeItem(at: workRoot)
+        }
+        workRoot = nil
+    }
+
+    private enum Layout {
+        /// `PathChanger_PathChanger.bundle/<lang>.lproj`
+        case flat
+        /// `PathChanger_PathChanger.bundle/Contents/Resources/<lang>.lproj`
+        case deep
+    }
+
+    /// Builds a fixture resource bundle from the committed source tables.
+    /// `overrides` replaces a language's table text; a missing language is left out.
+    private func makeResourceBundle(
+        layout: Layout,
+        languages: [String] = ["en", "ja"],
+        overrides: [String: String] = [:]
+    ) throws {
+        var root = binPath.appendingPathComponent("PathChanger_PathChanger.bundle", isDirectory: true)
+        if layout == .deep {
+            root = root.appendingPathComponent("Contents/Resources", isDirectory: true)
+        }
+        for language in languages {
+            let lproj = root.appendingPathComponent("\(language).lproj", isDirectory: true)
+            try FileManager.default.createDirectory(at: lproj, withIntermediateDirectories: true)
+            let destination = lproj.appendingPathComponent("Localizable.strings")
+            if let text = overrides[language] {
+                try Data(text.utf8).write(to: destination)
+            } else {
+                try FileManager.default.copyItem(at: sourceTable(language), to: destination)
+            }
+        }
+    }
+
+    private func sourceTable(_ language: String) -> URL {
+        repositoryRoot.appendingPathComponent("PathChanger/Resources/\(language).lproj/Localizable.strings")
+    }
+
+    private func runScript() throws -> (status: Int32, stderr: String) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/bash")
+        process.arguments = [
+            repositoryRoot.appendingPathComponent("scripts/bundle-localizations.sh").path,
+            binPath.path,
+            resourcesDir.path
+        ]
+        process.environment = ["PATH": "/usr/bin:/bin"]
+        let errorPipe = Pipe()
+        process.standardError = errorPipe
+        process.standardOutput = FileHandle.nullDevice
+        try process.run()
+        let errorData = errorPipe.fileHandleForReading.readDataToEndOfFile()
+        try? errorPipe.fileHandleForReading.close()
+        process.waitUntilExit()
+        return (process.terminationStatus, String(bytes: errorData, encoding: .utf8) ?? "")
+    }
+
+    private func table(at url: URL) -> [String: String]? {
+        NSDictionary(contentsOf: url) as? [String: String]
+    }
+
+    private func bundledTable(_ language: String) -> URL {
+        resourcesDir.appendingPathComponent("\(language).lproj/Localizable.strings")
+    }
+
+    private func assertBothLocalizationsCopied(_ layout: Layout, file: StaticString = #filePath, line: UInt = #line) throws {
+        try makeResourceBundle(layout: layout)
+        let result = try runScript()
+        XCTAssertEqual(result.status, 0, "\(layout): \(result.stderr)", file: file, line: line)
+        for language in ["en", "ja"] {
+            let bundled = table(at: bundledTable(language))
+            XCTAssertNotNil(bundled, "\(layout): Contents/Resources/\(language).lproj/Localizable.strings", file: file, line: line)
+            XCTAssertEqual(bundled, table(at: sourceTable(language)), "\(layout): \(language) table copied whole", file: file, line: line)
+        }
+        XCTAssertEqual(table(at: bundledTable("ja"))?["settings.title"], "設定", "\(layout): a ja string resolves", file: file, line: line)
+        XCTAssertEqual(table(at: bundledTable("en"))?["settings.title"], "Settings", "\(layout): an en string resolves", file: file, line: line)
+    }
+
+    func testCopiesBothCompiledLocalizationsFromAFlatResourceBundle() throws {
+        try assertBothLocalizationsCopied(.flat)
+    }
+
+    func testCopiesBothCompiledLocalizationsFromADeepResourceBundle() throws {
+        try assertBothLocalizationsCopied(.deep)
+    }
+
+    func testFailsClosedWhenJapaneseIsMissing() throws {
+        try makeResourceBundle(layout: .flat, languages: ["en"])
+        let result = try runScript()
+        XCTAssertNotEqual(result.status, 0, "a bundle without ja must fail")
+        XCTAssertTrue(result.stderr.contains("ja.lproj"), "the error names the missing table: \(result.stderr)")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: resourcesDir.appendingPathComponent("en.lproj").path),
+                       "nothing is copied when any table is missing")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: resourcesDir.appendingPathComponent("ja.lproj").path))
+    }
+
+    func testFailsClosedWhenEnglishIsMissing() throws {
+        try makeResourceBundle(layout: .deep, languages: ["ja"])
+        let result = try runScript()
+        XCTAssertNotEqual(result.status, 0, "a bundle without en must fail")
+        XCTAssertTrue(result.stderr.contains("en.lproj"), result.stderr)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: resourcesDir.appendingPathComponent("ja.lproj").path))
+    }
+
+    func testFailsClosedOnAMalformedTable() throws {
+        try makeResourceBundle(layout: .flat, overrides: ["ja": "\"settings.title\" = ;\n"])
+        let result = try runScript()
+        XCTAssertNotEqual(result.status, 0, "a table plutil rejects must fail")
+        XCTAssertTrue(result.stderr.contains("ja.lproj"), result.stderr)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: resourcesDir.appendingPathComponent("en.lproj").path))
+    }
+
+    /// The bundler calls the step before signing, with no `|| true`, under `set -euo pipefail`.
+    func testBundlerCopiesLocalizationsBeforeSigning() throws {
+        let source = try String(contentsOf: repositoryRoot.appendingPathComponent("build-app-bundle.sh"), encoding: .utf8)
+        XCTAssertTrue(source.contains("set -euo pipefail"))
+        let call = "bash scripts/bundle-localizations.sh \"$BUILD_BIN_PATH\" \"$RESOURCES_DIR\""
+        let callLines = source.components(separatedBy: "\n").filter { $0.contains(call) }
+        XCTAssertEqual(callLines.count, 1, "the bundler runs the localization step once")
+        XCTAssertFalse(callLines.first?.contains("|| true") ?? true, "a localization failure must stop the bundle")
+        guard let callRange = source.range(of: call), let signRange = source.range(of: "Step 8: Code signing") else {
+            return XCTFail("localization call or signing step missing")
+        }
+        XCTAssertLessThan(callRange.lowerBound, signRange.lowerBound, "localizations are copied before the bundle is signed")
+    }
+}

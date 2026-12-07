@@ -179,6 +179,13 @@ else
     echo -e "${YELLOW}⚠ Fonts folder not found${NC}"
 fi
 
+# Step 5.8: Copy localizations (AUD2-1). The app reads strings from Bundle.main,
+# so en.lproj and ja.lproj go into Contents/Resources; a missing or malformed
+# table stops the bundle (set -euo pipefail).
+echo -e "${BLUE}Step 5.8: Copying localizations...${NC}"
+bash scripts/bundle-localizations.sh "$BUILD_BIN_PATH" "$RESOURCES_DIR"
+echo -e "${GREEN}✓ en.lproj and ja.lproj copied${NC}"
+
 # Step 6: Create PkgInfo
 echo -e "${BLUE}Step 6: Creating PkgInfo...${NC}"
 echo -n "APPL????" > "$CONTENTS_DIR/PkgInfo"
