@@ -1909,7 +1909,7 @@ struct PersistentBridgeWireResponse: Codable, Sendable {
     /// What the helper measured for the connection that carried the command:
     /// `USB`, `Network`, or `unknown`. Parsed only by `MeasuredTransport`.
     var physical_transport: String?
-
+    var locationMayBeActive: Bool? // AUD2-2: `location_may_be_active`, set_location only.
     /// The Python helper emits `actual_channel` on socket responses
     /// (scripts/location_bridge.py set_location/clear_location success
     /// payloads). The Swift property stays `channel`; only the wire key
@@ -1929,8 +1929,8 @@ struct PersistentBridgeWireResponse: Codable, Sendable {
         case replaced
         case mounted
         case physical_transport
+        case locationMayBeActive = "location_may_be_active"
     }
-
     var invalidatesManagedHelperState: Bool {
         code == "UNAUTHORIZED"
     }
@@ -2579,7 +2579,7 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
                 category: .device,
                 repeatKey: "PersistentBridge.set_location"
             )
-            throw Self.commandFailure(error: response.error, code: response.code)
+            throw response.setLocationFailure
         }
         // The command reached the device: end the failure run under this key (shared by
         // the transport-failure line in `logCommandFailure` and the line above).

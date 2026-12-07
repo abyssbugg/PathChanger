@@ -113,3 +113,154 @@ final class LocationInjectionReceiptTests: XCTestCase {
         }
     }
 }
+
+/// AUD2-2: when the helper cannot persist session ownership after `set_location`, it
+/// replies `OWNERSHIP_RECORD_FAILED` with `location_may_be_active: true`
+/// (scripts/location_bridge.py `_execute_validated_socket_command`). The phone may hold
+/// the point, so the app reads uncertain (as P0-4), never a plain "nothing applied".
+@MainActor
+final class LocationMayBeActiveTests: XCTestCase {
+    private let held = LocationCoordinate(latitude: 36.30, longitude: -86.62)
+    private let requested = LocationCoordinate(latitude: 36.40, longitude: -86.70)
+    private let helperError = "Failed to persist helper session ownership: record unavailable"
+
+    private var repositoryRoot: URL {
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+    }
+
+    private func source(_ path: String) throws -> String {
+        try String(contentsOf: repositoryRoot.appendingPathComponent(path), encoding: .utf8)
+    }
+
+    /// The helper's reply, as `_execute_validated_socket_command` builds it.
+    private func helperReply(mayBeActive: Bool?) throws -> PersistentBridgeWireResponse {
+        var object: [String: Any] = [
+            "success": false,
+            "error": helperError,
+            "code": "OWNERSHIP_RECORD_FAILED",
+            "request_id": UUID().uuidString,
+            "session_generation": 1,
+            "ownership_record_may_be_stale": true
+        ]
+        if let mayBeActive { object["location_may_be_active"] = mayBeActive }
+        let data = try JSONSerialization.data(withJSONObject: object)
+        return try JSONDecoder().decode(PersistentBridgeWireResponse.self, from: data)
+    }
+
+    private func queuedRequest() -> LocationApplicationRequest {
+        LocationApplicationRequest(
+            id: UUID(), target: .init(stableDeviceID: "device", transport: .usb),
+            coordinate: requested, mode: .joystick
+        )
+    }
+
+    func testTheHelperWarningIsDecoded() throws {
+        XCTAssertEqual(try helperReply(mayBeActive: true).locationMayBeActive, true)
+        XCTAssertEqual(try helperReply(mayBeActive: false).locationMayBeActive, false)
+        XCTAssertNil(try helperReply(mayBeActive: nil).locationMayBeActive)
+    }
+
+    func testASetLocationFailureWithTheWarningIsNotAPlainFailure() throws {
+        XCTAssertEqual(try helperReply(mayBeActive: true).setLocationFailure as? LocationMayBeActiveError,
+                       LocationMayBeActiveError(detail: helperError))
+        for flag in [false, nil] as [Bool?] {
+            XCTAssertEqual(
+                try helperReply(mayBeActive: flag).setLocationFailure as? PersistentLocationBridge.PersistentBridgeError,
+                .bridgeError(helperError), "without the warning it stays a plain failure (\(String(describing: flag)))"
+            )
+        }
+        XCTAssertTrue(LocationMayBeActiveError(detail: helperError).localizedDescription.contains("may hold"))
+    }
+
+    /// Only `set_location` throws the warning; `clear_location` keeps the plain mapping.
+    func testOnlySetLocationThrowsTheWarning() throws {
+        let bridge = try source("PathChanger/Device/PersistentLocationBridge.swift")
+        let passing = "throw response.setLocationFailure"
+        let plain = "throw Self.commandFailure(error: response.error, code: response.code)"
+        XCTAssertEqual(bridge.components(separatedBy: passing).count - 1, 1)
+        XCTAssertEqual(bridge.components(separatedBy: plain).count - 1, 1, "clear_location keeps the plain mapping")
+        let setFailure = try XCTUnwrap(bridge.range(of: "set_location failed (generation"))
+        let clearFailure = try XCTUnwrap(bridge.range(of: "clear_location failed (generation"))
+        let passingRange = try XCTUnwrap(bridge.range(of: passing))
+        let plainRange = try XCTUnwrap(bridge.range(of: plain))
+        XCTAssertLessThan(setFailure.lowerBound, passingRange.lowerBound)
+        XCTAssertLessThan(bridge.distance(from: setFailure.lowerBound, to: passingRange.lowerBound), 600)
+        XCTAssertLessThan(clearFailure.lowerBound, plainRange.lowerBound)
+        XCTAssertLessThan(bridge.distance(from: clearFailure.lowerBound, to: plainRange.lowerBound), 600)
+    }
+
+    func testTheCoordinatorKeepsTheRequestAsPossiblyHeldAndReadsUncertain() throws {
+        let coordinator = LocationSessionCoordinator(injector: FakeLocationInjector())
+        let identity = LocationSessionIdentity(
+            stableDeviceID: "device-123", transport: .wifi, endpointClass: .direct, generation: 1
+        )
+        coordinator.connectionReady(identity)
+        coordinator.select(held, mode: .teleport)
+        let first = try coordinator.beginApplication()
+        XCTAssertNil(coordinator.accept(LocationInjectionReceipt(
+            requestID: first.id, session: UUID(), coordinate: held, transport: .wifi,
+            endpointClass: .direct, sessionGeneration: 1, completedAt: Date(), outcome: .applied
+        )))
+        coordinator.select(requested, mode: .teleport)
+        let request = try coordinator.beginApplication()
+        // A pick made while the reply is out does not replace what the phone may hold.
+        coordinator.select(LocationCoordinate(latitude: 36.50, longitude: -86.80), mode: .teleport)
+
+        _ = coordinator.reject(requestID: request.id, error: LocationMayBeActiveError(detail: helperError))
+
+        guard case .uncertain(let lastReceipt, let reason) = coordinator.state.application else {
+            return XCTFail("a point the phone may hold must read uncertain, got \(coordinator.state.application)")
+        }
+        XCTAssertEqual(lastReceipt?.requestID, first.id, "nothing confirmed the new point: the last receipt stays")
+        XCTAssertTrue(reason.contains("may hold"), reason)
+        XCTAssertEqual(coordinator.state.desiredLocation, requested, "the request's coordinate is kept as possibly held")
+        guard case .failed = coordinator.state.connection else {
+            return XCTFail("the connection reconciles (fails, then recovers), got \(coordinator.state.connection)")
+        }
+        // Reconciliation: once connected again, the possibly held point is applied again.
+        coordinator.connectionReady(LocationSessionIdentity(
+            stableDeviceID: "device-123", transport: .wifi, endpointClass: .direct, generation: 2
+        ))
+        XCTAssertEqual(try coordinator.beginApplication().coordinate, requested)
+    }
+
+    func testAQueuedPointThePhoneMayHoldIsALossNeverAFailedPoint() {
+        var tracker = LocationSessionGenerationTracker()
+        let session = tracker.resolve(stableDeviceID: "device", transport: .usb, endpointClass: .direct)
+        let request = queuedRequest()
+        let event = LocationBridgeEvent.queuedFailure(
+            LocationMayBeActiveError(detail: helperError), request: request, session: session, endpointClass: .direct
+        )
+        XCTAssertEqual(event, .sessionLost(nil, reason: helperError))
+        let date = Date(timeIntervalSince1970: 42)
+        let plain = LocationBridgeEvent.queuedFailure(
+            PersistentLocationBridge.PersistentBridgeError.bridgeError(helperError),
+            request: request, session: session, endpointClass: .direct, completedAt: date
+        )
+        guard case .receipt(let receipt) = plain, case .failed = receipt.outcome else {
+            return XCTFail("any other queued failure is a failed receipt, got \(plain)")
+        }
+        XCTAssertEqual(receipt.requestID, request.id)
+    }
+
+    /// The bridge keeps the session record for a point the phone may hold (as for a
+    /// cancel), and the queue reports its failures through `queuedFailure`.
+    func testTheBridgeKeepsTheSessionRecordAndTheQueueUsesQueuedFailure() throws {
+        let bridge = try source("PathChanger/Device/DevLocationBridge.swift")
+        let keep = "} catch let mayBeActive as LocationMayBeActiveError {\n"
+        let parts = bridge.components(separatedBy: keep)
+        XCTAssertEqual(parts.count - 1, 1, "apply catches the warning")
+        guard parts.count == 2 else { return }
+        let clause = parts[1].components(separatedBy: "} catch").first ?? ""
+        XCTAssertTrue(clause.contains("throw mayBeActive"))
+        XCTAssertFalse(clause.contains("rollbackApply"), "the session record is kept")
+        XCTAssertTrue(parts[1].contains("generationTracker.rollbackApply(applyRollback)"),
+                      "the warning is caught before the catch that rolls the record back")
+        XCTAssertTrue(bridge.contains("emit(.queuedFailure(error, request: context.request, session: context.session"))
+        XCTAssertFalse(bridge.contains("outcome: .failed(code: String(describing: error))"),
+                       "the queue builds its failed receipt only through queuedFailure")
+    }
+}

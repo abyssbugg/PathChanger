@@ -335,11 +335,10 @@ final class LocationSessionCoordinator: ObservableObject {
     }
 
     let errorText = error.localizedDescription
-    // P0-4 (audit #12, R-14): the provider applied it; only the durable confirmation
-    // failed. The new receipt is kept and the location reads uncertain until a
-    // reconciliation confirms it, never failed and never rolled back to the old receipt.
-    if case .appliedButUnconfirmed(let receipt, _)? = error as? LocationInjectionError {
-      adoptUnconfirmedReceipt(receipt)
+    // P0-4 (audit #12, R-14) and AUD2-2: the provider applied it or may have; only the
+    // durable confirmation or the helper's record failed. The location reads uncertain
+    // until a reconciliation confirms it, never failed and never rolled back.
+    if adoptsPossiblyHeldLocation(error, request: pendingRequest) {
       connectionLost(reason: errorText)
       return nil
     }
@@ -788,5 +787,24 @@ final class LocationSessionCoordinator: ObservableObject {
   func failClear(reason: String) {
     setApplicationPhase(.failed(reason))
     locationEpoch &+= 1
+  }
+}
+
+extension LocationSessionCoordinator {
+  /// P0-4 and AUD2-2: whether the phone may hold this rejected request's location. An
+  /// acknowledgement whose durable confirmation failed keeps its receipt; a helper that
+  /// could not record its ownership (`location_may_be_active`) keeps the request's
+  /// coordinate as possibly held, with no receipt. Either way the location reads uncertain
+  /// and the next recovery reapplies it: never a plain "nothing applied".
+  fileprivate func adoptsPossiblyHeldLocation(_ error: Error, request: LocationApplicationRequest) -> Bool {
+    if case .appliedButUnconfirmed(let receipt, _)? = error as? LocationInjectionError {
+      adoptUnconfirmedReceipt(receipt)
+      return true
+    }
+    if error is LocationMayBeActiveError {
+      state.desiredLocation = request.coordinate
+      return true
+    }
+    return false
   }
 }

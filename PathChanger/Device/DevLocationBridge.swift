@@ -703,6 +703,9 @@ actor DevLocationBridge: LocationInjecting {
                 reason: reason,
                 generationTracker: &generationTracker
             )
+        } catch let mayBeActive as LocationMayBeActiveError {
+            // AUD2-2: the provider may have applied it: keep the session record, as for a cancel.
+            throw mayBeActive
         } catch let cancellation as CancellationError {
             // The provider may still have applied the location before the cancel
             // landed, so the session record is kept: forgetting it would orphan a
@@ -1025,18 +1028,10 @@ actor DevLocationBridge: LocationInjecting {
             } catch {
                 // A queued application request owns a pending coordinator request:
                 // dropping the failure silently leaves the application phase `.applying`
-                // forever. Emit a failed receipt so the coordinator rejects it honestly.
+                // forever. Emit a failed receipt so the coordinator rejects it honestly, or a
+                // loss for a point the phone may hold (AUD2-2; `LocationBridgeEvent.queuedFailure`).
                 if let context = queuedApplicationContexts.removeValue(forKey: queuedRequest.id) {
-                    emit(.receipt(LocationInjectionReceipt(
-                        requestID: context.request.id,
-                        session: context.session.sessionID,
-                        coordinate: context.request.coordinate,
-                        transport: context.request.target.transport,
-                        endpointClass: context.endpointClass,
-                        sessionGeneration: context.session.generation,
-                        completedAt: Date(),
-                        outcome: .failed(code: String(describing: error))
-                    )))
+                    emit(.queuedFailure(error, request: context.request, session: context.session, endpointClass: context.endpointClass))
                 }
                 Logger.debug("Failed to process queued location request: \(error)", category: .device, deviceUDID: queuedRequest.device.id, iosVersion: queuedRequest.device.productVersion)
             }
