@@ -314,13 +314,9 @@ struct PathChangerApp: App {
                 .appShortcut(.setLocation)
                 .disabled(!appState.acceptsWindowShortcuts)
 
-                Button("Clear Location") {
-                    Task {
-                        await appState.clearLocation()
-                    }
-                }
+                Button("Clear Location") { appState.requestClearLocation() }
                 .appShortcut(.clearLocation)
-                .disabled(!appState.acceptsWindowShortcuts)
+                .disabled(!appState.canRequestClear)
 
                 Divider()
 
@@ -859,7 +855,8 @@ class AppState: ObservableObject, LocationTerminationHandling {
     /// arrow keys and the window's location and simulation shortcuts never act behind it
     /// (review 2026-11-04 round 2 issue 8).
     @Published var isSettingsPanelShown: Bool = false
-    var acceptsWindowShortcuts: Bool { !isSettingsPanelShown }
+    /// AUD2-3: the one "Return to real GPS?" confirmation (ContentView shows it).
+    @Published var isClearConfirmationShown = false
     @Published var showRouteImport: Bool = false
     @Published var showOnboarding: Bool = false
     @Published var lastError: String? {

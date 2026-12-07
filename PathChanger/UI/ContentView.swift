@@ -420,7 +420,6 @@ struct ContentView: View {
     @State private var longitudeInput: String = ""
     @State private var addressText: String = "Tap the map"
     @State private var currentError: ErrorHandler.AppError?
-    @State private var showClearConfirmation = false
     /// The location row's width and the ideal width of each section form (UX-3b `LocationRowPlan`).
     @State private var locationRowWidth: CGFloat = 0
     @State private var locationRowWidths = LocationRowPlan.Widths()
@@ -646,7 +645,7 @@ struct ContentView: View {
         .background(locationRowMeasurements)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Location")
-        .confirmationDialog("Return to real GPS?", isPresented: $showClearConfirmation, titleVisibility: .visible) {
+        .confirmationDialog("Return to real GPS?", isPresented: $appState.isClearConfirmationShown, titleVisibility: .visible) {
             Button("Clear simulated location", role: .destructive) { Task { await appState.clearLocation() } }
             Button("Cancel", role: .cancel) {}
         } message: {
@@ -1128,7 +1127,7 @@ extension ContentView {
 
     private func clearLocationButton(iconOnly: Bool) -> some View {
         let canClear = appState.locationPresentation.canClear
-        return Button { showClearConfirmation = true } label: {
+        return Button { appState.requestClearLocation() } label: {
             Label("Clear", systemImage: "xmark.circle")
                 .labelStyle(LocationActionLabelStyle(iconOnly: iconOnly))
                 .font(Organic.body(11.5, weight: .bold))

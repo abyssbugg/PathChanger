@@ -66,6 +66,14 @@ extension View {
     }
 }
 
+extension AppState {
+    var acceptsWindowShortcuts: Bool { !isSettingsPanelShown }
+    /// AUD2-3: Location › Clear Location, ⌘K and the location panel's Clear button share this
+    /// eligibility and the one confirmation; none of them clears without asking.
+    var canRequestClear: Bool { acceptsWindowShortcuts && locationPresentation.canClear }
+    func requestClearLocation() { if canRequestClear { isClearConfirmationShown = true } }
+}
+
 // MARK: - Showing the panel
 
 extension View {

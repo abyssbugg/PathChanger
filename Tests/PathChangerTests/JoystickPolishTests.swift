@@ -477,3 +477,95 @@ final class SettingsPanelShortcutTests: XCTestCase {
         XCTAssertTrue(state.acceptsWindowShortcuts)
     }
 }
+
+/// AUD2-3: Location › Clear Location and ⌘K cleared with no confirmation and no eligibility
+/// check; the button asks "Return to real GPS?" and is disabled when nothing may be held.
+/// All three now share `canRequestClear` and the one confirmation.
+@MainActor
+final class ClearRequestTests: XCTestCase {
+    private let point = LocationCoordinate(latitude: 35.67620, longitude: 139.65030)
+    private let session = LocationSessionIdentity(
+        stableDeviceID: "clear-request-device",
+        transport: .usb,
+        endpointClass: .direct,
+        generation: 1
+    )
+
+    private func readyState(_ fake: FakeLocationInjector) -> AppState {
+        let state = AppState(startBackgroundServices: false, locationInjector: fake)
+        state.selectedDevice = Device(id: "clear-request-device", displayName: "Clear Device", connectionType: .usb)
+        state.isTunneldRunning = true
+        state.activeMode = .teleport
+        state.simulationSpeed = .teleport
+        state.loadRoute(from: [point])
+        state.targetLocation = point
+        state.locationSessionCoordinator.select(point, mode: .teleport)
+        state.locationSessionCoordinator.connectionReady(session)
+        return state
+    }
+
+    private func heldState() async -> (AppState, FakeLocationInjector) {
+        let fake = FakeLocationInjector()
+        let state = readyState(fake)
+        let move = Task { await state.startSimulation() }
+        await fake.waitUntilApplicationPending()
+        await fake.releaseNextApplication(session: session)
+        await move.value
+        return (state, fake)
+    }
+
+    private func clearCalls(_ fake: FakeLocationInjector) async -> Int {
+        await fake.calls().filter {
+            if case .clear = $0 { return true }
+            return false
+        }.count
+    }
+
+    func testClearRequestWithNothingHeldNeitherAsksNorClears() async {
+        let fake = FakeLocationInjector()
+        let state = readyState(fake)
+        XCTAssertFalse(state.locationPresentation.canClear)
+        XCTAssertFalse(state.canRequestClear)
+        state.requestClearLocation()
+        XCTAssertFalse(state.isClearConfirmationShown)
+        let clears = await clearCalls(fake)
+        XCTAssertEqual(clears, 0)
+    }
+
+    func testClearRequestWhileHeldAsksFirstAndSendsNothing() async {
+        let (state, fake) = await heldState()
+        XCTAssertTrue(state.locationPresentation.canClear)
+        XCTAssertTrue(state.canRequestClear)
+        state.requestClearLocation()
+        XCTAssertTrue(state.isClearConfirmationShown, "Clear must ask before it returns the phone to real GPS")
+        let clears = await clearCalls(fake)
+        XCTAssertEqual(clears, 0, "Requesting Clear must not clear before the user confirms")
+        XCTAssertEqual(state.currentLocation, point)
+    }
+
+    func testClearRequestBehindTheSettingsPanelDoesNothing() async {
+        let (state, fake) = await heldState()
+        state.isSettingsPanelShown = true
+        XCTAssertFalse(state.canRequestClear)
+        state.requestClearLocation()
+        XCTAssertFalse(state.isClearConfirmationShown)
+        let clears = await clearCalls(fake)
+        XCTAssertEqual(clears, 0)
+        XCTAssertEqual(state.currentLocation, point)
+    }
+
+    func testMenuShortcutAndButtonShareOneEligibilityAndConfirmation() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let app = try String(contentsOf: root.appendingPathComponent("PathChanger/PathChangerApp.swift"), encoding: .utf8)
+        let content = try String(contentsOf: root.appendingPathComponent("PathChanger/UI/ContentView.swift"), encoding: .utf8)
+        let menu = try XCTUnwrap(app.range(of: "Button(\"Clear Location\")"))
+        let menuItem = String(app[menu.lowerBound...].prefix(260))
+        XCTAssertTrue(menuItem.contains("appState.requestClearLocation()"), menuItem)
+        XCTAssertFalse(menuItem.contains("await appState.clearLocation"), "The menu must not clear without asking")
+        XCTAssertTrue(menuItem.contains(".disabled(!appState.canRequestClear)"), menuItem)
+        XCTAssertTrue(content.contains("Button { appState.requestClearLocation() }"))
+        XCTAssertTrue(content.contains("isPresented: $appState.isClearConfirmationShown"))
+        XCTAssertFalse(content.contains("showClearConfirmation"), "One confirmation state, owned by AppState")
+    }
+}
