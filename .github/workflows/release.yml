@@ -253,6 +253,21 @@ jobs:
           exit 1
         fi
 
+    - name: Verify App Bundle Localizations
+      run: |
+        set -euo pipefail
+        # AUD2-1: the app reads every string from its own bundle; a bundle without both
+        # compiled tables would show raw keys. Fail closed before the DMG is made.
+        APP="${APP_BUNDLE_BUILD_ROOT}/PathChanger.app"
+        for lang in en ja; do
+          TABLE="${APP}/Contents/Resources/${lang}.lproj/Localizable.strings"
+          test -f "$TABLE" || { echo "Missing ${lang}.lproj/Localizable.strings in the app bundle" >&2; exit 1; }
+          plutil -lint "$TABLE"
+        done
+        resolve() { plutil -convert json -o - "${APP}/Contents/Resources/$1.lproj/Localizable.strings" | python3 -c 'import json,sys; print(json.load(sys.stdin)["settings.title"])'; }
+        test "$(resolve en)" = "Settings" || { echo "en settings.title does not resolve to Settings" >&2; exit 1; }
+        test "$(resolve ja)" = "設定" || { echo "ja settings.title does not resolve to 設定" >&2; exit 1; }
+
     - name: Create DMG
       run: |
         set -euo pipefail
