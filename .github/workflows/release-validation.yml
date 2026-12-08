@@ -14,10 +14,10 @@ env:
   # can never silently change the toolchain.
   DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
   APP_NAME: PathChanger
-  SPARKLE_VERSION: "2.8.1"
-  # SHA-256 of the official Sparkle-2.8.1.tar.xz release asset; the Setup Sparkle
+  SPARKLE_VERSION: "2.10.1"
+  # SHA-256 of the official Sparkle-2.10.1.tar.xz release asset; the Setup Sparkle
   # step verifies the download against it (F-04).
-  SPARKLE_SHA256: "5cddb7695674ef7704268f38eccaee80e3accbf19e61c1689efff5b6116d85be"
+  SPARKLE_SHA256: "1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27"
 
 defaults:
   run:
