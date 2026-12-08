@@ -31,8 +31,13 @@ enum OrganicAppearance: String, CaseIterable, Identifiable {
 /// window (`PathChangerApp`) and `ContentView` both size themselves with it, so
 /// the window can never be resized below what the panels need. The audit saw the
 /// panels clip when the window allowed 1100 points while the content asked for 1180.
+/// WIN-1 (owner brief, 2026-12-08): the minimum is 960×640; below `oneRowDesignSize` the
+/// location row moves its status section to a second row (`LocationRowPlan.statusOnSecondRow`).
 enum WindowLayout {
-    static let minimumContentSize = CGSize(width: 1180, height: 760)
+    static let minimumContentSize = CGSize(width: 960, height: 640)
+    /// The window the one-row location panel was designed at (the minimum before WIN-1). The search
+    /// field's growth is anchored here, so every layout at this width and wider is unchanged by WIN-1.
+    static let oneRowDesignSize = CGSize(width: 1180, height: 760)
 }
 
 /// UI-005: where overlays sit on the map. One inset separates every overlay from the
@@ -72,8 +77,10 @@ enum LocationPanelMetrics {
     static let searchMinWidth: CGFloat = 240
     static let searchBaseWidth: CGFloat = 300
     static let searchMaxWidth: CGFloat = 420
-    /// The row's width at the minimum window (the map chrome keeps `Organic.space4` on each side).
-    static let referenceRowWidth: CGFloat = WindowLayout.minimumContentSize.width - 2 * 16
+    /// The row's width at the one-row design window (the map chrome keeps `Organic.space4` on each side).
+    static let referenceRowWidth: CGFloat = WindowLayout.oneRowDesignSize.width - 2 * 16
+    /// WIN-1: the panel's height with the status section on its own second row.
+    static let twoRowHeight: CGFloat = 2 * height + sectionGap
     /// The status section (owner option 1, 2026-12-05): each cell's side padding, the space between the
     /// cells and the action buttons, and Saved & History at 32 pt (its hit area stays above 28 pt).
     static let statusCellPadding: CGFloat = 5
@@ -87,6 +94,9 @@ enum LocationPanelMetrics {
 /// when space is short, in order: (a) status values without their titles, (b) icon-only Reapply and Clear,
 /// (c) search down to its minimum width, (d) icon-only modes. A wider row gives the extra space to search
 /// and the gaps, never to bigger controls. The modes stay centred, so search and status share equal sides.
+/// WIN-1: when even icon-only modes leave a side too narrow for search or the most compact status, the
+/// status section moves to its own second row at the trailing edge, in the first form the whole row holds;
+/// search and the centred modes keep the first row (modes labelled when their side still holds search).
 struct LocationRowPlan: Equatable {
     /// Most to least room: titles, values only, icon actions, then the Applied cell without its place name,
     /// then the Connection cell as Ready plus its measured-transport glyph (owner decision 2026-12-07).
@@ -104,6 +114,11 @@ struct LocationRowPlan: Equatable {
     let searchWidth: CGFloat
     /// The width each side of the centred modes leaves for search and for status.
     let side: CGFloat
+    /// WIN-1: the status section is on a second row under search and the modes.
+    var statusOnSecondRow = false
+
+    /// The location panel's height: one row, or two with the status section on the second.
+    var panelHeight: CGFloat { statusOnSecondRow ? LocationPanelMetrics.twoRowHeight : LocationPanelMetrics.height }
 
     static func make(rowWidth: CGFloat, widths: Widths, searchFocused: Bool) -> LocationRowPlan {
         guard rowWidth > 0, widths.status.count == StatusForm.allCases.count else {
@@ -112,11 +127,19 @@ struct LocationRowPlan: Equatable {
         }
         func side(_ modes: CGFloat) -> CGFloat { max(0, (rowWidth - modes) / 2 - LocationPanelMetrics.sectionGap) }
         let mostCompactStatus = widths.status[StatusForm.connectionCompact.rawValue]
+        let cap = min(LocationPanelMetrics.searchMaxWidth,
+                      LocationPanelMetrics.searchBaseWidth + max(0, rowWidth - LocationPanelMetrics.referenceRowWidth) / 4)
+        if side(widths.modesIconOnly) < max(LocationPanelMetrics.searchMinWidth, mostCompactStatus) {
+            let modesIconOnly = side(widths.modesLabelled) < LocationPanelMetrics.searchMinWidth
+            let available = side(modesIconOnly ? widths.modesIconOnly : widths.modesLabelled)
+            let status = StatusForm.allCases.first { widths.status[$0.rawValue] <= rowWidth } ?? .connectionCompact
+            return LocationRowPlan(status: status, modesIconOnly: modesIconOnly,
+                                   searchWidth: searchFocused ? available : min(available, cap), side: available,
+                                   statusOnSecondRow: true)
+        }
         let modesIconOnly = side(widths.modesLabelled) < max(LocationPanelMetrics.searchMinWidth, mostCompactStatus)
         let available = side(modesIconOnly ? widths.modesIconOnly : widths.modesLabelled)
         let status = StatusForm.allCases.first { widths.status[$0.rawValue] <= available } ?? .connectionCompact
-        let cap = min(LocationPanelMetrics.searchMaxWidth,
-                      LocationPanelMetrics.searchBaseWidth + max(0, rowWidth - LocationPanelMetrics.referenceRowWidth) / 4)
         return LocationRowPlan(status: status, modesIconOnly: modesIconOnly,
                                searchWidth: searchFocused ? available : min(available, cap), side: available)
     }
@@ -232,9 +255,10 @@ extension View {
 #endif
     }
 
-    /// UI-005: the mode card's place in the map area (`ModeContextCard.placementInsets`).
-    func modeCardPlacement() -> some View {
-        recordsMapOverlayFrame("modeCard").padding(ModeContextCard.placementInsets)
+    /// UI-005: the mode card's place in the map area (`ModeContextCard.placementInsets`), under a location
+    /// panel of `panelHeight` (one row, or two at narrow windows: WIN-1).
+    func modeCardPlacement(panelHeight: CGFloat = LocationPanelMetrics.height) -> some View {
+        recordsMapOverlayFrame("modeCard").padding(ModeContextCard.placementInsets(panelHeight: panelHeight))
     }
 
     /// UI-005: the panel handle at rest, with no card open: one inset from the map's leading edge.

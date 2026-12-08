@@ -94,10 +94,13 @@ struct ModeContextCard: View {
     /// Where ContentView places the card in the map area: 12 pt below the location panel,
     /// on the panel's left edge, ending above MapKit's logo and Legal row (UI-005).
     /// Trailing is the shared map overlay inset.
-    static let placementInsets = EdgeInsets(
-        top: Organic.space4 + LocationPanelMetrics.height + Organic.space3,
-        leading: MapOverlayLayout.inset, bottom: MapOverlayLayout.bottomLeadingClearance, trailing: MapOverlayLayout.inset
-    )
+    static let placementInsets = placementInsets(panelHeight: LocationPanelMetrics.height)
+
+    /// WIN-1: the card starts one gap under a location panel of `panelHeight` (one or two rows).
+    static func placementInsets(panelHeight: CGFloat) -> EdgeInsets {
+        EdgeInsets(top: Organic.space4 + panelHeight + Organic.space3, leading: MapOverlayLayout.inset,
+                   bottom: MapOverlayLayout.bottomLeadingClearance, trailing: MapOverlayLayout.inset)
+    }
 
     @EnvironmentObject var appState: AppState
     @EnvironmentObject var tunneldManager: TunneldManager

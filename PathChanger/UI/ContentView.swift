@@ -585,7 +585,7 @@ struct ContentView: View {
                 SavedPlacesCard(tab: $savedTab, onSelect: applyPlace, onClose: { savedOpen = false })
                     .attachesPanelHandle(handleButton)
                     .padding(.leading, ModeContextCard.placementInsets.leading)
-                    .padding(.top, ModeContextCard.placementInsets.top)
+                    .padding(.top, ModeContextCard.placementInsets(panelHeight: locationRowPlan.panelHeight).top)
                     .zIndex(26)
             } else if cardOpen {
                 ModeContextCard(
@@ -598,7 +598,7 @@ struct ContentView: View {
                     onCommitCoords: commitTeleport
                 )
                 .attachesPanelHandle(handleButton)
-                .modeCardPlacement()
+                .modeCardPlacement(panelHeight: locationRowPlan.panelHeight)
                 .zIndex(25)
             }
 
@@ -623,26 +623,40 @@ struct ContentView: View {
     /// five modes centred on the window's centre line, then Connection, Location, Movement and the applied
     /// coordinate with Reapply, Clear and Saved & History at the trailing edge. `LocationRowPlan` compacts
     /// the sections only when the row is short, from the ideal widths of copies that are never shown.
+    /// WIN-1: at narrow windows the status section takes its own second row under search and the modes.
+    private var locationRowPlan: LocationRowPlan {
+        LocationRowPlan.make(rowWidth: locationRowWidth, widths: locationRowWidths, searchFocused: searchFocused)
+    }
+
     private var locationPanel: some View {
-        let plan = LocationRowPlan.make(rowWidth: locationRowWidth, widths: locationRowWidths, searchFocused: searchFocused)
+        let plan = locationRowPlan
 #if DEBUG
         MapOverlayFrames.locationRow = LocationRowRecord(rowWidth: locationRowWidth, widths: locationRowWidths,
                                                          searchFocused: searchFocused, plan: plan)
 #endif
-        return ZStack {
-            HStack(spacing: 0) {
-                searchBarPanel
-                    .frame(width: plan.searchWidth)
-                    .accessibilitySortPriority(3)
-                Spacer(minLength: 0)
+        return VStack(alignment: .trailing, spacing: LocationPanelMetrics.sectionGap) {
+            ZStack {
+                HStack(spacing: 0) {
+                    searchBarPanel
+                        .frame(width: plan.searchWidth)
+                        .accessibilitySortPriority(3)
+                    Spacer(minLength: 0)
+                    if !plan.statusOnSecondRow {
+                        statusBarPanel(plan.status, records: true)
+                            .accessibilitySortPriority(1)
+                    }
+                }
+                modeBarPanel(iconOnly: plan.modesIconOnly)
+                    .accessibilitySortPriority(2)
+            }
+            .frame(height: LocationPanelMetrics.height)
+            if plan.statusOnSecondRow {
                 statusBarPanel(plan.status, records: true)
                     .accessibilitySortPriority(1)
             }
-            modeBarPanel(iconOnly: plan.modesIconOnly)
-                .accessibilitySortPriority(2)
         }
-        .frame(maxWidth: .infinity)
-        .frame(height: LocationPanelMetrics.height)
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .frame(height: plan.panelHeight, alignment: .top)
         .background(locationRowMeasurements)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Location")

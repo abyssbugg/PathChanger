@@ -306,3 +306,34 @@ final class OnboardingSheetLayoutTests: XCTestCase {
         return problems
     }
 }
+
+/// WIN-1: the main window's size and position come back on relaunch, fitted to today's screen, and a hosted
+/// test run neither saves nor restores a frame (AppKit would write it to the app's own defaults domain).
+final class WindowFrameRestoreTests: XCTestCase {
+    private let visible = NSRect(x: 0, y: 25, width: 1512, height: 920)
+    private let minimum = WindowLayout.minimumContentSize
+
+    func testTheTestHostNeverRestoresAFrame() {
+        XCTAssertFalse(WindowChrome.restoresFrame(hostingTests: true))
+        XCTAssertTrue(WindowChrome.restoresFrame(hostingTests: false))
+        XCTAssertTrue(AppRuntimeEnvironment.isHostingTests, "harness: this suite runs in the test host")
+    }
+
+    func testASavedFrameInsideTheScreenIsKept() {
+        let saved = NSRect(x: 100, y: 80, width: 1200, height: 800)
+        XCTAssertEqual(WindowChrome.fittedFrame(saved, minimum: minimum, visible: visible), saved)
+    }
+
+    func testASavedFrameIsNeverBelowTheMinimumNorLargerThanTheScreen() {
+        let small = WindowChrome.fittedFrame(NSRect(x: 10, y: 30, width: 400, height: 300), minimum: minimum, visible: visible)
+        XCTAssertEqual(small.size, minimum)
+        let large = WindowChrome.fittedFrame(NSRect(x: 0, y: 25, width: 2560, height: 1400), minimum: minimum, visible: visible)
+        XCTAssertEqual(large.size, visible.size)
+    }
+
+    func testAFrameSavedOnARemovedDisplayIsMovedOntoTheScreen() {
+        let fitted = WindowChrome.fittedFrame(NSRect(x: 2600, y: -900, width: 1180, height: 760), minimum: minimum, visible: visible)
+        XCTAssertTrue(visible.contains(fitted), "\(fitted) is inside \(visible)")
+        XCTAssertEqual(fitted.size, CGSize(width: 1180, height: 760))
+    }
+}

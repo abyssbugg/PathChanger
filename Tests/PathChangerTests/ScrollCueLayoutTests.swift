@@ -96,7 +96,7 @@ final class PersistentScrollCueTests: XCTestCase {
         let card = ZStack(alignment: .topLeading) {
             ModeContextCard(mode: .constant(mode), latitudeInput: .constant(""), longitudeInput: .constant(""),
                             address: "Tap the map", onClose: {}, onMove: {}, onCommitCoords: {})
-                .padding(ModeContextCard.placementInsets)
+                .padding(ModeContextCard.placementInsets(panelHeight: LocationPanelMetrics.twoRowHeight))
         }
         .environmentObject(state)
         .environmentObject(TunneldManager.shared)
@@ -165,6 +165,7 @@ final class PersistentScrollCueTests: XCTestCase {
         let root = await host(content, size: WindowLayout.minimumContentSize, titled: true)
         let window = try XCTUnwrap(root.window)
         XCTAssertTrue(WindowChrome.isApplied(to: window), "the window has the one-line title bar")
+        XCTAssertEqual(window.frameAutosaveName, "", "the test host neither saves nor restores a window frame (WIN-1)")
         for size in [WindowLayout.minimumContentSize, CGSize(width: 1800, height: 1100)] {
             window.setContentSize(size)
             await TestAppWindow.settle(window, root, size: size) {
@@ -313,7 +314,8 @@ final class SavedPlacesCardLayoutTests: XCTestCase {
                     Color.clear.preference(key: SavedCardFrameKey.self, value: proxy.frame(in: .named("savedHost")))
                 })
                 .padding(.leading, ModeContextCard.placementInsets.leading)
-                .padding(.top, ModeContextCard.placementInsets.top)
+                // WIN-1: at the minimum window the location panel has two rows.
+                .padding(.top, ModeContextCard.placementInsets(panelHeight: LocationPanelMetrics.twoRowHeight).top)
         }
         .coordinateSpace(name: "savedHost")
         .onPreferenceChange(SavedCardFrameKey.self) { cardFrame = $0 }
@@ -427,8 +429,10 @@ final class LocationPanelBarsSourceTests: XCTestCase {
             if !text.contains(".locationSection(") || !text.contains(key) { problems.append("\(start) is not drawn as its own section") }
         }
         let panel = body(of: "private var locationPanel: some View", until: "\n    }\n", in: content) ?? ""
-        if !panel.contains("ZStack {") || !panel.contains("HStack(spacing: 0)") || panel.contains("VStack(") {
-            problems.append("the sections are not one row (search and status in an HStack, the modes centred over it)")
+        // WIN-1: a second row (a VStack) only for the status section, and only when the plan moves it there.
+        if !panel.contains("ZStack {") || !panel.contains("HStack(spacing: 0)")
+            || panel.components(separatedBy: "VStack(").count - 1 > 1 || panel.contains("VStack(") != panel.contains("if plan.statusOnSecondRow {") {
+            problems.append("the sections are not one row (search and status in an HStack, the modes centred over it), or two only for status")
         }
         let pill = body(of: "private func modePill(", until: "private var savedHistoryButton", in: content) ?? ""
         if pill.isEmpty || pill.contains("location.savedHistory") || pill.contains("savedHistoryButton") {
@@ -460,6 +464,8 @@ private struct RowMeasurement {
     let zoom: CGRect?
     let atMinimum: Bool
     let searchFocused: Bool
+    /// WIN-1: the status section is on its own second row.
+    var secondRow = false
 }
 
 extension GUIArrangementSnapshotTests {
@@ -485,8 +491,8 @@ extension GUIArrangementSnapshotTests {
                 }
                 guard let record = MapOverlayFrames.locationRow else { problems.append("no row record \(place)"); continue }
                 var found = rowProblems(RowMeasurement(frames: frames, card: card, cardKey: cardKey, map: measured.map,
-                                                       zoom: measured.overlays["zoomStack"], atMinimum: size == WindowLayout.minimumContentSize,
-                                                       searchFocused: record.searchFocused), at: place)
+                                                       zoom: measured.overlays["zoomStack"], atMinimum: size == WindowLayout.oneRowDesignSize,
+                                                       searchFocused: record.searchFocused, secondRow: record.plan.statusOnSecondRow), at: place)
                 if record.plan != LocationRowPlan.make(rowWidth: record.rowWidth, widths: record.widths, searchFocused: record.searchFocused) {
                     found.append("the row \(record.plan) is not the plan of its measured widths \(place)")
                 }
@@ -510,10 +516,16 @@ extension GUIArrangementSnapshotTests {
         let (search, modes, status, group, map) = (row.frames[0], row.frames[1], row.frames[2], row.frames[3], row.map)
         for (name, frame) in [("search", search), ("modes", modes), ("status", status)] {
             if !near(frame.height, LocationPanelMetrics.height, 0.5) { found.append("\(name) section is \(frame.height) pt tall \(place)") }
-            if !near(frame.minY, search.minY, 0.5) { found.append("\(name) section \(frame) is not in one row with search \(search) \(place)") }
+            if !(row.secondRow && name == "status"), !near(frame.minY, search.minY, 0.5) {
+                found.append("\(name) section \(frame) is not in one row with search \(search) \(place)")
+            }
             if !map.insetBy(dx: -0.5, dy: -0.5).contains(frame) { found.append("\(name) section \(frame) is clipped by the map \(map) \(place)") }
         }
-        if modes.minX - search.maxX < 7.5 || status.minX - modes.maxX < 7.5 {
+        // WIN-1: on a narrow window the status section is one gap under search and the modes, overlapping neither.
+        if row.secondRow, !near(status.minY, search.maxY + LocationPanelMetrics.sectionGap, 0.5) || overlap(status, search) || overlap(status, modes) {
+            found.append("the second-row status \(status) is not one gap under search \(search) and the modes \(modes) \(place)")
+        }
+        if modes.minX - search.maxX < 7.5 || (!row.secondRow && status.minX - modes.maxX < 7.5) {
             found.append("sections overlap or are under 8 pt apart: search \(search), modes \(modes), status \(status) \(place)")
         }
         if !near(search.minX, map.minX + Organic.space4, 1) { found.append("search \(search) is not at the leading edge of \(map) \(place)") }
@@ -540,8 +552,9 @@ extension GUIArrangementSnapshotTests {
             }
         }
         if !status.contains(saved) { found.append("Saved & History \(saved) is not in the status section \(status) \(place)") }
-        if card.minY < search.maxY || card.minY > search.maxY + Organic.space3 + 1 {
-            found.append("\(row.cardKey) \(card) does not start one gap under the row \(search) \(place)")
+        let rowBottom = max(search.maxY, status.maxY)
+        if card.minY < rowBottom || card.minY > rowBottom + Organic.space3 + 1 {
+            found.append("\(row.cardKey) \(card) does not start one gap under the panel (bottom \(rowBottom)) \(place)")
         }
         if let zoom = row.zoom, [search, modes, status].contains(where: { overlap($0, zoom) }) {
             found.append("a section covers the zoom buttons \(zoom) \(place)")
@@ -578,8 +591,8 @@ extension GUIArrangementSnapshotTests {
                 continue
             }
             var found = rowProblems(RowMeasurement(frames: frames, card: card, cardKey: "modeCard", map: measured.map,
-                                                   zoom: measured.overlays["zoomStack"], atMinimum: size == WindowLayout.minimumContentSize,
-                                                   searchFocused: record.searchFocused), at: place)
+                                                   zoom: measured.overlays["zoomStack"], atMinimum: size == WindowLayout.oneRowDesignSize,
+                                                   searchFocused: record.searchFocused, secondRow: record.plan.statusOnSecondRow), at: place)
             let applied = measured.overlays["status.location.status.coordinate"] ?? .null
             let appliedMost = LocationPanelMetrics.appliedValueMaxWidth + 7 + 6 + 2 * LocationPanelMetrics.statusCellPadding + 0.5
             if applied.isNull || applied.width > appliedMost { found.append("the Applied cell \(applied) is not cut short to \(appliedMost) pt \(place)") }
@@ -595,7 +608,8 @@ extension GUIArrangementSnapshotTests {
             }
             // Wider than the minimum the row keeps labelled modes, the place name and the full connection text
             // (owner decision 2026-12-07); with this worst-case name only the cell titles may go.
-            if size != WindowLayout.minimumContentSize,
+            // WIN-1: checked where it always was, the 1800 pt window; narrower windows may compact.
+            if size == CGSize(width: 1800, height: 1100),
                record.plan.status.rawValue > LocationRowPlan.StatusForm.iconActions.rawValue || record.plan.modesIconOnly {
                 problems.append("the row is compacted at \(label(size)): \(record.plan)")
             }
@@ -608,7 +622,7 @@ extension GUIArrangementSnapshotTests {
             let fullTextFrom = { (form: LocationRowPlan.StatusForm) in
                 record.widths.modesLabelled + 2 * (record.widths.status[form.rawValue] + LocationPanelMetrics.sectionGap) + 2 * Organic.space4
             }
-            if size == WindowLayout.minimumContentSize {
+            if size == WindowLayout.oneRowDesignSize {
                 XCTContext.runActivity(named: "UX-3b option 4 thresholds (worst case: long name, transport unknown): fits from window \(fitsFrom), labelled modes from \(labelledFrom), name shown from \(fullTextFrom(.iconActions)), titled from \(fullTextFrom(.titled)); plan at 1180 \(record.plan.status) icon-only modes \(record.plan.modesIconOnly)") { _ in }
             }
             print("UX-3b row \(label(size)): plan \(record.plan) widths \(record.widths) labelled modes from window width \(labelledFrom) fits from \(fitsFrom)")
@@ -645,9 +659,10 @@ extension GUIArrangementSnapshotTests {
         cases += [FitCase(name: "Jump running", state: jump, initial: ContentViewInitialState(mode: .jump, cardOpen: true), key: "modeCard"),
                   FitCase(name: "Saved", state: makeState(mode: .teleport), initial: ContentViewInitialState(mode: .teleport, savedOpen: true), key: "savedCard")]
         var problems: [String] = []
-        for fit in cases {
-            let (name, key) = (fit.name, fit.key)
-            let measured = await measureOverlays(fit.state, fit.initial, size: WindowLayout.minimumContentSize, name: "fit-\(name)")
+        // WIN-1: at every tested window size, from the 960 x 640 minimum to full screen.
+        for size in Self.overlayWindowSizes { for fit in cases {
+            let (name, key) = (fit.name + " " + label(size), fit.key)
+            let measured = await measureOverlays(fit.state, fit.initial, size: size, name: "fit-\(name)")
             let bars = ["locationBar.search", "locationBar.modes", "locationBar.status"].compactMap { measured.overlays[$0] }
             guard let card = measured.overlays[key], bars.count == 3, !measured.map.isNull else {
                 problems.append("\(name): card, bars or map not measured"); continue
@@ -660,7 +675,7 @@ extension GUIArrangementSnapshotTests {
                     problems.append("\(name): Move and Reset not reachable, footer \(footer) in card \(card)")
                 }
             }
-        }
+        } }
         XCTAssertTrue(problems.isEmpty, problems.joined(separator: "\n"))
     }
 }

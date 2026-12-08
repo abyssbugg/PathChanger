@@ -590,6 +590,37 @@ final class LocationRowPlanTests: XCTestCase {
         }
     }
 
+    /// WIN-1: the widths measured at 960 x 640 (modes 460 labelled / 240 icon-only; status forms 649 to 419.5).
+    private let measured = LocationRowPlan.Widths(modesLabelled: 460, modesIconOnly: 240, status: [649, 631.5, 587.5, 519.5, 419.5])
+
+    func testTheMinimumWindowPutsTheStatusOnASecondRow() {
+        let narrow = LocationRowPlan.make(rowWidth: WindowLayout.minimumContentSize.width - 32, widths: measured, searchFocused: false)
+        XCTAssertTrue(narrow.statusOnSecondRow, "a 928 pt row cannot hold search, modes and status side by side")
+        XCTAssertTrue(narrow.modesIconOnly, "labelled modes would leave search 224 pt, under its 240 pt minimum")
+        XCTAssertEqual(narrow.side, (928 - 240) / 2 - 10)
+        XCTAssertEqual(narrow.searchWidth, LocationPanelMetrics.searchBaseWidth)
+        XCTAssertEqual(narrow.status, .titled, "the whole second row holds the titled status")
+        XCTAssertEqual(narrow.panelHeight, 2 * LocationPanelMetrics.height + LocationPanelMetrics.sectionGap)
+        XCTAssertEqual(LocationRowPlan.make(rowWidth: 928, widths: measured, searchFocused: true).searchWidth, narrow.side)
+    }
+
+    func testTheSecondRowStartsExactlyWhereOneRowNoLongerFits() {
+        let threshold = measured.modesIconOnly + 2 * (measured.status[4] + LocationPanelMetrics.sectionGap)
+        XCTAssertFalse(LocationRowPlan.make(rowWidth: threshold, widths: measured, searchFocused: false).statusOnSecondRow)
+        XCTAssertTrue(LocationRowPlan.make(rowWidth: threshold - 1, widths: measured, searchFocused: false).statusOnSecondRow)
+        for window in [WindowLayout.oneRowDesignSize.width, 1440, 1728, 1800] {
+            let wide = LocationRowPlan.make(rowWidth: window - 32, widths: measured, searchFocused: false)
+            XCTAssertFalse(wide.statusOnSecondRow, "\(window): one row")
+            XCTAssertEqual(wide.panelHeight, LocationPanelMetrics.height, "\(window)")
+        }
+    }
+
+    func testTheCardsStartOneGapUnderAPanelOfEitherHeight() {
+        XCTAssertEqual(ModeContextCard.placementInsets, ModeContextCard.placementInsets(panelHeight: LocationPanelMetrics.height))
+        XCTAssertEqual(ModeContextCard.placementInsets(panelHeight: LocationPanelMetrics.twoRowHeight).top,
+                       Organic.space4 + LocationPanelMetrics.twoRowHeight + Organic.space3)
+    }
+
     func testAnUnmeasuredRowIsNotCompacted() {
         let unmeasured = LocationRowPlan.make(rowWidth: 0, widths: widths, searchFocused: false)
         XCTAssertEqual(unmeasured.status, .titled)

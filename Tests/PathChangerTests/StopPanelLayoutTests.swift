@@ -718,9 +718,11 @@ final class WindowMinimumSizeTests: XCTestCase {
     }
 
     func testTheMinimumIsAtLeastWhatThePanelsNeed() {
-        // D8: the panels need about 1150 points of width; below that they clip.
-        XCTAssertGreaterThanOrEqual(WindowLayout.minimumContentSize.width, 1150)
-        XCTAssertGreaterThanOrEqual(WindowLayout.minimumContentSize.height, 740)
+        // WIN-1 (owner brief, 2026-12-08; was D8's 1150 x 740 floor): the minimum is 960 x 640. Below the one-row
+        // design window (1180 x 760, the old minimum) the status section takes a second row, so nothing clips;
+        // the layout tests check every overlay at both sizes.
+        XCTAssertEqual(WindowLayout.minimumContentSize, CGSize(width: 960, height: 640))
+        XCTAssertEqual(WindowLayout.oneRowDesignSize, CGSize(width: 1180, height: 760))
     }
 
     func testTheContentAsksForExactlyTheSharedMinimum() {
@@ -779,7 +781,9 @@ private let mapKitViewKinds: [(kind: String, classFragment: String)] = [
 extension GUIArrangementSnapshotTests {
     /// The minimum window and a large one. Light and Dark measured the same on 598ac22,
     /// so the layout is measured in Light.
-    static let overlayWindowSizes = [WindowLayout.minimumContentSize, CGSize(width: 1800, height: 1100)]
+    /// WIN-1: the minimum, the one-row design window, two common sizes and a full-screen 16-inch display (1728 x 1117).
+    static let overlayWindowSizes = [WindowLayout.minimumContentSize, WindowLayout.oneRowDesignSize, CGSize(width: 1440, height: 900),
+                                     CGSize(width: 1800, height: 1100), CGSize(width: 1728, height: 1117)]
 
     func measureOverlays(_ state: AppState, _ initial: ContentViewInitialState, size: CGSize, name: String) async -> MapOverlayMeasurement {
         // An earlier window's views keep laying out and would overwrite the shared records: take them down first.
