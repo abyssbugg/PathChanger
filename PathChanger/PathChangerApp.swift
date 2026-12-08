@@ -268,7 +268,7 @@ struct PathChangerApp: App {
 
     var body: some Scene {
         WindowGroup {
-            if dependencyValidator.validationStatus == .invalid {
+            if dependencyValidator.showsRepairView {
                 DependencyErrorView(validator: dependencyValidator)
                     .onAppear {
                         appDelegate.terminationHandler = appState
