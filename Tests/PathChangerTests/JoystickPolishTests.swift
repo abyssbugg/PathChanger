@@ -583,7 +583,7 @@ final class UncertainPickTests: XCTestCase {
                                 endpointClass: .direct, generation: generation)
     }
 
-    private func uncertainState() async -> AppState {
+    private func uncertainState(lose: Bool = true) async -> AppState {
         let fake = FakeLocationInjector()
         let state = AppState(startBackgroundServices: false, locationInjector: fake)
         state.selectedDevice = Device(id: "uncertain-pick-device", displayName: "Pick Device", connectionType: .usb)
@@ -598,8 +598,36 @@ final class UncertainPickTests: XCTestCase {
         await fake.waitUntilApplicationPending()
         await fake.releaseNextApplication(session: session(1))
         await move.value
-        state.locationSessionCoordinator.connectionLost(reason: "test loss")
+        if lose { state.locationSessionCoordinator.connectionLost(reason: "test loss") }
         return state
+    }
+
+    /// AUD2-2d: the rule holds in every state. A pick made while the location is held, then a
+    /// connection loss: recovery reapplies the held point, never the pick.
+    func testAPickWhileHeldIsStagedAndRecoveryAfterALossReappliesTheHeldPoint() async throws {
+        let state = await uncertainState(lose: false)
+        state.stageLocation(pick, for: .teleport)
+        XCTAssertEqual(state.locationSessionCoordinator.state.desiredLocation, held, "a pick must not replace the held record")
+        XCTAssertEqual(shown(state), pick)
+        state.locationSessionCoordinator.connectionLost(reason: "test loss")
+        state.locationSessionCoordinator.connectionReady(session(2))
+        XCTAssertEqual(try state.locationSessionCoordinator.beginApplication().coordinate, held,
+                       "recovery reapplies what the phone may hold, not the pick")
+        XCTAssertEqual(shown(state), pick)
+    }
+
+    func testAPickWhileAReplyIsPendingIsStagedAndNeverSentByRecovery() async throws {
+        let state = await uncertainState(lose: false)
+        state.locationSessionCoordinator.select(later, mode: .teleport)
+        let request = try state.locationSessionCoordinator.beginApplication()
+        state.stageLocation(pick, for: .teleport)
+        XCTAssertEqual(state.locationSessionCoordinator.state.desiredLocation, later, "the pending request stays the record")
+        XCTAssertEqual(shown(state), pick)
+        _ = state.locationSessionCoordinator.cancelPendingApplication(requestID: request.id)
+        state.locationSessionCoordinator.connectionLost(reason: "test loss")
+        state.locationSessionCoordinator.connectionReady(session(2))
+        XCTAssertNotEqual(try state.locationSessionCoordinator.beginApplication().coordinate, pick)
+        XCTAssertEqual(shown(state), pick)
     }
 
     private func shown(_ state: AppState) -> LocationCoordinate? {

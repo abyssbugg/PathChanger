@@ -818,11 +818,12 @@ extension LocationSessionCoordinator {
     state = next
   }
 
-  /// AUD2-2c: a map pick. While the location reads Uncertain the point recovery reapplies
-  /// stays; a different pick is staged (shown, sent only by Move) and picking that point
-  /// again ends it. Otherwise the same as `select`.
+  /// AUD2-2c/2d: a map pick. Whenever the phone may hold a point (held, reply pending,
+  /// Uncertain, lost), that point stays the record recovery, reconnect and Reapply send; a
+  /// different pick is staged (shown, sent only by Move) and picking that point again ends it.
+  /// With nothing on the phone (idle, clearing, failed) it is the same as `select`.
   func stage(_ coordinate: LocationCoordinate, mode: LocationMode) {
-    guard case .uncertain = state.application, let recoveryPoint = state.desiredLocation else {
+    guard state.application.mayHoldPoint, let recoveryPoint = state.desiredLocation else {
       return select(coordinate, mode: mode)
     }
     state.stagedPick = coordinate == recoveryPoint ? nil : coordinate
@@ -835,5 +836,15 @@ extension LocationSessionCoordinator {
     if let pick = next.desiredLocation, pick != coordinate { next.stagedPick = pick }
     next.desiredLocation = coordinate
     state = next
+  }
+}
+
+extension LocationApplicationPhase {
+  /// AUD2-2d: the states in which the phone may hold the desired point.
+  var mayHoldPoint: Bool {
+    switch self {
+    case .active, .applying, .uncertain, .lost: return true
+    case .idle, .clearing, .failed: return false
+    }
   }
 }
