@@ -859,6 +859,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
     @Published var isClearConfirmationShown = false
     @Published var showRouteImport: Bool = false
     @Published var showOnboarding: Bool = false
+    private(set) var firstRunGuidance = FirstRunGuidance.hidden
     @Published var lastError: String? {
         // Every assignment, wherever it is made, reaches the log (live 2026-11-01:
         // a failed Clear left no trace).
@@ -1111,6 +1112,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
         tunnelQuitController: (any TunnelQuitControlling)? = nil,
         stopTravelSettingsDefaults: UserDefaults? = AppRuntimeEnvironment.isHostingTests ? nil : AppPreferences.store,
         roadRouter: (any RoadRouting)? = nil,
+        firstRunGuidance: FirstRunGuidance = .resolved(store: AppPreferences.store, isHostingTests: AppRuntimeEnvironment.isHostingTests),
         placeNameResolver: PlaceNameResolver? = nil,
         automaticReconnect: AutomaticReconnectEnvironment? = nil,
         tunnelAutoReconnect: TunnelAutoReconnectEnvironment? = nil,
@@ -1346,13 +1348,10 @@ class AppState: ObservableObject, LocationTerminationHandling {
             .sink { [weak self] armed in self?.updateRemotePairingBrowsing(armed: armed) }
             .store(in: &cancellables)
 
-        // Check if onboarding is needed
-        let onboardingCompleted = AppPreferences.store.bool(forKey: "onboardingCompleted")
-        self.showOnboarding = !onboardingCompleted
+        self.firstRunGuidance = firstRunGuidance
+        self.showOnboarding = firstRunGuidance.presentsOnboarding
 
-        guard effectiveBackgroundServices || usesScriptedInjector else {
-            return
-        }
+        guard effectiveBackgroundServices || usesScriptedInjector else { return }
 
         // Start replaced a stalled helper connection: a location held on it ended.
         TunneldManager.shared.onHelperConnectionReplaced = { [weak self] deviceId in

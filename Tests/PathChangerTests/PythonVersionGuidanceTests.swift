@@ -7,6 +7,8 @@
 //  to do: install Python 3.13 with Homebrew or pyenv, then press Install pymobiledevice3.
 //
 
+import AppKit
+import SwiftUI
 import XCTest
 @testable import PathChanger
 
@@ -176,5 +178,85 @@ final class RepairProgressTests: XCTestCase {
         let app = try String(contentsOf: root.appendingPathComponent("PathChanger/PathChangerApp.swift"), encoding: .utf8)
         XCTAssertTrue(app.contains("if dependencyValidator.showsRepairView {"))
         XCTAssertFalse(app.contains("validationStatus == .invalid {"), "the window must not decide from one status")
+    }
+}
+
+/// BUG-1 (owner, 2026-12-08): the welcome sheet and the map coach opened over the owner's
+/// desktop while tests ran. The test host's preferences are an emptied suite, so both read
+/// as never seen. The test host presents neither unless a test asks; on a real first launch
+/// the coach waits until onboarding is finished.
+@MainActor
+final class FirstRunGuidanceTests: XCTestCase {
+    private let suiteName = "tmp_rovodev.pathchanger.first-run-guidance"
+
+    override func tearDown() {
+        UserDefaults().removePersistentDomain(forName: suiteName)
+        super.tearDown()
+    }
+
+    func testTheTestHostNeverPresentsFirstRunGuidance() {
+        let store = UserDefaults(suiteName: suiteName)!
+        store.removePersistentDomain(forName: suiteName)
+        XCTAssertEqual(FirstRunGuidance.resolved(store: store, isHostingTests: true), .hidden)
+        XCTAssertFalse(FirstRunGuidance.hidden.presentsOnboarding)
+        XCTAssertFalse(FirstRunGuidance.hidden.allowsCoach)
+
+        let firstLaunch = FirstRunGuidance.resolved(store: store, isHostingTests: false)
+        XCTAssertTrue(firstLaunch.presentsOnboarding, "a real first launch shows the welcome sheet")
+        XCTAssertTrue(firstLaunch.allowsCoach)
+        store.set(true, forKey: "onboardingCompleted")
+        XCTAssertFalse(FirstRunGuidance.resolved(store: store, isHostingTests: false).presentsOnboarding)
+    }
+
+    func testADefaultAppStateInTheTestHostPresentsNoOnboarding() {
+        let state = AppState(startBackgroundServices: false)
+        XCTAssertFalse(state.showOnboarding)
+        XCTAssertEqual(state.firstRunGuidance, .hidden)
+    }
+
+    func testATestCanAskForOnboarding() {
+        let asked = FirstRunGuidance(presentsOnboarding: true, allowsCoach: true)
+        let state = AppState(startBackgroundServices: false, firstRunGuidance: asked)
+        XCTAssertTrue(state.showOnboarding)
+        XCTAssertEqual(state.firstRunGuidance, asked)
+    }
+
+    func testTheCoachWaitsForOnboarding() {
+        let firstRun = FirstRunGuidance(presentsOnboarding: true, allowsCoach: true)
+        XCTAssertFalse(firstRun.showsCoach(dismissed: false, onboardingShown: true, standardLayout: true))
+        XCTAssertTrue(firstRun.showsCoach(dismissed: false, onboardingShown: false, standardLayout: true))
+        XCTAssertFalse(firstRun.showsCoach(dismissed: true, onboardingShown: false, standardLayout: true))
+        XCTAssertFalse(firstRun.showsCoach(dismissed: false, onboardingShown: false, standardLayout: false))
+        XCTAssertFalse(FirstRunGuidance.hidden.showsCoach(dismissed: false, onboardingShown: false, standardLayout: true))
+    }
+
+    /// The window opens the coach from the one decision, on appear and when the welcome
+    /// sheet closes, and never starts with it open.
+    func testTheWindowOpensTheCoachFromTheDecision() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let view = try String(contentsOf: root.appendingPathComponent("PathChanger/UI/ContentView.swift"), encoding: .utf8)
+        XCTAssertTrue(view.contains("@State private var coachOpen = false"))
+        XCTAssertFalse(view.contains("coachOpen = !dismissedCoach"), "the window must not decide alone")
+        XCTAssertEqual(view.components(separatedBy: "appState.firstRunGuidance.showsCoach(").count - 1, 1)
+        XCTAssertTrue(view.contains(".onChange(of: appState.showOnboarding) { _, _ in updateCoach() }"))
+        XCTAssertEqual(view.components(separatedBy: "updateCoach()").count - 1, 3, "declared, on appear, when the sheet closes")
+    }
+
+    /// The header spans the sheet in one shade: its left edge matches its middle.
+    func testTheOnboardingHeaderSpansTheSheet() throws {
+        let host = NSHostingView(rootView: OnboardingView())
+        host.frame = NSRect(x: 0, y: 0, width: 700, height: 550)
+        host.layoutSubtreeIfNeeded()
+        let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        let row = bitmap.pixelsHigh / 50
+        let edge = try XCTUnwrap(bitmap.colorAt(x: 2, y: row)?.usingColorSpace(.deviceRGB))
+        let middle = try XCTUnwrap(bitmap.colorAt(x: bitmap.pixelsWide / 2, y: row)?.usingColorSpace(.deviceRGB))
+        for (lhs, rhs) in [(edge.redComponent, middle.redComponent), (edge.greenComponent, middle.greenComponent),
+                       (edge.blueComponent, middle.blueComponent), (edge.alphaComponent, middle.alphaComponent)] {
+            XCTAssertEqual(lhs, rhs, accuracy: 0.02, "header edge \(edge) vs middle \(middle)")
+        }
+        XCTAssertGreaterThan(middle.alphaComponent, 0.9, "the header paints its background")
     }
 }

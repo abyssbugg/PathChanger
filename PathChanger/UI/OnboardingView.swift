@@ -214,6 +214,7 @@ struct OnboardingView: View {
             .padding(.top, 8)
         }
         .padding(.bottom, 20)
+        .frame(maxWidth: .infinity)
         .background(Color(NSColor.windowBackgroundColor))
     }
 

@@ -431,7 +431,7 @@ struct ContentView: View {
     @State private var showSearchResults = false
     @AppStorage("PathChanger.Appearance") private var appearanceRaw = OrganicAppearance.light.rawValue
     @AppStorage("dismissedCoach") private var dismissedCoach = false
-    @State private var coachOpen = true
+    @State private var coachOpen = false
     private let initialState: ContentViewInitialState
 
     init(initialState: ContentViewInitialState = .standard) {
@@ -503,7 +503,7 @@ struct ContentView: View {
             appState.isSettingsPanelShown = showSettings
             Organic.registerFonts()
             syncCoordFields()
-            coachOpen = !dismissedCoach && initialState == .standard
+            updateCoach()
         }
         .mirrorsSettingsPanel($showSettings, flag: $appState.isSettingsPanelShown)
         .onDisappear { appState.isSettingsPanelShown = false }
@@ -527,6 +527,7 @@ struct ContentView: View {
         .sheet(isPresented: $appState.showOnboarding) {
             OnboardingView()
         }
+        .onChange(of: appState.showOnboarding) { _, _ in updateCoach() }
         .sheet(isPresented: $showErrorDialog) {
             if let error = currentError {
                 if error.type == .iosVersionUnsupported {
@@ -953,6 +954,12 @@ struct ContentView: View {
             .padding(.bottom, 20)
         }
         .allowsHitTesting(true)
+    }
+
+    /// The map coach opens from the one first-run decision and waits for the welcome sheet.
+    private func updateCoach() {
+        coachOpen = appState.firstRunGuidance.showsCoach(
+            dismissed: dismissedCoach, onboardingShown: appState.showOnboarding, standardLayout: initialState == .standard)
     }
 
     private func cycleMapStyle() {
