@@ -260,3 +260,49 @@ final class FirstRunGuidanceTests: XCTestCase {
         XCTAssertGreaterThan(middle.alphaComponent, 0.9, "the header paints its background")
     }
 }
+
+/// BUG-2 (owner screenshot, 2026-12-08): the fixed 700x550 sheet cut the header icon and the Back /
+/// Get Started buttons on the last page. Every page, in the room a minimum window (640), a large window
+/// (1100) and a squeezed sheet (420) give it: the icon and the buttons sit fully inside the sheet, and the
+/// sheet stays inside its room.
+@MainActor
+final class OnboardingSheetLayoutTests: XCTestCase {
+    private let keys = ["onboarding.sheet", "onboarding.headerIcon", "onboarding.primary"]
+
+    func testEveryPageKeepsItsIconAndButtonsInsideTheSheet() async {
+        var problems: [String] = []
+        for step in OnboardingStep.allCases {
+            for room in [CGFloat(640), 1100, 420] {
+                problems += await measure(step, room: room)
+            }
+        }
+        XCTAssertTrue(problems.isEmpty, problems.joined(separator: "\n"))
+    }
+
+    private func measure(_ step: OnboardingStep, room: CGFloat) async -> [String] {
+        MapOverlayFrames.frames = [:]
+        let size = CGSize(width: 900, height: room)
+        let host = NSHostingView(rootView: OnboardingView(initialStep: step))
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        let wanted = keys + (step == .welcome ? [] : ["onboarding.back"])
+        await TestAppWindow.settle(window, host, size: size) {
+            wanted.allSatisfy { MapOverlayFrames.frames[$0] != nil }
+        }
+        let name = "\(step) in \(Int(room)) pt"
+        guard let sheet = MapOverlayFrames.frames["onboarding.sheet"] else { return ["\(name): sheet not measured"] }
+        var problems: [String] = []
+        if sheet.height > room + 0.5 { problems.append("\(name): sheet is \(sheet.height) pt, taller than its room") }
+        for key in wanted.dropFirst() {
+            guard let frame = MapOverlayFrames.frames[key] else { problems.append("\(name): \(key) not measured"); continue }
+            let inside = frame.minX >= sheet.minX - 0.5 && frame.maxX <= sheet.maxX + 0.5
+                && frame.minY >= sheet.minY - 0.5 && frame.maxY <= sheet.maxY + 0.5
+            let visible = frame.minY >= -0.5 && frame.maxY <= room + 0.5
+            if !inside || !visible { problems.append("\(name): \(key) \(frame) is cut by the sheet \(sheet)") }
+        }
+        return problems
+    }
+}

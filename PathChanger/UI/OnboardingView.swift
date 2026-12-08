@@ -162,8 +162,15 @@ class OnboardingViewModel: ObservableObject {
 // MARK: - Onboarding View
 
 struct OnboardingView: View {
-    @StateObject private var viewModel = OnboardingViewModel()
+    @StateObject private var viewModel: OnboardingViewModel
     @Environment(\.dismiss) private var dismiss
+
+    /// Opens on `initialStep` (the welcome page in the app; tests open any page).
+    init(initialStep: OnboardingStep = .welcome) {
+        let model = OnboardingViewModel()
+        model.currentStep = initialStep
+        _viewModel = StateObject(wrappedValue: model)
+    }
 
     var body: some View {
         ZStack {
@@ -171,9 +178,16 @@ struct OnboardingView: View {
                 // Header
                 headerView
 
-                // Content
-                contentView
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // Content: the page as laid out when it fits between the pinned header and footer,
+                // otherwise the same page scrolling (BUG-2: a tall page cut the icon and the buttons).
+                ViewThatFits(in: .vertical) {
+                    contentView
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    ScrollView(.vertical) {
+                        contentView
+                            .padding(.vertical, 12)
+                    }
+                }
 
                 // Footer
                 footerView
@@ -189,7 +203,9 @@ struct OnboardingView: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .frame(width: 700, height: 550)
+        .frame(width: 700)
+        .frame(minHeight: 360, idealHeight: 550, maxHeight: 550)
+        .recordsMapOverlayFrame("onboarding.sheet")
     }
 
     private var headerView: some View {
@@ -197,6 +213,7 @@ struct OnboardingView: View {
             Image(systemName: viewModel.currentStep.icon)
                 .font(.system(size: 48))
                 .foregroundColor(.blue)
+                .recordsMapOverlayFrame("onboarding.headerIcon")
                 .padding(.top, 30)
 
             Text(viewModel.currentStep.title)
@@ -239,6 +256,7 @@ struct OnboardingView: View {
                     viewModel.previousStep()
                 }
                 .keyboardShortcut(.cancelAction)
+                .recordsMapOverlayFrame("onboarding.back")
             }
 
             Spacer()
@@ -250,6 +268,7 @@ struct OnboardingView: View {
                 }
                 .keyboardShortcut(.defaultAction)
                 .buttonStyle(.borderedProminent)
+                .recordsMapOverlayFrame("onboarding.primary")
             } else {
                 if viewModel.currentStep == .dependencies {
                     Button("Continue Anyway") {
@@ -257,12 +276,14 @@ struct OnboardingView: View {
                     }
                     .keyboardShortcut(.defaultAction)
                     .disabled(viewModel.isCheckingDependencies)
+                    .recordsMapOverlayFrame("onboarding.primary")
                 } else {
                     Button("Next") {
                         viewModel.nextStep()
                     }
                     .keyboardShortcut(.defaultAction)
                     .disabled(viewModel.currentStep == .dependencies && viewModel.isCheckingDependencies)
+                    .recordsMapOverlayFrame("onboarding.primary")
                 }
             }
         }
