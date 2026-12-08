@@ -569,3 +569,81 @@ final class ClearRequestTests: XCTestCase {
         XCTAssertFalse(content.contains("showClearConfirmation"), "One confirmation state, owned by AppState")
     }
 }
+
+/// AUD2-2c (owner 2026-12-07): a pick made while the location reads Uncertain must not replace
+/// the point recovery reapplies. It is staged: shown on the map, sent only by Move, never by
+/// recovery, reconnect or Reapply.
+@MainActor
+final class UncertainPickTests: XCTestCase {
+    private let held = LocationCoordinate(latitude: 35.67620, longitude: 139.65030)
+    private let pick = LocationCoordinate(latitude: 35.68000, longitude: 139.70000)
+    private let later = LocationCoordinate(latitude: 35.69000, longitude: 139.71000)
+    private func session(_ generation: UInt64) -> LocationSessionIdentity {
+        LocationSessionIdentity(stableDeviceID: "uncertain-pick-device", transport: .usb,
+                                endpointClass: .direct, generation: generation)
+    }
+
+    private func uncertainState() async -> AppState {
+        let fake = FakeLocationInjector()
+        let state = AppState(startBackgroundServices: false, locationInjector: fake)
+        state.selectedDevice = Device(id: "uncertain-pick-device", displayName: "Pick Device", connectionType: .usb)
+        state.isTunneldRunning = true
+        state.activeMode = .teleport
+        state.simulationSpeed = .teleport
+        state.loadRoute(from: [held])
+        state.targetLocation = held
+        state.locationSessionCoordinator.select(held, mode: .teleport)
+        state.locationSessionCoordinator.connectionReady(session(1))
+        let move = Task { await state.startSimulation() }
+        await fake.waitUntilApplicationPending()
+        await fake.releaseNextApplication(session: session(1))
+        await move.value
+        state.locationSessionCoordinator.connectionLost(reason: "test loss")
+        return state
+    }
+
+    private func shown(_ state: AppState) -> LocationCoordinate? {
+        LocationStatusPresentation(state: state.locationSessionCoordinator.state, deviceVisible: true).desiredCoordinate
+    }
+
+    func testAPickWhileUncertainIsStagedAndRecoveryReappliesTheHeldPoint() async throws {
+        let state = await uncertainState()
+        guard case .uncertain = state.locationSessionCoordinator.state.application else {
+            return XCTFail("expected Uncertain, got \(state.locationSessionCoordinator.state.application)")
+        }
+        state.stageLocation(pick, for: .teleport)
+        XCTAssertEqual(state.locationSessionCoordinator.state.desiredLocation, held,
+                       "a pick must not replace the point recovery reapplies")
+        XCTAssertEqual(shown(state), pick, "the pick stays on the map")
+        state.locationSessionCoordinator.connectionReady(session(2))
+        let reapply = try state.locationSessionCoordinator.beginApplication()
+        XCTAssertEqual(reapply.coordinate, held, "reconnect and recovery never send the pick")
+        XCTAssertEqual(shown(state), pick)
+    }
+
+    func testReapplyKeepsTheStagedPickAndMoveSendsIt() async throws {
+        let state = await uncertainState()
+        state.stageLocation(pick, for: .teleport)
+        state.stageLocation(later, for: .teleport)
+        XCTAssertEqual(shown(state), later, "a newer pick replaces the staged one")
+        XCTAssertEqual(state.locationSessionCoordinator.state.desiredLocation, held)
+        state.locationSessionCoordinator.connectionReady(session(2))
+        // Reapply location applies the desired point through select (AppState.runReapplyLocation).
+        state.locationSessionCoordinator.select(held, mode: .teleport)
+        XCTAssertEqual(try state.locationSessionCoordinator.beginApplication().coordinate, held)
+        XCTAssertEqual(shown(state), later, "Reapply never discards the staged pick")
+        // Move applies the picked target through select (AppState.applyPlannedLocation).
+        XCTAssertEqual(state.targetLocation, later)
+        state.locationSessionCoordinator.select(later, mode: .teleport)
+        XCTAssertNil(state.locationSessionCoordinator.state.stagedPick)
+        XCTAssertEqual(state.locationSessionCoordinator.state.desiredLocation, later, "Move sends the staged pick")
+    }
+
+    func testPickingTheHeldPointAgainWhileUncertainEndsTheStagedPick() async {
+        let state = await uncertainState()
+        state.stageLocation(pick, for: .teleport)
+        state.stageLocation(held, for: .teleport)
+        XCTAssertNil(state.locationSessionCoordinator.state.stagedPick)
+        XCTAssertEqual(shown(state), held)
+    }
+}

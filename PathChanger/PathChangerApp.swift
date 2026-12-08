@@ -2699,7 +2699,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
         }
         targetLocation = coordinate
         if let locationMode = mode.locationMode {
-            locationSessionCoordinator.select(coordinate, mode: locationMode)
+            locationSessionCoordinator.stage(coordinate, mode: locationMode)
         }
         // A new point replaces a Clear's staged start, except in Two-Spot while one spot
         // is picked: the staged start is then where the traversal leaves from.
@@ -2751,7 +2751,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
         guard let destination = currentRoute.last else { return }
         targetLocation = destination
         if let locationMode = mode.locationMode {
-            locationSessionCoordinator.select(destination, mode: locationMode)
+            locationSessionCoordinator.stage(destination, mode: locationMode)
         }
         isPaused = false
     }

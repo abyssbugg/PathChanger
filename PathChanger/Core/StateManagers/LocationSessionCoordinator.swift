@@ -808,13 +808,24 @@ extension LocationSessionCoordinator {
     return false
   }
 
-  /// A new pick (or a Clear) replaces the desired point; an older staged pick goes with it.
+  /// A new point (Move) or a Clear replaces the desired point; a staged pick goes with it.
+  /// Reapply applies the point already desired and keeps the staged pick (AUD2-2c).
   /// One write of the published state: observers see one change per pick.
   fileprivate func replaceDesiredLocation(_ coordinate: LocationCoordinate?) {
     var next = state
+    if coordinate == nil || coordinate != next.desiredLocation { next.stagedPick = nil }
     next.desiredLocation = coordinate
-    next.stagedPick = nil
     state = next
+  }
+
+  /// AUD2-2c: a map pick. While the location reads Uncertain the point recovery reapplies
+  /// stays; a different pick is staged (shown, sent only by Move) and picking that point
+  /// again ends it. Otherwise the same as `select`.
+  func stage(_ coordinate: LocationCoordinate, mode: LocationMode) {
+    guard case .uncertain = state.application, let recoveryPoint = state.desiredLocation else {
+      return select(coordinate, mode: mode)
+    }
+    state.stagedPick = coordinate == recoveryPoint ? nil : coordinate
   }
 
   /// AUD2-2b: the phone's record takes `coordinate`; a newer pick made while the reply was
