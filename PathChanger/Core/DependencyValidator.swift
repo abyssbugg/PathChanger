@@ -15,6 +15,12 @@ class DependencyValidator: ObservableObject {
     @Published var validationStatus: ValidationStatus = .pending
     @Published var errors: [ValidationError] = []
     @Published var installProgress: String = ""
+    /// AUD2-4: the one owner of the window's repair-vs-main choice. On when a check fails, kept
+    /// through `.installing` and the install's recheck, off only when a check passes.
+    @Published private(set) var showsRepairView = false
+    private var isInstalling = false
+    private let checkOverride: (() async -> [ValidationError])?
+    private let rebuildOverride: (() async throws -> String)?
 
     enum ValidationStatus {
         case pending
@@ -40,24 +46,42 @@ class DependencyValidator: ObservableObject {
     }
 
     static let shared = DependencyValidator()
-    private init() {}
+    private init() { checkOverride = nil; rebuildOverride = nil }
 
-    /// Run complete dependency validation
+    /// Tests: a validator whose checks and runtime rebuild the test controls.
+    init(check: @escaping () async -> [ValidationError], rebuild: @escaping () async throws -> String) {
+        checkOverride = check
+        rebuildOverride = rebuild
+    }
+
+    /// Run complete dependency validation. Ignored while an install runs (AUD2-4): the install
+    /// rechecks when it finishes, and a second check would race it.
     func validateAll() async {
+        guard !isInstalling else {
+            Logger.info("Dependency validation skipped: an install is running", category: .device)
+            return
+        }
+        await runValidation()
+    }
+
+    private func runValidation() async {
         validationStatus = .validating
         errors.removeAll()
-        _ = PythonPathResolver.refresh()
-
-        // Validate Python first
-        await validatePython()
-
-        // Only if Python is valid, check pymobiledevice3
-        if !errors.contains(where: { $0.type == .pythonMissing || $0.type == .pythonVersionTooOld }) {
-            await validatePymobiledevice3()
+        if let checkOverride {
+            errors = await checkOverride()
+        } else {
+            _ = PythonPathResolver.refresh()
+            // Validate Python first
+            await validatePython()
+            // Only if Python is valid, check pymobiledevice3
+            if !errors.contains(where: { $0.type == .pythonMissing || $0.type == .pythonVersionTooOld }) {
+                await validatePymobiledevice3()
+            }
         }
 
         // Update status
         validationStatus = errors.isEmpty ? .valid : .invalid
+        showsRepairView = !errors.isEmpty
 
         // Log results
         if errors.isEmpty {
@@ -196,14 +220,18 @@ class DependencyValidator: ObservableObject {
     /// the tested pymobiledevice3 pin and every transitive dependency, pyenv-first
     /// Python 3.13 bootstrap). Staging refuses any runtime that differs from the lock.
     func installLatestPymobiledevice3() async {
+        guard !isInstalling else { return }
+        isInstalling = true
+        defer { isInstalling = false }
         validationStatus = .installing
         installProgress = "Preparing the managed location runtime…"
 
         do {
-            let output = try await rebuildManagedRuntime()
+            let output: String
+            if let rebuildOverride { output = try await rebuildOverride() } else { output = try await rebuildManagedRuntime() }
             Logger.info("Managed location runtime install finished:\n\(output.suffix(500))", category: .device)
             installProgress = "Install finished. Rechecking…"
-            await validateAll()
+            await runValidation()
             if validationStatus == .valid {
                 installProgress = "Managed location runtime is ready."
             } else {
@@ -213,6 +241,7 @@ class DependencyValidator: ObservableObject {
             Logger.error("Managed location runtime install failed: \(error.localizedDescription)", category: .device)
             installProgress = "Install failed: \(error.localizedDescription)"
             validationStatus = .invalid
+            showsRepairView = true
         }
     }
 
