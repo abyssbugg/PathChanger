@@ -167,7 +167,9 @@ final class PersistentScrollCueTests: XCTestCase {
         XCTAssertTrue(WindowChrome.isApplied(to: window), "the window has the one-line title bar")
         for size in [WindowLayout.minimumContentSize, CGSize(width: 1800, height: 1100)] {
             window.setContentSize(size)
-            await TestAppWindow.settle(window, root, size: size)
+            await TestAppWindow.settle(window, root, size: size) {
+                ["titleBar", "titleBar.centre", "titleBar.trailing"].allSatisfy { MapOverlayFrames.frames[$0] != nil }
+            }
             let name = "\(Int(size.width))x\(Int(size.height))"
             XCTAssertEqual(window.frame.height, size.height, accuracy: 0.5, "\(name): no band above the content")
             XCTAssertEqual(window.frame.height - window.contentLayoutRect.height, WindowChrome.titleBarHeight,
@@ -227,6 +229,18 @@ enum TestAppWindow {
         if !window.isVisible { window.orderFront(nil) }
         window.setContentSize(size)
         for _ in 0..<8 {
+            view.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+            await Task.yield()
+        }
+    }
+
+    /// Settles, then keeps laying out until `ready` holds or 3 s pass: a slower host (CircleCI run efe2506d
+    /// on 24e4239) can publish measured frames after the fixed settle above.
+    static func settle(_ window: NSWindow, _ view: NSView, size: CGSize, until ready: () -> Bool) async {
+        await settle(window, view, size: size)
+        let deadline = Date().addingTimeInterval(3)
+        while !ready(), Date() < deadline {
             view.layoutSubtreeIfNeeded()
             RunLoop.main.run(until: Date().addingTimeInterval(0.03))
             await Task.yield()
@@ -517,7 +531,11 @@ extension GUIArrangementSnapshotTests {
         if row.atMinimum {
             // A focused search field takes its whole side (LocationRowPlan); the 300 pt budget is for the field at rest.
             let budgets = [("search", search, CGFloat(300)), ("modes", modes, 460), ("status", status, 420)].filter { !row.searchFocused || $0.0 != "search" }
-            for (name, frame, budget) in budgets where frame.width > budget + 0.5 {
+            // The sections hold text, so their ideal widths follow the host's font metrics: CircleCI's macOS
+            // renders every status form 1-1.5 pt wider than this Mac (compact 421 vs 419.5; CI-3). The fit checks
+            // above stay exact.
+            let textMetricsTolerance: CGFloat = 2
+            for (name, frame, budget) in budgets where frame.width > budget + textMetricsTolerance {
                 found.append("\(name) section is \(frame.width) pt wide, over its \(budget) pt budget \(place)")
             }
         }
