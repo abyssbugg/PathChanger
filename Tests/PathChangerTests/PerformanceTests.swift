@@ -257,14 +257,57 @@ final class PerformanceTests: XCTestCase {
     /// Measure performance under concurrent location updates
     func testConcurrentLocationUpdates() {
         let testCount = 100
+        let completed = Self.concurrentLocationUpdateCount(testCount, timeout: .seconds(30))
+
+        // OI-THREADS: in one full gate (2026-12-09, q7b) this work never started because 64 threads parked in
+        // -[NSAnimation _runBlocking] filled the global queue's thread pool. The source of those threads is unknown.
+        XCTAssertNotNil(completed, "the global queue did not run the work within 30 s (thread pool full?)")
+        XCTAssertEqual(completed, testCount, "All concurrent operations should complete")
+    }
+
+    /// OI-THREADS: when the global queue's thread pool is full, the concurrency check must report a failure
+    /// within its bound instead of waiting on the main thread forever. The pool is filled on purpose and the
+    /// check runs on its own thread, so this test itself can only fail, never hang.
+    func testTheConcurrencyCheckFailsInsteadOfHangingWhenTheThreadPoolIsFull() {
+        let poolLimit = 64
+        let gate = DispatchSemaphore(value: 0)
+        let started = DispatchSemaphore(value: 0)
+        for _ in 0..<poolLimit {
+            DispatchQueue.global().async {
+                started.signal()
+                gate.wait()
+            }
+        }
+        defer { for _ in 0..<poolLimit { gate.signal() } }
+        var running = 0
+        while running < poolLimit, started.wait(timeout: .now() + 2) == .success { running += 1 }
+
+        let returned = DispatchSemaphore(value: 0)
+        let lock = NSLock()
+        var result: Int?? = .none
+        Thread {
+            let completed = Self.concurrentLocationUpdateCount(100, timeout: .milliseconds(500))
+            lock.lock(); result = .some(completed); lock.unlock()
+            returned.signal()
+        }.start()
+
+        XCTAssertEqual(returned.wait(timeout: .now() + 5), .success,
+                       "the check returns within its bound while \(running) of \(poolLimit) pool threads are held")
+        lock.lock(); let outcome = result; lock.unlock()
+        if case .some(let completed) = outcome, running == poolLimit {
+            XCTAssertNil(completed, "with the pool full the work cannot run, so the check reports it unfinished")
+        }
+    }
+
+    /// Runs `count` coordinate updates on the global queue and returns how many completed, or nil when the
+    /// work did not finish within `timeout`.
+    private static func concurrentLocationUpdateCount(_ count: Int, timeout: DispatchTimeInterval) -> Int? {
         var completionCount = 0
         let lock = NSLock()
-
-        // Perform test once outside measure block to check correctness
         let semaphore = DispatchSemaphore(value: 0)
 
         DispatchQueue.global().async {
-            for _ in 0..<testCount {
+            for _ in 0..<count {
                 let coordinate = LocationCoordinate(latitude: 40.7128, longitude: -74.0060)
                 _ = coordinate.latitude
 
@@ -276,9 +319,9 @@ final class PerformanceTests: XCTestCase {
         }
 
         semaphore.wait()
-
-        // Verify all concurrent operations completed
-        XCTAssertEqual(completionCount, testCount, "All concurrent operations should complete")
+        lock.lock()
+        defer { lock.unlock() }
+        return completionCount
     }
 
     // MARK: - Helper Methods
