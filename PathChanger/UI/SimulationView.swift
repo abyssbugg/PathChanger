@@ -388,7 +388,7 @@ struct SimulationView: View {
     private func handleMapTap(at coordinate: CLLocationCoordinate2D) {
         guard coordinate.latitude >= -90 && coordinate.latitude <= 90 &&
               coordinate.longitude >= -180 && coordinate.longitude <= 180 else {
-            appState.statusMessage = "Invalid coordinates from tap"
+            appState.statusMessage = L10n.text("status.invalidTapCoordinates", "Invalid coordinates from tap")
             return
         }
 

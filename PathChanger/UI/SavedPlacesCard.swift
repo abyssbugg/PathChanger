@@ -20,6 +20,15 @@ enum SavedTab: String, CaseIterable {
         case .recent: return "recent"
         }
     }
+
+    /// D5: the tab's localized name (the raw value stays the stable identity).
+    var title: String {
+        switch self {
+        case .favorites: return L10n.text("saved.tab.favorites", "Favorites")
+        case .places: return L10n.text("saved.tab.places", "Places")
+        case .recent: return L10n.text("saved.tab.recent", "Recent")
+        }
+    }
 }
 
 struct SavedPlacesCard: View {
@@ -32,7 +41,7 @@ struct SavedPlacesCard: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Text("SAVED & HISTORY")
+                Text(L10n.text("saved.header", "SAVED & HISTORY"))
                     .font(Organic.body(10, weight: .bold))
                     .tracking(0.8)
                     .foregroundStyle(Organic.neutral700)
@@ -43,7 +52,7 @@ struct SavedPlacesCard: View {
                         HStack(spacing: 5) {
                             Image(systemName: "trash")
                                 .font(.system(size: 10, weight: .bold))
-                            Text(tab == .recent ? "Clear" : "Clear all")
+                            Text(tab == .recent ? L10n.text("saved.clear", "Clear") : L10n.text("saved.clearAll", "Clear all"))
                                 .font(Organic.body(10, weight: .bold))
                         }
                         .foregroundStyle(Organic.neutral700)
@@ -72,7 +81,7 @@ struct SavedPlacesCard: View {
                 ForEach(SavedTab.allCases, id: \.self) { item in
                     Button { tab = item } label: {
                         HStack(spacing: 5) {
-                            Text(item.rawValue)
+                            Text(item.title)
                             Text("\(count(for: item))")
                                 .font(Organic.mono(10, weight: .bold))
                                 .padding(.horizontal, 5)
@@ -87,7 +96,7 @@ struct SavedPlacesCard: View {
                         .clipShape(Capsule())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(Text(item.rawValue))
+                    .accessibilityLabel(Text(item.title))
                     .accessibilityValue("\(count(for: item))")
                     .accessibilityAddTraits(tab == item ? .isSelected : [])
                 }
@@ -187,9 +196,9 @@ struct SavedPlacesCard: View {
 
     private var emptyText: String {
         switch tab {
-        case .favorites: return "Star a place from the map or a route stop."
-        case .places: return "Places you pick stay here after you unstar them."
-        case .recent: return "Locations you move to will show up here."
+        case .favorites: return L10n.text("saved.empty.favorites", "Star a place from the map or a route stop.")
+        case .places: return L10n.text("saved.empty.places", "Places you pick stay here after you unstar them.")
+        case .recent: return L10n.text("saved.empty.recent", "Locations you move to will show up here.")
         }
     }
 

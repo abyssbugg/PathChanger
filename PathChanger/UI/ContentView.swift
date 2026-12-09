@@ -176,13 +176,13 @@ enum TunnelPillPhase: Equatable {
 
     var label: String {
         switch self {
-        case .waitingForDevice: return "Waiting for iPhone…"
-        case .connecting: return "Connecting…"
-        case .reconnecting: return "Reconnecting…"
-        case .live: return "Tunnel live"
+        case .waitingForDevice: return L10n.text("tunnel.pill.waiting", "Waiting for iPhone…")
+        case .connecting: return L10n.text("tunnel.pill.connecting", "Connecting…")
+        case .reconnecting: return L10n.text("tunnel.pill.reconnecting", "Reconnecting…")
+        case .live: return L10n.text("tunnel.pill.live", "Tunnel live")
         // The notice under the pill says what failed; the pill offers the way back.
-        case .error: return "Reconnect tunnel"
-        case .stopped: return "Start tunnel"
+        case .error: return L10n.text("tunnel.pill.axReconnect", "Reconnect tunnel")
+        case .stopped: return L10n.text("tunnel.pill.start", "Start tunnel")
         }
     }
 }
@@ -245,22 +245,22 @@ struct TunnelPillModel: Equatable {
 
     var statusText: String {
         switch phase {
-        case .waitingForDevice: return "Waiting for iPhone…"
-        case .connecting: return "Connecting…"
-        case .reconnecting: return "Reconnecting…"
-        case .live: return "Tunnel live"
-        case .error: return "Tunnel failed"
-        case .stopped: return stopUnconfirmed ? "Stop requested — disconnection not confirmed." : "Tunnel off"
+        case .waitingForDevice: return L10n.text("tunnel.pill.waiting", "Waiting for iPhone…")
+        case .connecting: return L10n.text("tunnel.pill.connecting", "Connecting…")
+        case .reconnecting: return L10n.text("tunnel.pill.reconnecting", "Reconnecting…")
+        case .live: return L10n.text("tunnel.pill.live", "Tunnel live")
+        case .error: return L10n.text("tunnel.pill.failed", "Tunnel failed")
+        case .stopped: return stopUnconfirmed ? L10n.text("tunnel.pill.stopUnconfirmed", "Stop requested — disconnection not confirmed.") : L10n.text("tunnel.pill.off", "Tunnel off")
         }
     }
 
     /// The click's words; nil while a Start runs (the click does nothing then).
     var actionText: String? {
         switch action {
-        case .confirmStop, .stop: return phase == .waitingForDevice ? "Cancel" : "Stop"
-        case .stopReconnecting, .confirmStopReconnecting: return "Stop"
-        case .reconnect: return "Reconnect"
-        case .start: return "Start tunnel"
+        case .confirmStop, .stop: return phase == .waitingForDevice ? L10n.text("tunnel.pill.cancel", "Cancel") : L10n.text("tunnel.pill.stop", "Stop")
+        case .stopReconnecting, .confirmStopReconnecting: return L10n.text("tunnel.pill.stop", "Stop")
+        case .reconnect: return L10n.text("tunnel.pill.reconnect", "Reconnect")
+        case .start: return L10n.text("tunnel.pill.start", "Start tunnel")
         case .none: return nil
         }
     }
@@ -268,10 +268,10 @@ struct TunnelPillModel: Equatable {
     /// VoiceOver reads the button by what it does, then where the tunnel stands.
     var accessibilityLabel: String {
         switch action {
-        case .confirmStop, .stop: return phase == .waitingForDevice ? "Cancel waiting for the iPhone" : "Stop tunnel"
-        case .stopReconnecting, .confirmStopReconnecting: return "Stop reconnecting"
-        case .reconnect: return "Reconnect tunnel"
-        case .start: return "Start tunnel"
+        case .confirmStop, .stop: return phase == .waitingForDevice ? L10n.text("tunnel.pill.axCancelWaiting", "Cancel waiting for the iPhone") : L10n.text("tunnel.pill.axStop", "Stop tunnel")
+        case .stopReconnecting, .confirmStopReconnecting: return L10n.text("tunnel.pill.axStopReconnecting", "Stop reconnecting")
+        case .reconnect: return L10n.text("tunnel.pill.axReconnect", "Reconnect tunnel")
+        case .start: return L10n.text("tunnel.pill.start", "Start tunnel")
         case .none: return statusText
         }
     }
@@ -1033,12 +1033,12 @@ struct ContentView: View {
 
     private func commitTeleport() {
         guard let lat = Double(latitudeInput), let lon = Double(longitudeInput) else {
-            appState.statusMessage = "Invalid coordinates"
+            appState.statusMessage = L10n.text("status.invalidCoordinates", "Invalid coordinates")
             return
         }
         let coordinate = LocationCoordinate(latitude: lat, longitude: lon)
         guard coordinate.isValid else {
-            appState.statusMessage = "Coordinates out of range"
+            appState.statusMessage = L10n.text("status.coordinatesOutOfRange", "Coordinates out of range")
             return
         }
         applyPlace(coordinate, name: addressText)

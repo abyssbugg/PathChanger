@@ -493,7 +493,7 @@ final class TunnelStateMachine: ObservableObject {
         // MARK: From Idle
         case (.idle, .startRequested(let mode)):
             context.activeMode = mode
-            context.statusMessage = "Starting \(mode.rawValue) tunnel..."
+            context.statusMessage = String(format: L10n.text("tunnel.sm.starting", "Starting %@ tunnel..."), mode.rawValue)
             return .success(
                 newState: .starting,
                 actions: [
@@ -508,7 +508,7 @@ final class TunnelStateMachine: ObservableObject {
             if let pid = pid {
                 context.trackProcess(pid)
             }
-            context.statusMessage = "Process launched, establishing connection..."
+            context.statusMessage = L10n.text("tunnel.sm.launched", "Process launched, establishing connection...")
             // Stay in starting until connection is established
             return .success(newState: .starting, actions: [])
 
@@ -528,7 +528,7 @@ final class TunnelStateMachine: ObservableObject {
 
         case (.starting, .connectionEstablished(let info)):
             context.tunnelInfo = info
-            context.statusMessage = "\(context.activeMode?.rawValue ?? "Tunnel") active (RSD: \(info.rsdAddress):\(info.rsdPort))"
+            context.statusMessage = String(format: L10n.text("tunnel.sm.active", "%@ active (RSD: %@:%@)"), context.activeMode?.rawValue ?? L10n.text("tunnel.sm.tunnel", "Tunnel"), "\(info.rsdAddress)", "\(info.rsdPort)")
             context.retryCount = 0
             context.isRecovering = false
             // The tunnel is up, so the previous failure is no longer current.
@@ -548,7 +548,7 @@ final class TunnelStateMachine: ObservableObject {
         case (.starting, .errorOccurred(let message)):
             context.lastError = message
             context.isRecovering = false
-            context.statusMessage = "Failed: \(message)"
+            context.statusMessage = String(format: L10n.text("tunnel.sm.failed", "Failed: %@"), "\(message)")
             return .success(
                 newState: .error(message),
                 actions: [
@@ -578,7 +578,7 @@ final class TunnelStateMachine: ObservableObject {
             )
 
         case (.starting, .stopRequested):
-            context.statusMessage = "Stopping..."
+            context.statusMessage = L10n.text("tunnel.sm.stopping", "Stopping...")
             return .success(
                 newState: .stopping,
                 actions: [
@@ -591,7 +591,7 @@ final class TunnelStateMachine: ObservableObject {
 
         // MARK: From Running
         case (.running, .stopRequested):
-            context.statusMessage = "Stopping tunnel..."
+            context.statusMessage = L10n.text("tunnel.sm.stoppingTunnel", "Stopping tunnel...")
             return .success(
                 newState: .stopping,
                 actions: [
@@ -641,7 +641,7 @@ final class TunnelStateMachine: ObservableObject {
 
         case (.running, .errorOccurred(let message)):
             context.lastError = message
-            context.statusMessage = "Error: \(message)"
+            context.statusMessage = String(format: L10n.text("tunnel.sm.error", "Error: %@"), "\(message)")
             context.isRecovering = false
             return .success(
                 newState: .error(message),
@@ -659,7 +659,7 @@ final class TunnelStateMachine: ObservableObject {
         // MARK: From Stopping
         case (.stopping, .processStopped):
             context.reset()
-            context.statusMessage = "Tunnel stopped"
+            context.statusMessage = L10n.text("tunnel.sm.stopped", "Tunnel stopped")
             return .success(
                 newState: .idle,
                 actions: [
@@ -671,7 +671,7 @@ final class TunnelStateMachine: ObservableObject {
 
         // MARK: From Error
         case (.error, .stopRequested):
-            context.statusMessage = "Stopping..."
+            context.statusMessage = L10n.text("tunnel.sm.stopping", "Stopping...")
             context.isRecovering = false
             return .success(
                 newState: .stopping,
@@ -687,7 +687,7 @@ final class TunnelStateMachine: ObservableObject {
                 return .invalidTransition(reason: "Max retries exceeded")
             }
             context.retryCount += 1
-            context.statusMessage = "Attempting recovery (\(context.retryCount)/\(context.maxRetries))..."
+            context.statusMessage = String(format: L10n.text("tunnel.sm.recovering", "Attempting recovery (%@/%@)..."), "\(context.retryCount)", "\(context.maxRetries)")
             let mode = context.activeMode ?? .wifi
             return .success(
                 newState: .starting,
@@ -700,7 +700,7 @@ final class TunnelStateMachine: ObservableObject {
 
         case (.error, .processStopped):
             context.reset()
-            context.statusMessage = "Tunnel stopped after error"
+            context.statusMessage = L10n.text("tunnel.sm.stoppedAfterError", "Tunnel stopped after error")
             return .success(
                 newState: .idle,
                 actions: [
@@ -731,7 +731,7 @@ final class TunnelStateMachine: ObservableObject {
             context.activeMode = mode
             context.retryCount = 0
             context.isRecovering = false
-            context.statusMessage = "Starting \(mode.rawValue) tunnel..."
+            context.statusMessage = String(format: L10n.text("tunnel.sm.starting", "Starting %@ tunnel..."), mode.rawValue)
             return .success(
                 newState: .starting,
                 actions: [

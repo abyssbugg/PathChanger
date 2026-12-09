@@ -543,8 +543,6 @@ class AppState: ObservableObject, LocationTerminationHandling {
         else { return }
         unadoptedRecordedLocation = nil
     }
-    static let unadoptedRecordedLocationReason =
-        "The helper recorded a location before this launch and cannot confirm the phone still holds it"
 
     /// The Connection chip's words. With no device selected and nothing applied it reads
     /// Unavailable, except while PathChanger waits for the lost phone: discovery has
@@ -811,7 +809,6 @@ class AppState: ObservableObject, LocationTerminationHandling {
         route.resumePlayback()
         Logger.info("[Stops] Resumed", category: .session)
     }
-
 
     // MARK: Route Playback (forwarded to `route`)
     var currentRoute: [LocationCoordinate] {
@@ -1429,7 +1426,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
     /// `confirmWiFiPreparation` pairs and switches. Without one it runs at once.
     func prepareSelectedDeviceForWiFi() async -> WiFiPreparation.Confirmation? {
         guard selectedDevice != nil else {
-            statusMessage = "Connect and select an iOS device first"
+            statusMessage = L10n.text("status.selectDeviceFirst", "Connect and select an iOS device first")
             return nil
         }
         switch WiFiPreparation.request(
@@ -1454,7 +1451,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
 
     private func runWiFiPreparation(switchesToWiFi: Bool) async {
         guard let selectedDevice else {
-            statusMessage = "Connect and select an iOS device first"
+            statusMessage = L10n.text("status.selectDeviceFirst", "Connect and select an iOS device first")
             return
         }
         let operations = wifiPreparationOperations?(selectedDevice) ?? WiFiPreparation.Operations(
@@ -1462,7 +1459,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
             switchToWiFi: { [deviceManager] in deviceManager.setConnectionMode(.wifi) },
             refresh: { [weak self] in await self?.refreshDevices() }
         )
-        statusMessage = "Enabling Wi-Fi connections…"
+        statusMessage = L10n.text("status.enablingWifi", "Enabling Wi-Fi connections…")
         let outcome = await WiFiPreparation.run(switchesToWiFi: switchesToWiFi, operations: operations)
         if case .failed(let message) = outcome {
             errorHandler.handle(DeviceError.connectionFailed(message), context: "Prepare Wi-Fi")
@@ -1597,7 +1594,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
             tunnelQuitController.resumeLocationCommands(for: selectedDevice.id)
         }
         guard prepareLocationSessionIfNeeded() else {
-            statusMessage = "Select the iOS device to reapply the location"
+            statusMessage = L10n.text("status.selectDeviceToReapply", "Select the iOS device to reapply the location")
             return
         }
         // Those awaits can outlast a Clear, a lost tunnel or the held location itself.
@@ -1789,9 +1786,9 @@ class AppState: ObservableObject, LocationTerminationHandling {
                 if let failureStatus {
                     statusMessage = failureStatus
                 } else if case .failed(let reason) = locationSessionCoordinator.state.application {
-                    statusMessage = "Unable to clear location: \(reason). Press Clear again."
+                    statusMessage = String(format: L10n.text("status.clearFailedReason", "Unable to clear location: %@. Press Clear again."), "\(reason)")
                 } else {
-                    statusMessage = "Unable to clear location. Press Clear again."
+                    statusMessage = L10n.text("status.clearFailed", "Unable to clear location. Press Clear again.")
                 }
                 return
             }
@@ -1804,7 +1801,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
             // A confirmed Clear starts every stop mode over at stop 1 (owner rule
             // 2026-11-03); with nothing held, the next Move places it.
             resetStopProgress()
-            statusMessage = "Location cleared"
+            statusMessage = L10n.text("status.locationCleared", "Location cleared")
             if let lastSpoofed { stageStartAfterConfirmedClear(lastSpoofed) }
         }
         locationClearTask = clearing
@@ -1822,7 +1819,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
         stagedStartAfterClear = coordinate
         simulation.targetLocation = coordinate
         locationSessionCoordinator.select(coordinate, mode: activeMode.locationMode ?? .teleport)
-        statusMessage = "Location cleared. The last spot is staged for the next mode."
+        statusMessage = L10n.text("status.locationClearedStaged", "Location cleared. The last spot is staged for the next mode.")
     }
 
     private enum UnheldClearOutcome: Equatable {
@@ -2014,7 +2011,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
         // timeout): the phone, a Clear or the device may have changed meanwhile.
         guard canStartSimulation else {
             Logger.info("[Move] Not started (\(activeMode)): the device is not ready after the reconnect ended", category: .session)
-            statusMessage = "The phone is not ready. Keep it unlocked and on this Wi‑Fi or connected by USB, then press Move again."
+            statusMessage = L10n.text("status.phoneNotReady", "The phone is not ready. Keep it unlocked and on this Wi‑Fi or connected by USB, then press Move again.")
             return
         }
 
@@ -2092,7 +2089,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
         guard prepareLocationSessionIfNeeded() else {
             Logger.info("[Apply] Skipped (\(mode)): no ready location session", category: .session)
             isSimulating = false
-            statusMessage = "No ready location session"
+            statusMessage = L10n.text("status.noReadySession", "No ready location session")
             return nil
         }
 
@@ -2198,7 +2195,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
                     repeatKey: "AppState.apply.queued"
                 )
                 isSimulating = currentLocation != nil
-                statusMessage = "Location update queued; awaiting acknowledgement"
+                statusMessage = L10n.text("status.updateQueued", "Location update queued; awaiting acknowledgement")
                 return nil
             }
             if result == .clearingInProgress {
@@ -2217,7 +2214,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
             )
             pendingApplications.removeValue(forKey: request.id)
             isSimulating = currentLocation != nil
-            statusMessage = "Location update rejected: \(String(describing: result))"
+            statusMessage = String(format: L10n.text("status.updateRejected", "Location update rejected: %@"), String(describing: result))
             return nil
         } catch {
             guard locationClearTask == nil,
@@ -2434,7 +2431,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
         simulation.targetLocation = receipt.coordinate
         simulation.isPaused = false
         simulation.isSimulating = true
-        statusMessage = "Restored held location from managed helper"
+        statusMessage = L10n.text("status.restoredHeld", "Restored held location from managed helper")
         return true
     }
 
@@ -2682,7 +2679,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
         case .jump:
             guard !isRouteMovementActive else { return }
             guard currentRoute.count < mode.maxStops else {
-                statusMessage = "Jump holds 12 stops"
+                statusMessage = L10n.text("status.jumpLimit", "Jump holds 12 stops")
                 return
             }
         case .twospot:
@@ -2690,7 +2687,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
         case .route:
             guard !isRouteMovementActive else { return }
             guard currentRoute.count < mode.maxStops else {
-                statusMessage = "Multi-spot holds 24 stops"
+                statusMessage = L10n.text("status.multiSpotLimit", "Multi-spot holds 24 stops")
                 return
             }
         case .teleport, .settings, .joystick:
@@ -2721,13 +2718,13 @@ class AppState: ObservableObject, LocationTerminationHandling {
             addRouteWaypoint(coordinate)
             if currentRoute.count >= 2 {
                 stagedStartAfterClear = nil
-                statusMessage = "Destination spot set"
+                statusMessage = L10n.text("status.destinationSet", "Destination spot set")
             } else if currentLocation != nil {
-                statusMessage = "Spot set: Move travels there from the current location, or click a second spot"
+                statusMessage = L10n.text("status.spotSetFromCurrent", "Spot set: Move travels there from the current location, or click a second spot")
             } else if stagedStartAfterClear != nil {
-                statusMessage = "Spot set: Move travels there from the staged spot, or click a second spot"
+                statusMessage = L10n.text("status.spotSetFromStaged", "Spot set: Move travels there from the staged spot, or click a second spot")
             } else {
-                statusMessage = "Start spot set: click the destination"
+                statusMessage = L10n.text("status.startSpotSet", "Start spot set: click the destination")
             }
         case .route:
             addRouteWaypoint(coordinate)
@@ -2758,7 +2755,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
     func addRouteWaypoint(_ coordinate: LocationCoordinate) {
         guard route.addWaypoint(coordinate) else { return }
         targetLocation = coordinate
-        statusMessage = "Spot \(currentRoute.count) added"
+        statusMessage = String(format: L10n.text("status.spotAdded", "Spot %@ added"), "\(currentRoute.count)")
     }
 
     func removeRouteWaypoint(at index: Int) {
@@ -2784,9 +2781,8 @@ class AppState: ObservableObject, LocationTerminationHandling {
             simulationTask = nil
         }
         route.clearRoute()
-        statusMessage = "Spots cleared"
+        statusMessage = L10n.text("status.spotsCleared", "Spots cleared")
     }
-
 
     func importRoute(from url: URL) async {
         do {
@@ -2794,7 +2790,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
             resetShownStopProgressAfterLoad()
             targetLocation = currentRoute.last
             lastError = nil
-            statusMessage = "Imported \(count) points"
+            statusMessage = String(format: L10n.text("status.importedPoints", "Imported %@ points"), "\(count)")
         } catch RouteLibraryError.emptyRoute {
             lastError = "GPX file needs at least two points"
             statusMessage = lastError
@@ -3223,7 +3219,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
                 ? "Holding stop \(min(firstLeg.stopIndex + 1, run.stops.count)) of \(run.stops.count)"
                 : "Route playback complete"
         } else if StopTravelPlanner.isFinished(reachedCursor, stopCount: run.stops.count) {
-            statusMessage = "All jumps done; holding the last stop"
+            statusMessage = L10n.text("status.jumpsDone", "All jumps done; holding the last stop")
         }
         Logger.info(StopRunLog.ended("completed; holding the last stop"), category: .session)
         stopRun = nil
@@ -3447,7 +3443,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
         simulation.resetJoystick()
         joystickDirection = .zero
         locationSessionCoordinator.completeMovement()
-        statusMessage = "Joystick disengaged; location held"
+        statusMessage = L10n.text("status.joystickDisengaged", "Joystick disengaged; location held")
     }
 
     var effectiveMetersPerSecond: Double {
@@ -3681,16 +3677,6 @@ class AppState: ObservableObject, LocationTerminationHandling {
 
     // MARK: Automatic reconnect (PRODUCT_REQUIREMENTS §7.3)
 
-    /// P0-3 (owner-approved 2026-11-29): the wait an explicit Reapply restarts after a
-    /// transport change could not confirm the old connection closed. Never Ready.
-    static let automaticReconnectOldConnectionText =
-        "Location uncertain — PathChanger couldn't confirm the previous connection to the phone closed, so it may still hold the last location. PathChanger reconnects only once that connection is confirmed closed. Press Clear to end it."
-    static let automaticReconnectWaitingText =
-        "Connection lost — PathChanger reconnects and reapplies the location when the phone is back on Wi‑Fi or USB. Keep it unlocked, or press Reapply location once the tunnel is live."
-    /// P0-3: recovery stopped because the old helper connection could not be confirmed
-    /// closed before a transport change (P0-2).
-    static let transportCloseUnconfirmedText =
-        "PathChanger couldn't confirm the previous connection to the phone closed, so it stopped reconnecting rather than open a second one. The phone may still show the last location. Press Clear to end it, or Reapply location to try again."
     /// P0-4: the phone acknowledged the Clear, but the helper could not confirm it.
     static let clearUnconfirmedText = NSLocalizedString(
         "clear.acknowledgedUnconfirmed.status", comment: "The phone acknowledged Clear but PathChanger could not confirm it")
@@ -3706,8 +3692,6 @@ class AppState: ObservableObject, LocationTerminationHandling {
                                      comment: "Automatic recovery stopped after its time limit")
         }
     }
-    static let automaticReconnectingText =
-        "Reconnecting to the phone and reapplying the location…"
 
     /// PathChanger is reopening the tunnel itself after a loss the user did not cause.
     var isTunnelAutoReconnecting: Bool {
@@ -3768,7 +3752,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
         locationRecoveryTask?.cancel()
         locationRecoveryTask = nil
         tunnelAutoReconnect.tunnel.stopTunnel()
-        statusMessage = "Stopped reconnecting. Press Start to connect again."
+        statusMessage = L10n.text("status.stoppedReconnecting", "Stopped reconnecting. Press Start to connect again.")
     }
 
     /// The user selected another phone while the tunnel reconnects to the lost one: stop
@@ -3781,13 +3765,8 @@ class AppState: ObservableObject, LocationTerminationHandling {
               reconnecting != selected.id else { return }
         Logger.info("[TunnelReconnect] Another phone was selected; stopping the reconnect to the lost one", category: .device)
         tunnelAutoReconnect.tunnel.stopTunnel()
-        statusMessage = "Stopped reconnecting to the previous iPhone because you selected \(selected.displayName). Press Start to connect to it."
+        statusMessage = String(format: L10n.text("status.stoppedReconnectingOther", "Stopped reconnecting to the previous iPhone because you selected %@. Press Start to connect to it."), "\(selected.displayName)")
     }
-
-    static let preparingDeviceForLocationText =
-        "Preparing the iPhone for location (this can take up to two minutes the first time)…"
-    static let stillPreparingDeviceForLocationText =
-        "Still preparing the iPhone for location (this can take up to two minutes the first time). Your Move runs when it is ready."
 
     /// Plain words for the GUI while PathChanger waits for (or is reconnecting to) the phone.
     var automaticReconnectNotice: String? {
@@ -4148,7 +4127,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
             guard !Task.isCancelled else { return }
             if locationSessionCoordinator.state.application.isActive {
                 Logger.info("[AutoReconnect] Reconnected; the held location is applied again", category: .session)
-                statusMessage = "Reconnected — the location is applied again"
+                statusMessage = L10n.text("status.reconnected", "Reconnected — the location is applied again")
                 automaticReconnectBudget = nil
                 return
             }

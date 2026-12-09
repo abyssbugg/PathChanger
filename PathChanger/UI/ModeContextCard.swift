@@ -904,7 +904,7 @@ struct StopListSection: View, Equatable {
                         for stop in appState.currentRoute {
                             LocationFavoritesManager.shared.addFavorite(name: stop.formattedShort, coordinate: stop)
                         }
-                        appState.statusMessage = "Saved stops to Favorites"
+                        appState.statusMessage = L10n.text("status.savedStopsToFavorites", "Saved stops to Favorites")
                     } label: {
                         Image(systemName: "star.square.on.square")
                             .font(.system(size: 11, weight: .semibold))

@@ -11,6 +11,12 @@ import SwiftUI
 
 /// Namespace for all localization string keys organized by category
 enum L10n {
+    /// D5: a localized text whose English is written once, at the call site, and must equal the `en` entry
+    /// (`LocalizationCoverageTests` checks both tables).
+    static func text(_ key: String, _ english: String) -> String {
+        NSLocalizedString(key, tableName: nil, bundle: .main, value: english, comment: "")
+    }
+
     // MARK: - App
     enum App {
         static let name = LocalizedStringKey("app.name")
@@ -297,11 +303,21 @@ enum L10n {
         static var mapRemoveStop: String { NSLocalizedString("accessibility.map.removeStop", comment: "Map stop action") }
 
         static func savedRemove(_ name: String, tab: SavedTab) -> String {
-            String(format: NSLocalizedString("accessibility.saved.remove.\(tab.accessibilityKey)", comment: "Remove a saved place"), name)
+            let format: String
+            switch tab {
+            case .favorites: format = NSLocalizedString("accessibility.saved.remove.favorites", comment: "Remove a saved place")
+            case .places: format = NSLocalizedString("accessibility.saved.remove.places", comment: "Remove a saved place")
+            case .recent: format = NSLocalizedString("accessibility.saved.remove.recent", comment: "Remove a saved place")
+            }
+            return String(format: format, name)
         }
 
         static func savedClear(_ tab: SavedTab) -> String {
-            NSLocalizedString("accessibility.saved.clear.\(tab.accessibilityKey)", comment: "Clear a Saved & History tab")
+            switch tab {
+            case .favorites: return NSLocalizedString("accessibility.saved.clear.favorites", comment: "Clear a Saved & History tab")
+            case .places: return NSLocalizedString("accessibility.saved.clear.places", comment: "Clear a Saved & History tab")
+            case .recent: return NSLocalizedString("accessibility.saved.clear.recent", comment: "Clear a Saved & History tab")
+            }
         }
 
         static func mapStop(_ number: Int) -> String {
@@ -364,5 +380,33 @@ extension AppState {
     /// AUD2-9: what is known after a confirmed close. Closing the connection is the designed
     /// end of the simulated location (Stage 2 H6/D5), but the app did not observe the phone's
     /// location, so the message does not claim the phone is back on its real location.
-    static let tunnelStoppedByClosingMessage = "Tunnel stopped — the simulated location was ended by closing the connection"
+    static var tunnelStoppedByClosingMessage: String { L10n.text("tunnel.stop.closeConfirmed", "Tunnel stopped — the simulated location was ended by closing the connection") }
+
+    // D5: localized AppState texts, kept out of the AppState type body.
+    static var unadoptedRecordedLocationReason: String { L10n.text("location.unadoptedReason", "The helper recorded a location before this launch and cannot confirm the phone still holds it") }
+
+    /// P0-3 (owner-approved 2026-11-29): the wait an explicit Reapply restarts after a
+    /// transport change could not confirm the old connection closed. Never Ready.
+    static var automaticReconnectOldConnectionText: String {
+        L10n.text("autoReconnect.oldConnection", "Location uncertain — PathChanger couldn't confirm the previous connection to the phone closed, so it may still hold the last location. "
+                  + "PathChanger reconnects only once that connection is confirmed closed. Press Clear to end it.")
+    }
+
+    static var automaticReconnectWaitingText: String {
+        L10n.text("autoReconnect.waiting", "Connection lost — PathChanger reconnects and reapplies the location when the phone is back on Wi‑Fi or USB. "
+                  + "Keep it unlocked, or press Reapply location once the tunnel is live.")
+    }
+
+    /// P0-3: recovery stopped because the old helper connection could not be confirmed
+    /// closed before a transport change (P0-2).
+    static var transportCloseUnconfirmedText: String {
+        L10n.text("autoReconnect.transportCloseUnconfirmed", "PathChanger couldn't confirm the previous connection to the phone closed, so it stopped reconnecting rather than open a second one. "
+                  + "The phone may still show the last location. Press Clear to end it, or Reapply location to try again.")
+    }
+
+    static var automaticReconnectingText: String { L10n.text("autoReconnect.reconnecting", "Reconnecting to the phone and reapplying the location…") }
+
+    static var preparingDeviceForLocationText: String { L10n.text("status.preparingDevice", "Preparing the iPhone for location (this can take up to two minutes the first time)…") }
+
+    static var stillPreparingDeviceForLocationText: String { L10n.text("status.stillPreparingDevice", "Still preparing the iPhone for location (this can take up to two minutes the first time). Your Move runs when it is ready.") }
 }
