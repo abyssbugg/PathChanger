@@ -640,3 +640,102 @@ final class RouteLibraryOffMainStorageTests: XCTestCase {
         XCTAssertEqual(reloaded.routes.count, 51)
     }
 }
+
+/// UI-008: VoiceOver names for Saved & History, the one-row panel, the map's stops and onboarding.
+@MainActor
+final class UIAccessibilityLabelTests: XCTestCase {
+    private let root = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    private let keys = [
+        "accessibility.search", "search.placeholder", "accessibility.location.status", "accessibility.saved.close",
+        "accessibility.saved.select.hint", "accessibility.saved.remove.favorites", "accessibility.saved.remove.places",
+        "accessibility.saved.remove.recent", "accessibility.saved.clear.favorites", "accessibility.saved.clear.places",
+        "accessibility.saved.clear.recent", "accessibility.map.stop", "accessibility.map.removeStop",
+        "accessibility.onboarding.progress", "onboarding.dependency.installed", "onboarding.dependency.notInstalled",
+        "onboarding.dependency.versionTooOld"
+    ]
+
+    private func source(_ path: String) throws -> String {
+        try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8)
+    }
+
+    private func strings(_ language: String) throws -> [String: String] {
+        try XCTUnwrap(NSDictionary(
+            contentsOf: root.appendingPathComponent("PathChanger/Resources/\(language).lproj/Localizable.strings")
+        ) as? [String: String], language)
+    }
+
+    private func placeholders(_ text: String) -> [String] {
+        let regex = try? NSRegularExpression(pattern: "%(\\d+\\$)?[@d]")
+        let range = NSRange(text.startIndex..., in: text)
+        return (regex?.matches(in: text, range: range) ?? []).compactMap { Range($0.range, in: text).map { String(text[$0]) } }.sorted()
+    }
+
+    func testEveryNewVoiceOverStringIsTranslated() throws {
+        let english = try strings("en")
+        let japanese = try strings("ja")
+        for key in keys {
+            let englishText = try XCTUnwrap(english[key], "en \(key)")
+            let japaneseText = try XCTUnwrap(japanese[key], "ja \(key)")
+            XCTAssertNotEqual(englishText, japaneseText, "\(key) is translated")
+            XCTAssertEqual(placeholders(englishText), placeholders(japaneseText), "\(key) keeps its placeholders")
+        }
+        XCTAssertEqual(english["accessibility.saved.remove.favorites"], "Remove %@ from Favorites")
+        XCTAssertEqual(japanese["accessibility.saved.remove.recent"], "%@を履歴から削除")
+        XCTAssertEqual(english["accessibility.onboarding.progress"], "Step %1$d of %2$d")
+    }
+
+    func testSavedAndHistoryNamesWhatEachButtonDoes() throws {
+        let card = try source("PathChanger/UI/SavedPlacesCard.swift")
+        for expected in [
+            ".accessibilityLabel(L10n.Accessibility.savedRemove(item.name, tab: tab))",
+            ".accessibilityLabel(L10n.Accessibility.savedClose)",
+            ".accessibilityLabel(L10n.Accessibility.savedClear(tab))",
+            ".accessibilityAddTraits(tab == item ? .isSelected : [])",
+            ".accessibilityAddTraits(.isHeader)",
+            ".accessibilityValue(item.coordinate.formattedShort)",
+            ".accessibilityHint(L10n.Accessibility.savedSelectHint)"
+        ] {
+            XCTAssertTrue(card.contains(expected), expected)
+        }
+        XCTAssertEqual(SavedTab.allCases.map(\.accessibilityKey), ["favorites", "places", "recent"])
+    }
+
+    func testTheOneRowPanelAndTheMapReadInOrder() throws {
+        let design = try source("PathChanger/UI/DesignSystem.swift")
+        let content = try source("PathChanger/UI/ContentView.swift")
+        let map = try source("PathChanger/UI/SimulationView.swift")
+        XCTAssertTrue(design.contains(".accessibilityLabel(L10n.Accessibility.search)"), "collapsed search button")
+        XCTAssertTrue(content.contains(".accessibilityLabel(L10n.Accessibility.search)"), "search field")
+        XCTAssertFalse(design.contains("\"Search for a place\"") || content.contains("\"Search for a place\""), "no English-only label")
+        XCTAssertTrue(design.contains(".accessibilityAddTraits(.isStaticText)"), "status fields are static text")
+        XCTAssertTrue(design.contains(".accessibilityLabel(L10n.Accessibility.locationStatus)"), "status group")
+        XCTAssertTrue(content.contains("mapChrome\n                        .accessibilitySortPriority(1)"), "panel before map")
+        XCTAssertTrue(map.contains(".clipped()\n                // UI-008: the map controls come before the map's stops and places.\n"
+            + "                .accessibilitySortPriority(-1)"), "controls before the map")
+        XCTAssertTrue(map.contains(".accessibilityLabel(L10n.Accessibility.map)"), "the map is a named container")
+        XCTAssertTrue(map.contains(".accessibilityLabel(L10n.Accessibility.mapStop(index + 1))"))
+        XCTAssertTrue(map.contains(".accessibilityAction(named: Text(L10n.Accessibility.mapRemoveStop)) {\n"
+            + "                                    onRemoveStop(index)"), "a stop can be removed without a double click")
+    }
+
+    func testOnboardingReadsItsStepAndEachDependencysState() throws {
+        let view = try source("PathChanger/UI/OnboardingView.swift")
+        XCTAssertTrue(view.contains("L10n.Accessibility.onboardingProgress(step: viewModel.currentStep.rawValue + 1,"))
+        XCTAssertTrue(view.contains(".accessibilityValue(statusText)"), "the dependency card reads its state")
+        XCTAssertTrue(view.contains(".recordsMapOverlayFrame(\"onboarding.headerIcon\")\n                .accessibilityHidden(true)"))
+        XCTAssertFalse(view.contains("\"Version too old\"") || view.contains("\"Not installed\""), "the state text is localized")
+        XCTAssertGreaterThanOrEqual(view.components(separatedBy: ".accessibilityElement(children: .combine)").count - 1, 3,
+                                    "feature rows, setup steps and dependency cards read as one element each")
+    }
+
+    func testTheAppFormatsTheVoiceOverNames() throws {
+        try PathChangerTestEnvironment.skipUnlessAppHosted("Reads the app's localized strings.")
+        XCTAssertEqual(L10n.Accessibility.savedRemove("Home", tab: .favorites), "Remove Home from Favorites")
+        XCTAssertEqual(L10n.Accessibility.savedRemove("Home", tab: .recent), "Remove Home from Recents")
+        XCTAssertEqual(L10n.Accessibility.savedClear(.places), "Clear all Places")
+        XCTAssertEqual(L10n.Accessibility.mapStop(3), "Stop 3")
+        XCTAssertEqual(L10n.Accessibility.onboardingProgress(step: 2, of: 4), "Step 2 of 4")
+        XCTAssertEqual(L10n.Accessibility.search, "Search for a place")
+    }
+}
