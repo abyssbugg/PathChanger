@@ -49,8 +49,8 @@ struct GridMeasurement {
     }
 }
 
-/// Q7 (master queue v2): every mode's window at the minimum (800 x 560, WIN-2), the one-row design
-/// window (1180 x 760) and a large window (1800 x 1100), in Light and Dark. Each window keeps its size,
+/// Q7 (master queue v2): every mode's window at the Q2b sizes (`overlayWindowSizes`: 800 x 560, 960 x 640,
+/// 1180 x 760, 1440 x 900, 1800 x 1100 and full screen 1728 x 1117), in Light and Dark. Each window keeps its size,
 /// the mode card and its Move footer sit inside the window, the card covers none of the title bar, the
 /// mode buttons, the zoom buttons or the coordinate footer, Light and Dark lay out the same, and the card
 /// draws no caption (UX-1 / D-UX1) except the two run warnings while a route runs. The accessibility
@@ -58,7 +58,7 @@ struct GridMeasurement {
 /// accessibility tree, so live VoiceOver stays on the owner's checklist.
 @MainActor
 extension GUIArrangementSnapshotTests {
-    static let gridSizes = [WindowLayout.minimumContentSize, WindowLayout.oneRowDesignSize, CGSize(width: 1800, height: 1100)]
+    static let gridSizes = overlayWindowSizes
     private static let gridKeys = ["titleBar", "modeGroup", "zoomStack", "mapFooterContent"]
     private static let sameInBothThemes = ["modeCard", "cardFooter", "modeGroup", "zoomStack"]
 
