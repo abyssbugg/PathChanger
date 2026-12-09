@@ -314,3 +314,22 @@
 "diagnostics.tunnelAddress" = "RSD アドレス: %@";
 "diagnostics.tunnelPort" = "ポート: %@";
 "diagnostics.tunnelInterface" = "インターフェイス: %@";
+
+/* UI-008 accessibility (2026-12-09) */
+"accessibility.search" = "場所を検索";
+"search.placeholder" = "場所または座標を検索";
+"accessibility.location.status" = "位置の状態";
+"accessibility.saved.close" = "保存と履歴を閉じる";
+"accessibility.saved.select.hint" = "この場所を目標に設定します。まだデバイスには送信されません。";
+"accessibility.saved.remove.favorites" = "%@をお気に入りから削除";
+"accessibility.saved.remove.places" = "%@を場所から削除";
+"accessibility.saved.remove.recent" = "%@を履歴から削除";
+"accessibility.saved.clear.favorites" = "お気に入りをすべて消去";
+"accessibility.saved.clear.places" = "場所をすべて消去";
+"accessibility.saved.clear.recent" = "履歴を消去";
+"accessibility.map.stop" = "停止地点 %d";
+"accessibility.map.removeStop" = "停止地点を削除";
+"accessibility.onboarding.progress" = "ステップ %1$d/%2$d";
+"onboarding.dependency.installed" = "インストール済み";
+"onboarding.dependency.notInstalled" = "未インストール";
+"onboarding.dependency.versionTooOld" = "バージョンが古すぎます";

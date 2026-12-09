@@ -188,8 +188,8 @@ struct CollapsedSearchButton: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .help("Search a place or coordinates")
-        .accessibilityLabel("Search for a place")
+        .help(L10n.Accessibility.searchPlaceholder)
+        .accessibilityLabel(L10n.Accessibility.search)
         .padding(LocationPanelMetrics.inset)
         .locationSection("locationBar.search")
     }
@@ -812,6 +812,9 @@ struct LocationStatusStrip: View, Equatable {
             }
         }
         .fixedSize()
+        // UI-008: one named group, so VoiceOver announces where the status fields start.
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(L10n.Accessibility.locationStatus)
     }
 
     private func statusChip(_ cell: Cell) -> some View {
@@ -844,6 +847,7 @@ struct LocationStatusStrip: View, Equatable {
         .recordsMapOverlayFrame(recordsFrames ? "status.\(cell.id)" : nil)
         .help(cell.help ?? title)
         .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isStaticText)
         .accessibilityIdentifier(cell.id)
         .accessibilityLabel(NSLocalizedString(cell.localizationKey, comment: "Location status field"))
         .accessibilityValue(accessibilityValue)

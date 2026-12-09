@@ -314,3 +314,22 @@
 "diagnostics.tunnelAddress" = "RSD address: %@";
 "diagnostics.tunnelPort" = "Port: %@";
 "diagnostics.tunnelInterface" = "Interface: %@";
+
+/* UI-008 accessibility (2026-12-09) */
+"accessibility.search" = "Search for a place";
+"search.placeholder" = "Search a place or coordinates";
+"accessibility.location.status" = "Location status";
+"accessibility.saved.close" = "Close Saved & History";
+"accessibility.saved.select.hint" = "Sets this place as the target. Nothing is sent to the phone yet.";
+"accessibility.saved.remove.favorites" = "Remove %@ from Favorites";
+"accessibility.saved.remove.places" = "Remove %@ from Places";
+"accessibility.saved.remove.recent" = "Remove %@ from Recents";
+"accessibility.saved.clear.favorites" = "Clear all Favorites";
+"accessibility.saved.clear.places" = "Clear all Places";
+"accessibility.saved.clear.recent" = "Clear Recents";
+"accessibility.map.stop" = "Stop %d";
+"accessibility.map.removeStop" = "Remove stop";
+"accessibility.onboarding.progress" = "Step %1$d of %2$d";
+"onboarding.dependency.installed" = "Installed";
+"onboarding.dependency.notInstalled" = "Not installed";
+"onboarding.dependency.versionTooOld" = "Version too old";

@@ -487,6 +487,7 @@ struct ContentView: View {
                     )
 
                     mapChrome
+                        .accessibilitySortPriority(1) // UI-008: VoiceOver reads the panel and cards before the map
                 }
             }
             .background(Organic.bg)
@@ -743,14 +744,14 @@ struct ContentView: View {
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(Organic.neutral600)
                 .accessibilityHidden(true)
-            TextField("Search a place or coordinates", text: $searchService.searchText)
+            TextField(L10n.Accessibility.searchPlaceholder, text: $searchService.searchText)
                 .textFieldStyle(.plain)
                 .font(Organic.body(12.5, weight: .medium))
                 .onChange(of: searchService.searchText) { _, newValue in
                     showSearchResults = !newValue.isEmpty
                 }
                 .onSubmit { commitSearch() }
-                .accessibilityLabel("Search for a place")
+                .accessibilityLabel(L10n.Accessibility.search)
                 .focused($searchFocused)
                 .onExitCommand { collapseSearch() }
                 .onChange(of: searchFocused) { _, focused in

@@ -55,6 +55,8 @@ struct SimulationView: View {
             mapView
                 .toolbar(.hidden)
                 .clipped()
+                // UI-008: the map controls come before the map's stops and places.
+                .accessibilitySortPriority(-1)
 
             VStack {
                 Spacer()
@@ -530,6 +532,11 @@ struct SimulationMapCanvas: View, Equatable {
                                 .onTapGesture(count: 2) {
                                     onRemoveStop(index)
                                 }
+                                .accessibilityElement(children: .ignore)
+                                .accessibilityLabel(L10n.Accessibility.mapStop(index + 1))
+                                .accessibilityAction(named: Text(L10n.Accessibility.mapRemoveStop)) {
+                                    onRemoveStop(index)
+                                }
                         }
                     }
                 }
@@ -537,6 +544,8 @@ struct SimulationMapCanvas: View, Equatable {
             .mapStyle(mapLayer.mapStyle(for: mapStyle))
             // No built-in controls: SimulationView's control column holds them (UI-005).
             .mapControls {}
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(L10n.Accessibility.map)
             .onMapCameraChange(frequency: .onEnd) { context in
                 // MapKit always reports the current camera with a change
                 // (MapCameraUpdateContext.camera is not optional).

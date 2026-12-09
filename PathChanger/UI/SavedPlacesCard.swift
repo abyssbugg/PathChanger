@@ -11,6 +11,15 @@ enum SavedTab: String, CaseIterable {
     case favorites = "Favorites"
     case places = "Places"
     case recent = "Recent"
+
+    /// The suffix of this tab's VoiceOver keys (`accessibility.saved.remove.*`, `accessibility.saved.clear.*`).
+    var accessibilityKey: String {
+        switch self {
+        case .favorites: return "favorites"
+        case .places: return "places"
+        case .recent: return "recent"
+        }
+    }
 }
 
 struct SavedPlacesCard: View {
@@ -27,6 +36,7 @@ struct SavedPlacesCard: View {
                     .font(Organic.body(10, weight: .bold))
                     .tracking(0.8)
                     .foregroundStyle(Organic.neutral700)
+                    .accessibilityAddTraits(.isHeader)
                 Spacer()
                 if !items.isEmpty {
                     Button(action: clearTab) {
@@ -42,6 +52,7 @@ struct SavedPlacesCard: View {
                         .overlay(Capsule().stroke(Organic.neutral300, lineWidth: 1))
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(L10n.Accessibility.savedClear(tab))
                 }
                 Button(action: onClose) {
                     Image(systemName: "xmark")
@@ -50,6 +61,8 @@ struct SavedPlacesCard: View {
                         .frame(width: 22, height: 22)
                 }
                 .buttonStyle(.plain)
+                .help(L10n.Accessibility.savedClose)
+                .accessibilityLabel(L10n.Accessibility.savedClose)
             }
             .padding(.horizontal, 11)
             .padding(.top, 11)
@@ -74,6 +87,9 @@ struct SavedPlacesCard: View {
                         .clipShape(Capsule())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(Text(item.rawValue))
+                    .accessibilityValue("\(count(for: item))")
+                    .accessibilityAddTraits(tab == item ? .isSelected : [])
                 }
             }
             .padding(3)
@@ -118,6 +134,9 @@ struct SavedPlacesCard: View {
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityLabel(item.name)
+                                .accessibilityValue(item.coordinate.formattedShort)
+                                .accessibilityHint(L10n.Accessibility.savedSelectHint)
                                 Button {
                                     remove(item)
                                 } label: {
@@ -127,6 +146,8 @@ struct SavedPlacesCard: View {
                                         .frame(width: 22, height: 22)
                                 }
                                 .buttonStyle(.plain)
+                                .help(L10n.Accessibility.savedRemove(item.name, tab: tab))
+                                .accessibilityLabel(L10n.Accessibility.savedRemove(item.name, tab: tab))
                             }
                             .clipShape(RoundedRectangle(cornerRadius: Organic.radiusSM, style: .continuous))
                         }

@@ -287,6 +287,30 @@ enum L10n {
         static let refreshButton = LocalizedStringKey("accessibility.refreshButton")
         static let startRouteButton = LocalizedStringKey("accessibility.startRouteButton")
         static let stopRouteButton = LocalizedStringKey("accessibility.stopRouteButton")
+
+        // UI-008 (2026-12-09): VoiceOver names for the one-row panel, Saved & History, map stops and onboarding.
+        static var search: String { NSLocalizedString("accessibility.search", comment: "Search field and collapsed search button") }
+        static var searchPlaceholder: String { NSLocalizedString("search.placeholder", comment: "Search field placeholder and tooltip") }
+        static var locationStatus: String { NSLocalizedString("accessibility.location.status", comment: "Location status group") }
+        static var savedClose: String { NSLocalizedString("accessibility.saved.close", comment: "Close the Saved & History card") }
+        static var savedSelectHint: String { NSLocalizedString("accessibility.saved.select.hint", comment: "Saved place row hint") }
+        static var mapRemoveStop: String { NSLocalizedString("accessibility.map.removeStop", comment: "Map stop action") }
+
+        static func savedRemove(_ name: String, tab: SavedTab) -> String {
+            String(format: NSLocalizedString("accessibility.saved.remove.\(tab.accessibilityKey)", comment: "Remove a saved place"), name)
+        }
+
+        static func savedClear(_ tab: SavedTab) -> String {
+            NSLocalizedString("accessibility.saved.clear.\(tab.accessibilityKey)", comment: "Clear a Saved & History tab")
+        }
+
+        static func mapStop(_ number: Int) -> String {
+            String(format: NSLocalizedString("accessibility.map.stop", comment: "Map stop number"), number)
+        }
+
+        static func onboardingProgress(step: Int, of total: Int) -> String {
+            String(format: NSLocalizedString("accessibility.onboarding.progress", comment: "Onboarding step"), step, total)
+        }
     }
 
     // MARK: - Dependencies

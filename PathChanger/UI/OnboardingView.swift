@@ -213,11 +213,13 @@ struct OnboardingView: View {
                 .font(.system(size: 48))
                 .foregroundColor(.blue)
                 .recordsMapOverlayFrame("onboarding.headerIcon")
+                .accessibilityHidden(true)
                 .padding(.top, 30)
 
             Text(viewModel.currentStep.title)
                 .font(.largeTitle)
                 .fontWeight(.bold)
+                .accessibilityAddTraits(.isHeader)
 
             // Progress indicator
             HStack(spacing: 8) {
@@ -227,6 +229,9 @@ struct OnboardingView: View {
                         .frame(width: 8, height: 8)
                 }
             }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(L10n.Accessibility.onboardingProgress(step: viewModel.currentStep.rawValue + 1,
+                                                                      of: OnboardingStep.allCases.count))
             .padding(.top, 8)
         }
         .padding(.bottom, 20)
@@ -329,6 +334,7 @@ struct OnboardingView: View {
                                 Image(systemName: "checkmark.circle.fill")
                                     .foregroundColor(Organic.statusGreen)
                                     .font(.title2)
+                                    .accessibilityHidden(true)
                                 Text("All dependencies are installed!")
                                     .font(.headline)
                             }
@@ -341,6 +347,7 @@ struct OnboardingView: View {
                                 Image(systemName: "exclamationmark.triangle.fill")
                                     .foregroundColor(Organic.statusOrange)
                                     .font(.title2)
+                                    .accessibilityHidden(true)
                                 Text("Some dependencies are missing")
                                     .font(.headline)
                             }
@@ -408,6 +415,7 @@ struct OnboardingView: View {
             HStack {
                 Image(systemName: "info.circle")
                     .foregroundColor(.blue)
+                    .accessibilityHidden(true)
                 Text("Developer Mode requires an Apple ID and device restart")
                     .font(.caption)
                     .foregroundColor(.secondary)
@@ -426,6 +434,7 @@ struct OnboardingView: View {
             Image(systemName: "checkmark.circle.fill")
                 .font(.system(size: 80))
                 .foregroundColor(Organic.statusGreen)
+                .accessibilityHidden(true)
 
             Text("You're All Set!")
                 .font(.title)
@@ -454,6 +463,7 @@ struct OnboardingView: View {
         HStack {
             Image(systemName: "checkmark.circle.fill")
                 .foregroundColor(Organic.statusGreen)
+                .accessibilityHidden(true)
             Text("Copied to clipboard")
                 .fontWeight(.medium)
         }
@@ -477,6 +487,7 @@ struct FeatureRow: View {
                 .font(.title2)
                 .foregroundColor(.blue)
                 .frame(width: 30)
+                .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
@@ -486,6 +497,7 @@ struct FeatureRow: View {
                     .foregroundColor(.secondary)
             }
         }
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -502,6 +514,7 @@ struct DependencyCard: View {
             HStack {
                 Image(systemName: installed && valid ? "checkmark.circle.fill" : "xmark.circle.fill")
                     .foregroundColor(installed && valid ? Organic.statusGreen : Organic.statusRed)
+                    .accessibilityHidden(true)
 
                 Text(title)
                     .fontWeight(.semibold)
@@ -514,10 +527,13 @@ struct DependencyCard: View {
                         .foregroundColor(.secondary)
                 }
             }
+            // UI-008: the card's name, version and state read as one element.
+            .accessibilityElement(children: .combine)
+            .accessibilityValue(statusText)
 
             if !installed || !valid {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(installed ? "Version too old" : "Not installed")
+                    Text(statusText)
                         .font(.caption)
                         .foregroundColor(.secondary)
 
@@ -537,6 +553,15 @@ struct DependencyCard: View {
         .padding()
         .background(Color.secondary.opacity(0.05))
         .cornerRadius(8)
+    }
+
+    private var statusText: String {
+        if installed && valid {
+            return NSLocalizedString("onboarding.dependency.installed", comment: "Dependency state")
+        }
+        return installed
+            ? NSLocalizedString("onboarding.dependency.versionTooOld", comment: "Dependency state")
+            : NSLocalizedString("onboarding.dependency.notInstalled", comment: "Dependency state")
     }
 }
 
@@ -564,6 +589,7 @@ struct SetupStep: View {
                     .foregroundColor(.secondary)
             }
         }
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -576,6 +602,7 @@ struct QuickTip: View {
             Image(systemName: icon)
                 .foregroundColor(.blue)
                 .frame(width: 24)
+                .accessibilityHidden(true)
             Text(text)
                 .font(.callout)
         }
