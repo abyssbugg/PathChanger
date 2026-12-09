@@ -462,7 +462,7 @@ final class GUIArrangementSnapshotTests: XCTestCase {
     func near(_ lhs: CGFloat, _ rhs: CGFloat) -> Bool { abs(lhs - rhs) <= 0.5 }
 
     /// Closes every window and drops its content, so no view of an earlier render lays out again.
-    private func closeWindows() {
+    func closeWindows() {
         for window in windows {
             window.contentView = nil
             window.close()
@@ -471,7 +471,7 @@ final class GUIArrangementSnapshotTests: XCTestCase {
     }
 
     @discardableResult
-    private func render<V: View>(_ view: V, size: CGSize, dark: Bool, name: String, titled: Bool = false) async -> NSView {
+    func render<V: View>(_ view: V, size: CGSize, dark: Bool, name: String, titled: Bool = false) async -> NSView {
         let hosting = NSHostingView(rootView: view
             .defaultAppStorage(storage(dark: dark))
             .environment(\.colorScheme, dark ? .dark : .light))
