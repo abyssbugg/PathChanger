@@ -1920,7 +1920,7 @@ final class AppStateSimulationTests: XCTestCase {
         guard case .uncertain = state.locationSessionCoordinator.state.application else {
             return XCTFail("expected uncertain, got \(state.locationSessionCoordinator.state.application)")
         }
-        XCTAssertNotNil(state.locationSessionCoordinator.state.lastAcknowledgedReceipt)
+        XCTAssertTrue(state.locationSessionCoordinator.state.lastAcknowledgedReceipt != nil && state.statusMessage == AppState.tunnelStopCloseSentMessage, "receipt kept; D6 says the close was sent, not confirmed")
     }
 
     func testAddRouteWaypointAppendsWithoutInjecting() {
@@ -2158,14 +2158,13 @@ final class AppStateSimulationTests: XCTestCase {
         quit.retryOutcome = .failed(["ack-device"])
         await state.retryStopDisconnect()
         XCTAssertEqual(quit.retryCalls, 1)
-        XCTAssertEqual(state.statusMessage, "before", "an unconfirmed Retry claimed the location ended")
+        XCTAssertEqual(state.statusMessage, AppState.tunnelStopCloseSentMessage, "D6: an unconfirmed Retry claimed the location ended")
 
         quit.retryOutcome = .confirmed(["ack-device"])
         await state.retryStopDisconnect()
         XCTAssertEqual(quit.retryCalls, 2)
         XCTAssertEqual(state.statusMessage, AppState.tunnelStoppedByClosingMessage)
-        XCTAssertNil(state.simulation.currentLocation)
-    }
+        XCTAssertNil(state.simulation.currentLocation)    }
 
     func testCancelQuitPerformsNoManagedHelperOperation() async {
         let source = FakeManagedLocationSessionSource(helperID: UUID(), sessions: [])

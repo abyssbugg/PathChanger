@@ -739,3 +739,122 @@ final class UIAccessibilityLabelTests: XCTestCase {
         XCTAssertEqual(L10n.Accessibility.search, "Search for a place")
     }
 }
+
+/// Q6 D4: a connection loss marks the location Uncertain only when it is genuinely unknown.
+@MainActor
+final class LocationLossEvidenceTests: XCTestCase {
+    private let spot = LocationCoordinate(latitude: 35.0, longitude: 139.0)
+
+    private func readyCoordinator() -> LocationSessionCoordinator {
+        let coordinator = LocationSessionCoordinator(injector: FakeLocationInjector())
+        coordinator.connectionReady(LocationSessionIdentity(stableDeviceID: "device-123", transport: .wifi, endpointClass: .direct, generation: 1))
+        return coordinator
+    }
+
+    private func isUncertain(_ coordinator: LocationSessionCoordinator) -> Bool {
+        if case .uncertain = coordinator.state.application { return true }
+        return false
+    }
+
+    func testALossWithNothingAppliedKeepsTheLocationIdle() {
+        let coordinator = readyCoordinator()
+        coordinator.connectionLost(reason: "Device disconnected")
+        XCTAssertEqual(coordinator.state.application, .idle)
+        if case .ready = coordinator.state.connection { XCTFail("the connection still reads Ready after a loss") }
+    }
+
+    func testALossAfterOnlySelectingASpotKeepsTheLocationIdle() {
+        let coordinator = readyCoordinator()
+        coordinator.select(spot, mode: .teleport)
+        coordinator.connectionLost(reason: "Device disconnected")
+        XCTAssertEqual(coordinator.state.application, .idle, "nothing was sent, so nothing can be held")
+    }
+
+    func testALossWhileApplyingIsUncertain() throws {
+        let coordinator = readyCoordinator()
+        coordinator.select(spot, mode: .teleport)
+        _ = try coordinator.beginApplication()
+        coordinator.connectionLost(reason: "Device disconnected")
+        XCTAssertTrue(isUncertain(coordinator), "a request in flight may have reached the phone")
+    }
+
+    func testALossAfterAnUnconfirmedClearStaysUncertain() {
+        let coordinator = readyCoordinator()
+        coordinator.commitClearWithoutHeldSession(reason: "No held session")
+        let before = isUncertain(coordinator)
+        coordinator.connectionLost(reason: "Device disconnected")
+        XCTAssertEqual(isUncertain(coordinator), before)
+    }
+}
+
+/// Q6 D5: every `L10n.text` English text equals its `en` entry and has a Japanese one, the two
+/// tables carry the same keys, and no key is unused.
+final class LocalizationCoverageTests: XCTestCase {
+    private let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+
+    private func table(_ language: String) throws -> [String: String] {
+        let url = root.appendingPathComponent("PathChanger/Resources/\(language).lproj/Localizable.strings")
+        let data = try Data(contentsOf: url)
+        return try XCTUnwrap(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: String])
+    }
+
+    private func source() throws -> String {
+        let base = root.appendingPathComponent("PathChanger")
+        let files = try XCTUnwrap(FileManager.default.enumerator(at: base, includingPropertiesForKeys: nil))
+        var text = ""
+        for case let url as URL in files where url.pathExtension == "swift" {
+            text += try String(contentsOf: url, encoding: .utf8) + "\n"
+        }
+        return text
+    }
+
+    private func matches(_ pattern: String, in text: String) throws -> [[String]] {
+        let regex = try NSRegularExpression(pattern: pattern)
+        let nsText = text as NSString
+        return regex.matches(in: text, range: NSRange(location: 0, length: nsText.length)).map { match in
+            (0..<match.numberOfRanges).map { nsText.substring(with: match.range(at: $0)) }
+        }
+    }
+
+    private func formatCount(_ text: String) -> Int { text.components(separatedBy: "%@").count - 1 }
+
+    func testEveryInlineEnglishTextMatchesTheTablesInBothLanguages() throws {
+        let english = try table("en"), japanese = try table("ja"), code = try source()
+        let calls = try matches(#"L10n\.text\(\s*"([^"]+)",\s*((?:"(?:[^"\\]|\\.)*"\s*\+?\s*)+)\)"#, in: code)
+        XCTAssertGreaterThanOrEqual(calls.count, 70, "the scan found too few L10n.text calls")
+        for call in calls {
+            let key = call[1]
+            let inline = try matches(#""((?:[^"\\]|\\.)*)""#, in: call[2]).map { $0[1] }.joined()
+            XCTAssertEqual(english[key], inline, "en for \(key) differs from the English at its call site")
+            let translated = try XCTUnwrap(japanese[key], "no Japanese for \(key)")
+            XCTAssertNotEqual(translated, inline, "ja for \(key) is untranslated")
+            XCTAssertEqual(formatCount(translated), formatCount(inline), "ja for \(key) has different arguments")
+        }
+    }
+
+    func testBothTablesCarryTheSameKeysAndEveryKeyIsUsed() throws {
+        let english = try table("en"), japanese = try table("ja"), code = try source()
+        XCTAssertEqual(Set(english.keys), Set(japanese.keys))
+        let unused = english.keys.filter { !code.contains("\"\($0)\"") }.sorted()
+        XCTAssertEqual(unused, [], "unused localization keys")
+    }
+
+    func testAMissingKeyFallsBackToItsEnglish() {
+        XCTAssertEqual(L10n.text("q6.test.missingKey", "Fallback English"), "Fallback English")
+    }
+}
+
+/// Q6 D6: an unconfirmed disconnect says whether a close was sent; only a confirmed close ends the location.
+@MainActor
+final class StopDisconnectMessageTests: XCTestCase {
+    func testEachUnconfirmedOutcomeNamesWhetherTheCloseWasSent() {
+        XCTAssertEqual(AppState.tunnelStopUnconfirmedMessage(.failed(["a"])), AppState.tunnelStopCloseSentMessage)
+        XCTAssertEqual(AppState.tunnelStopUnconfirmedMessage(.notAsked(["a"])), AppState.tunnelStopCloseNotSentMessage)
+        XCTAssertEqual(AppState.tunnelStopUnconfirmedMessage(.unidentified), AppState.tunnelStopCloseNotSentMessage)
+        XCTAssertNil(AppState.tunnelStopUnconfirmedMessage(.pending(["a"])))
+        XCTAssertNil(AppState.tunnelStopUnconfirmedMessage(.confirmed(["a"])))
+        XCTAssertNil(AppState.tunnelStopUnconfirmedMessage(.nothingHeld))
+        XCTAssertNotEqual(AppState.tunnelStopCloseSentMessage, AppState.tunnelStopCloseNotSentMessage)
+        XCTAssertNotEqual(AppState.tunnelStopCloseSentMessage, AppState.tunnelStoppedByClosingMessage)
+    }
+}

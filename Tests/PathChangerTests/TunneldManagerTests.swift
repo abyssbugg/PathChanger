@@ -963,6 +963,15 @@ final class TunneldManagerTests: XCTestCase {
         XCTAssertTrue(manager.isStoppedByUser, "Retry lifted the latch", file: file, line: line)
     }
 
+    // D6
+    func testARetryThatCannotAttachTheHelperRecordsThatNoCloseWasSent() async throws {
+        let connector = try await g5StopALiveConnection(results: [false])
+        XCTAssertEqual(manager.stopDisconnect, .failed([Self.g5Phone]))
+        connector.attachSucceeds = false
+        await manager.retryStopDisconnect()
+        XCTAssertEqual(manager.stopDisconnect, .notAsked([Self.g5Phone]), "a Retry with no helper still read as a close that was sent")
+    }
+
     // T1
     func testAFailedStopDisconnectKeepsTheLatchAndPollsNeverReadopt() async throws {
         let connector = try await g5StopALiveConnection(results: [false])
