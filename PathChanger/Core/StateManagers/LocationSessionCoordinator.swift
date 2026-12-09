@@ -473,6 +473,7 @@ final class LocationSessionCoordinator: ObservableObject {
   /// own failed attempt: the burst already owns that generation.
   private func connectionLost(reason: String, advancingEpoch: Bool) {
     if advancingEpoch { locationEpoch &+= 1 }
+    let nothingHeld = holdsNothingKnown // D4: read before the reset below
     reconnectingRecoveryID = nil
     self.previousSession = self.currentReadySession ?? self.previousSession
     self.currentReadySession = nil
@@ -484,7 +485,7 @@ final class LocationSessionCoordinator: ObservableObject {
       self.state.movement = .paused(mode)
     }
 
-    if case .clearing = self.state.application { return }
+    if nothingHeld || isClearingApplication { return }
     setApplicationPhase(.uncertain(
       lastReceipt: self.state.lastAcknowledgedReceipt,
       reason: reason
@@ -846,5 +847,21 @@ extension LocationApplicationPhase {
     case .active, .applying, .uncertain, .lost: return true
     case .idle, .clearing, .failed: return false
     }
+  }
+}
+
+// D4: Uncertain only when the location is genuinely unknown.
+extension LocationSessionCoordinator {
+  /// Positive evidence that nothing is held: Idle, no receipt, nothing held while applying,
+  /// nothing in flight and no old connection that may still hold a location. A loss then
+  /// leaves the location Idle instead of Uncertain.
+  fileprivate var holdsNothingKnown: Bool {
+    state.application == .idle && state.lastAcknowledgedReceipt == nil && state.heldWhileApplying == nil
+      && pendingRequest == nil && !previousConnectionMayHoldLocation
+  }
+
+  fileprivate var isClearingApplication: Bool {
+    if case .clearing = state.application { return true }
+    return false
   }
 }
