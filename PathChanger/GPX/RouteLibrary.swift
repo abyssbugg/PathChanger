@@ -100,6 +100,33 @@ enum RouteLibraryError: Error, LocalizedError {
     }
 }
 
+/// Reads and writes the library's JSON file. Called off the main actor (AUD2-10c).
+enum RouteLibraryStorage {
+    enum LoadResult: @unchecked Sendable {
+        case loaded([SavedRoute])
+        case corrupt(Error)
+    }
+
+    static func load(from url: URL) -> LoadResult {
+        do {
+            let data = try Data(contentsOf: url)
+            return .loaded(try JSONDecoder().decode([SavedRoute].self, from: data))
+        } catch {
+            // An undecodable store is moved aside for recovery and reported; the next
+            // save writes a fresh file while the corrupt bytes stay available (F-16).
+            let preserved = url.deletingPathExtension().appendingPathExtension("corrupt")
+            try? FileManager.default.removeItem(at: preserved)
+            try? FileManager.default.moveItem(at: url, to: preserved)
+            return .corrupt(error)
+        }
+    }
+
+    static func save(_ routes: [SavedRoute], to url: URL) throws {
+        let data = try JSONEncoder().encode(routes)
+        try data.write(to: url, options: .atomic)
+    }
+}
+
 @MainActor
 class RouteLibraryManager: ObservableObject {
     @Published var routes: [SavedRoute] = []
@@ -115,6 +142,16 @@ class RouteLibraryManager: ObservableObject {
 
     let storageURL: URL
     private let maxRecent: Int = 10
+
+    /// AUD2-10c: false until the stored library has been read. The JSON is decoded and
+    /// written off the main actor (a 4 MB library took 83 ms to load and 106 ms to save
+    /// on it), so a library that exists on disk arrives shortly after `init`.
+    @Published private(set) var hasLoadedRoutes = false
+    /// The load and every save, in order: each save waits for the one before it.
+    private var storageTask: Task<Void, Never>?
+    /// A change made before the load finished; it is saved once the load has merged.
+    private var saveRequestedBeforeLoad = false
+    private var saveGeneration = 0
 
     /// Reads and parses a GPX file; injectable so tests observe the calling thread.
     typealias GPXFileParser = @Sendable (URL) throws -> GPXFile
@@ -351,30 +388,70 @@ class RouteLibraryManager: ObservableObject {
     // MARK: - Persistence
 
     private func loadRoutes() {
-        guard FileManager.default.fileExists(atPath: storageURL.path) else { return }
-
-        do {
-            let data = try Data(contentsOf: storageURL)
-            routes = try JSONDecoder().decode([SavedRoute].self, from: data)
-            updateDerivedLists()
-        } catch {
-            // An undecodable store is moved aside for recovery and reported; the next
-            // save writes a fresh file while the corrupt bytes stay available (F-16).
-            let preserved = storageURL.deletingPathExtension().appendingPathExtension("corrupt")
-            try? FileManager.default.removeItem(at: preserved)
-            try? FileManager.default.moveItem(at: storageURL, to: preserved)
-            lastError = .loadFailed(error)
-            routes = []
-            updateDerivedLists()
+        guard FileManager.default.fileExists(atPath: storageURL.path) else {
+            hasLoadedRoutes = true
+            return
+        }
+        let url = storageURL
+        storageTask = Task.detached(priority: .userInitiated) { [weak self] in
+            let result = RouteLibraryStorage.load(from: url)
+            await self?.finishLoading(result)
         }
     }
 
+    private func finishLoading(_ result: RouteLibraryStorage.LoadResult) {
+        let loaded: [SavedRoute]
+        switch result {
+        case .loaded(let routes):
+            loaded = routes
+        case .corrupt(let error):
+            lastError = .loadFailed(error)
+            loaded = []
+        }
+        // Routes added while the library loaded (an import, say) are kept after the stored ones.
+        let loadedIDs = Set(loaded.map(\.id))
+        routes = loaded + routes.filter { !loadedIDs.contains($0.id) }
+        updateDerivedLists()
+        hasLoadedRoutes = true
+        if saveRequestedBeforeLoad {
+            saveRequestedBeforeLoad = false
+            saveRoutes()
+        }
+    }
+
+    /// Writes a snapshot of the library off the main actor, after any earlier save. Nothing
+    /// is written before the load finished, so a save can never replace an unread library.
     private func saveRoutes() {
-        do {
-            let data = try JSONEncoder().encode(routes)
-            try data.write(to: storageURL, options: .atomic)
-        } catch {
-            lastError = .saveFailed(error)
+        guard hasLoadedRoutes else {
+            saveRequestedBeforeLoad = true
+            return
+        }
+        saveGeneration &+= 1
+        let generation = saveGeneration
+        let snapshot = routes
+        let url = storageURL
+        let previous = storageTask
+        storageTask = Task.detached(priority: .utility) { [weak self] in
+            await previous?.value
+            // A newer save writes a newer snapshot; this one is skipped.
+            if let latest = await self?.saveGeneration, latest != generation { return }
+            do {
+                try RouteLibraryStorage.save(snapshot, to: url)
+            } catch {
+                await self?.reportSaveFailure(error)
+            }
+        }
+    }
+
+    private func reportSaveFailure(_ error: Error) {
+        lastError = .saveFailed(error)
+    }
+
+    /// Waits until the library has loaded and every requested save has been written.
+    func waitUntilStored() async {
+        while let task = storageTask {
+            await task.value
+            if storageTask == task { return }
         }
     }
 

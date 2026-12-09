@@ -129,6 +129,11 @@ enum SimulationPlanner {
     }
 }
 
+/// Which Move presses become Recents (AUD2-10b). ContentView.performMove records the
+/// place when Move is pressed, before `startSimulation()` and before any acknowledgement,
+/// so Recents are places the user asked for, not proof that the phone held them. A Move
+/// that fails or is never acknowledged still appears in Recents; the location panel's
+/// Location and Applied values are the truth about what the phone holds.
 enum LocationHistoryPolicy {
     static func shouldRecord(
         canStartSimulation: Bool,
