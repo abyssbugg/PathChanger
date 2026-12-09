@@ -201,6 +201,32 @@ final class PersistentScrollCueTests: XCTestCase {
             XCTAssertTrue(hit.map { $0.isDescendant(of: root) } ?? false, "\(name): the row's controls take clicks")
         }
     }
+
+    /// CI-4 (CircleCI job 81fcb262 on 65db6dd): the recorded frames are one store for every window. A closed
+    /// window's late onDisappear removes the keys after this window recorded them; at an unchanged size
+    /// nothing records them again, so the title-bar test found no row at 800x560 although the row was drawn.
+    /// The bounded settle lays the window out afresh until its frames are back.
+    func testTheTitleBarFramesComeBackAfterAnotherWindowRemovesThem() async throws {
+        let state = makeState(mode: .teleport, stopCount: 0)
+        MapOverlayFrames.frames = [:]
+        let content = ContentView(initialState: ContentViewInitialState(mode: .teleport, cardOpen: false))
+            .environmentObject(state)
+            .environmentObject(TunneldManager.shared)
+        let size = WindowLayout.minimumContentSize
+        let root = await host(content, size: size, titled: true)
+        let window = try XCTUnwrap(root.window)
+        let keys = ["titleBar", "titleBar.centre", "titleBar.trailing"]
+        let ready = { keys.allSatisfy { MapOverlayFrames.frames[$0] != nil } }
+        await TestAppWindow.settle(window, root, size: size, until: ready)
+        let measured = keys.map { MapOverlayFrames.frames[$0] }
+        XCTAssertTrue(ready(), "harness: the row is measured first; recorded \(MapOverlayFrames.frames.keys.sorted())")
+        // What another window's late onDisappear does to the shared store.
+        keys.forEach { MapOverlayFrames.frames[$0] = nil }
+        await TestAppWindow.settle(window, root, size: size, until: ready)
+        XCTAssertTrue(ready(), "the row's frames are recorded again; recorded \(MapOverlayFrames.frames.keys.sorted())")
+        XCTAssertEqual(keys.map { MapOverlayFrames.frames[$0] }, measured, "the frames are measured at the window's own size")
+        XCTAssertEqual(window.contentLayoutRect.size.width, size.width, accuracy: 0.5, "the window keeps its size")
+    }
 }
 
 /// The app's main window as `.windowStyle(.hiddenTitleBar)` builds it: titled, with the
