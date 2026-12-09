@@ -3569,7 +3569,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
                 if ended {
                     self.locationSessionCoordinator.locationEndedByStop()
                     self.simulation.currentLocation = nil
-                    self.statusMessage = "Tunnel stopped — the device is back on its real location"
+                    self.statusMessage = AppState.tunnelStoppedByClosingMessage
                 } else {
                     self.locationSessionCoordinator.connectionLost(
                         reason: "Tunnel stopped, but the device connection did not confirm it closed"
@@ -3756,7 +3756,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
         }
         locationSessionCoordinator.locationEndedByStop()
         simulation.currentLocation = nil
-        statusMessage = "Tunnel stopped — the device is back on its real location"
+        statusMessage = AppState.tunnelStoppedByClosingMessage
     }
 
     func stopTunnelReconnect() {

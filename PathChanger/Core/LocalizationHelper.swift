@@ -335,3 +335,10 @@ extension View {
         self.accessibilityHint(key)
     }
 }
+
+extension AppState {
+    /// AUD2-9: what is known after a confirmed close. Closing the connection is the designed
+    /// end of the simulated location (Stage 2 H6/D5), but the app did not observe the phone's
+    /// location, so the message does not claim the phone is back on its real location.
+    static let tunnelStoppedByClosingMessage = "Tunnel stopped — the simulated location was ended by closing the connection"
+}
