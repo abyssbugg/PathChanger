@@ -53,6 +53,13 @@ enum L10n {
         static let skip = LocalizedStringKey("onboarding.skip")
         static let next = LocalizedStringKey("onboarding.next")
         static let previous = LocalizedStringKey("onboarding.previous")
+        /// AUD2-8: the dependency card names the managed runtime's Python, not a system one.
+        static func pythonTitle(_ version: String) -> String {
+            String(format: NSLocalizedString("onboarding.python.title", comment: "Onboarding dependency card; %@ is the managed runtime's Python version"), version)
+        }
+        static func pythonDetail(_ version: String) -> String {
+            String(format: NSLocalizedString("onboarding.python.detail", comment: "Onboarding dependency card; %1$@ is the managed runtime's Python version"), version)
+        }
     }
 
     // MARK: - Sidebar

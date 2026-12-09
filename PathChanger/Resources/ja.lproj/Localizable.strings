@@ -40,6 +40,8 @@
 "onboarding.skip" = "スキップ";
 "onboarding.next" = "次へ";
 "onboarding.previous" = "前へ";
+"onboarding.python.title" = "Python %@";
+"onboarding.python.detail" = "PathChangerは位置ヘルパー用に専用のPython %1$@ランタイムを作成します。Python %1$@がない場合は、brew install python@%1$@ または pyenv install %1$@ でインストールしてから、依存関係をもう一度確認してください。";
 
 // MARK: - Sidebar
 "sidebar.devices" = "デバイス";

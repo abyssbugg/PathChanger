@@ -40,6 +40,8 @@
 "onboarding.skip" = "Skip";
 "onboarding.next" = "Next";
 "onboarding.previous" = "Previous";
+"onboarding.python.title" = "Python %@";
+"onboarding.python.detail" = "PathChanger builds its own Python %1$@ runtime for the location helper. If Python %1$@ is missing, install it with brew install python@%1$@ or pyenv install %1$@, then check the dependencies again.";
 
 // MARK: - Sidebar
 "sidebar.devices" = "Devices";

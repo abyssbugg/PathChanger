@@ -60,7 +60,6 @@ class OnboardingViewModel: ObservableObject {
     @Published var isCheckingDependencies = false
     @Published var showCopiedToast = false
 
-    private let minPythonVersion = "3.9"
     private let minPymobiledevice3Version = ManagedLocationRuntimeContract.pymobiledevice3MinimumVersion
 
     func nextStep() {
@@ -353,11 +352,11 @@ struct OnboardingView: View {
 
                         // Python 3
                         DependencyCard(
-                            title: "Python 3.9+",
+                            title: L10n.Onboarding.pythonTitle(ManagedLocationRuntimeContract.pythonSnapshotVersion),
                             installed: result.python3Installed,
                             valid: result.pythonVersionValid,
                             version: result.pythonVersion,
-                            installCommand: "PathChanger needs the Mac’s built-in Python 3.9+",
+                            installCommand: L10n.Onboarding.pythonDetail(ManagedLocationRuntimeContract.pythonSnapshotVersion),
                             onInstall: nil
                         )
 
