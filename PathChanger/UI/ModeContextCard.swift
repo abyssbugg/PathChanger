@@ -1370,6 +1370,9 @@ struct ChoiceTileLabel: View {
 
 /// A short explanation under a control: muted, wrapping, read as one line.
 struct CardCaption: View {
+    /// Q7: each shown caption records its frame under this prefix and its text (debug builds), so the
+    /// window grid counts the captions a card really draws (UX-1 / D-UX1).
+    static let frameKeyPrefix = "cardCaption:"
     let text: String
     let systemImage: String
 
@@ -1385,6 +1388,7 @@ struct CardCaption: View {
         .foregroundStyle(Organic.neutral700)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
+        .recordsMapOverlayFrame(Self.frameKeyPrefix + text)
     }
 }
 
