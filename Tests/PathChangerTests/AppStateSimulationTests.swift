@@ -2163,7 +2163,7 @@ final class AppStateSimulationTests: XCTestCase {
         quit.retryOutcome = .confirmed(["ack-device"])
         await state.retryStopDisconnect()
         XCTAssertEqual(quit.retryCalls, 2)
-        XCTAssertEqual(state.statusMessage, "Tunnel stopped — the device is back on its real location")
+        XCTAssertEqual(state.statusMessage, AppState.tunnelStoppedByClosingMessage)
         XCTAssertNil(state.simulation.currentLocation)
     }
 

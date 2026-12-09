@@ -124,23 +124,26 @@ final class RouteLibraryPersistenceTests: XCTestCase {
         XCTAssertFalse(manager.storageURL.path.contains("/Library/"))
     }
 
-    func testRoutesRoundTripThroughTheStorageFile() {
+    func testRoutesRoundTripThroughTheStorageFile() async {
         let first = RouteLibraryManager(storageURL: storageURL)
         first.addRoute(sampleRoute("Loop"))
+        await first.waitUntilStored()
         XCTAssertTrue(FileManager.default.fileExists(atPath: storageURL.path))
 
         let second = RouteLibraryManager(storageURL: storageURL)
+        await second.waitUntilStored()
         XCTAssertEqual(second.routes.map(\.name), ["Loop"])
         XCTAssertNil(second.lastError)
     }
 
-    func testACorruptStoreIsPreservedAsideInsteadOfSilentlyOverwritten() throws {
+    func testACorruptStoreIsPreservedAsideInsteadOfSilentlyOverwritten() async throws {
         try FileManager.default.createDirectory(
             at: storageURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         let garbage = Data("this is not json".utf8)
         try garbage.write(to: storageURL)
 
         let manager = RouteLibraryManager(storageURL: storageURL)
+        await manager.waitUntilStored()
         XCTAssertTrue(manager.routes.isEmpty)
         XCTAssertNotNil(manager.lastError, "the load failure is reported, not silent")
 
@@ -152,16 +155,19 @@ final class RouteLibraryPersistenceTests: XCTestCase {
 
         // A later save writes a valid file; the preserved copy stays untouched.
         manager.addRoute(sampleRoute("Recovered"))
+        await manager.waitUntilStored()
         XCTAssertTrue(FileManager.default.fileExists(atPath: storageURL.path))
         XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: preserved)), garbage)
         let reloaded = RouteLibraryManager(storageURL: storageURL)
+        await reloaded.waitUntilStored()
         XCTAssertEqual(reloaded.routes.map(\.name), ["Recovered"])
         XCTAssertNil(reloaded.lastError)
     }
 
-    func testAFailedAtomicSavePreservesThePreviouslyWrittenData() throws {
+    func testAFailedAtomicSavePreservesThePreviouslyWrittenData() async throws {
         let manager = RouteLibraryManager(storageURL: storageURL)
         manager.addRoute(sampleRoute("First"))
+        await manager.waitUntilStored()
         let goodBytes = try Data(contentsOf: storageURL)
 
         // Make the directory unwritable so the next save must fail.
@@ -172,6 +178,7 @@ final class RouteLibraryPersistenceTests: XCTestCase {
         }
 
         manager.addRoute(sampleRoute("Second"))
+        await manager.waitUntilStored()
         XCTAssertNotNil(manager.lastError, "the failed save is reported")
 
         // Restore and reload: the earlier good file is still what is on disk.
@@ -179,6 +186,7 @@ final class RouteLibraryPersistenceTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: storageURL), goodBytes,
                        "a failed save must not truncate or corrupt the previous file")
         let reloaded = RouteLibraryManager(storageURL: storageURL)
+        await reloaded.waitUntilStored()
         XCTAssertEqual(reloaded.routes.map(\.name), ["First"])
     }
 }

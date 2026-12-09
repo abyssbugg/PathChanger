@@ -494,3 +494,149 @@ extension ModePersistenceTests {
         XCTAssertFalse(state.locationPresentation.canClear)
     }
 }
+
+/// AUD2-8: the onboarding card describes the managed Python runtime, not a system Python 3.9+.
+final class OnboardingPythonCardTests: XCTestCase {
+    private let root = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+
+    private func strings(_ language: String) throws -> [String: String] {
+        try XCTUnwrap(NSDictionary(
+            contentsOf: root.appendingPathComponent("PathChanger/Resources/\(language).lproj/Localizable.strings")
+        ) as? [String: String], language)
+    }
+
+    func testTheCardNamesTheManagedRuntimesPython() throws {
+        let view = try String(contentsOf: root.appendingPathComponent("PathChanger/UI/OnboardingView.swift"), encoding: .utf8)
+        XCTAssertFalse(view.contains("3.9"), "no system Python 3.9+ claim")
+        XCTAssertFalse(view.contains("built-in Python"))
+        XCTAssertTrue(view.contains("title: L10n.Onboarding.pythonTitle(ManagedLocationRuntimeContract.pythonSnapshotVersion),"))
+        XCTAssertTrue(view.contains("installCommand: L10n.Onboarding.pythonDetail(ManagedLocationRuntimeContract.pythonSnapshotVersion),"))
+        XCTAssertEqual(ManagedLocationRuntimeContract.pythonSnapshotVersion, "3.13")
+    }
+
+    func testBothLanguagesDescribeTheManagedRuntimeAndHowToInstallItsPython() throws {
+        let english = try strings("en")
+        let japanese = try strings("ja")
+        let version = ManagedLocationRuntimeContract.pythonSnapshotVersion
+        for (language, table) in [("en", english), ("ja", japanese)] {
+            let title = try XCTUnwrap(table["onboarding.python.title"], language)
+            let detail = try XCTUnwrap(table["onboarding.python.detail"], language)
+            XCTAssertEqual(String(format: title, version), "Python 3.13", language)
+            let filled = String(format: detail, version)
+            XCTAssertTrue(filled.contains("brew install python@3.13"), language)
+            XCTAssertTrue(filled.contains("pyenv install 3.13"), language)
+            XCTAssertFalse(filled.contains("3.9"), language)
+            XCTAssertFalse(filled.contains("%"), "every placeholder is filled (\(language))")
+        }
+        XCTAssertTrue(english["onboarding.python.detail"]?.hasPrefix("PathChanger builds its own Python") ?? false)
+        XCTAssertNotEqual(english["onboarding.python.detail"], japanese["onboarding.python.detail"], "the Japanese detail is translated")
+    }
+
+    func testTheAppShowsTheLocalizedCardText() throws {
+        try PathChangerTestEnvironment.skipUnlessAppHosted("Reads the app's localized strings.")
+        XCTAssertEqual(L10n.Onboarding.pythonTitle("3.13"), "Python 3.13")
+        XCTAssertTrue(L10n.Onboarding.pythonDetail("3.13").contains("brew install python@3.13 or pyenv install 3.13"))
+    }
+}
+
+/// AUD2-9: a confirmed close reports what is known; the app did not observe the phone's location.
+@MainActor
+final class TunnelStoppedMessageTests: XCTestCase {
+    func testTheConfirmedCloseMessageClaimsOnlyWhatIsKnown() throws {
+        XCTAssertEqual(
+            AppState.tunnelStoppedByClosingMessage,
+            "Tunnel stopped — the simulated location was ended by closing the connection"
+        )
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let app = try String(contentsOf: root.appendingPathComponent("PathChanger/PathChangerApp.swift"), encoding: .utf8)
+        XCTAssertFalse(app.contains("statusMessage = \"Tunnel stopped — the device is back on its real location\""))
+        XCTAssertEqual(
+            app.components(separatedBy: "statusMessage = AppState.tunnelStoppedByClosingMessage").count - 1, 2,
+            "the Stop path and Retry Disconnect share the one message"
+        )
+    }
+}
+
+/// AUD2-10c: the route library's JSON is read and written off the main actor.
+@MainActor
+final class RouteLibraryOffMainStorageTests: XCTestCase {
+    private var directory: URL!
+    private var storageURL: URL { directory.appendingPathComponent("routes.json") }
+
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        directory = FileManager.default.temporaryDirectory.appendingPathComponent("tmp_rovodev-routelib-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: directory)
+        try super.tearDownWithError()
+    }
+
+    private func route(_ name: String, points: Int = 2) -> SavedRoute {
+        SavedRoute(name: name, coordinates: (0..<points).map { index in
+            LocationCoordinate(latitude: 35.0 + Double(index) * 1e-5, longitude: 139.0)
+        })
+    }
+
+    func testAStoredLibraryArrivesAfterInitInsteadOfBlockingIt() async throws {
+        try JSONEncoder().encode([route("Stored")]).write(to: storageURL)
+        let manager = RouteLibraryManager(storageURL: storageURL)
+        XCTAssertFalse(manager.hasLoadedRoutes, "the file is read off the main actor")
+        XCTAssertTrue(manager.routes.isEmpty)
+        await manager.waitUntilStored()
+        XCTAssertTrue(manager.hasLoadedRoutes)
+        XCTAssertEqual(manager.routes.map(\.name), ["Stored"])
+    }
+
+    func testWithoutAStoredLibraryTheManagerIsLoadedAtOnce() {
+        let manager = RouteLibraryManager(storageURL: storageURL)
+        XCTAssertTrue(manager.hasLoadedRoutes)
+    }
+
+    func testARouteAddedWhileTheLibraryLoadsIsKeptAndNeverReplacesTheStoredOnes() async throws {
+        try JSONEncoder().encode([route("Stored")]).write(to: storageURL)
+        let manager = RouteLibraryManager(storageURL: storageURL)
+        manager.addRoute(route("Added early"))
+        await manager.waitUntilStored()
+        XCTAssertEqual(manager.routes.map(\.name), ["Stored", "Added early"])
+        let reloaded = RouteLibraryManager(storageURL: storageURL)
+        await reloaded.waitUntilStored()
+        XCTAssertEqual(reloaded.routes.map(\.name), ["Stored", "Added early"], "the early change was saved after the load")
+    }
+
+    func testSavesLandInOrderAndTheLastChangeWins() async throws {
+        let manager = RouteLibraryManager(storageURL: storageURL)
+        let first = route("First")
+        manager.addRoute(first)
+        manager.addRoute(route("Second"))
+        manager.deleteRoute(first)
+        manager.addRoute(route("Third"))
+        await manager.waitUntilStored()
+        let reloaded = RouteLibraryManager(storageURL: storageURL)
+        await reloaded.waitUntilStored()
+        XCTAssertEqual(reloaded.routes.map(\.name), ["Second", "Third"])
+    }
+
+    func testALargeLibraryKeepsLoadAndSaveOffTheMainActor() async throws {
+        // 50 routes of 2000 points (4 MB): 83 ms to load and 106 ms to save on the main actor before AUD2-10c.
+        try JSONEncoder().encode((0..<50).map { route("Route \($0)", points: 2_000) }).write(to: storageURL)
+        var start = CFAbsoluteTimeGetCurrent()
+        let manager = RouteLibraryManager(storageURL: storageURL)
+        let initMilliseconds = (CFAbsoluteTimeGetCurrent() - start) * 1000
+        await manager.waitUntilStored()
+        XCTAssertEqual(manager.routes.count, 50)
+        start = CFAbsoluteTimeGetCurrent()
+        manager.addRoute(route("One more"))
+        let saveMilliseconds = (CFAbsoluteTimeGetCurrent() - start) * 1000
+        await manager.waitUntilStored()
+        XCTAssertLessThan(initMilliseconds, 50, "init must not decode the library on the main actor")
+        XCTAssertLessThan(saveMilliseconds, 50, "a change must not encode the library on the main actor")
+        let reloaded = RouteLibraryManager(storageURL: storageURL)
+        await reloaded.waitUntilStored()
+        XCTAssertEqual(reloaded.routes.count, 51)
+    }
+}
