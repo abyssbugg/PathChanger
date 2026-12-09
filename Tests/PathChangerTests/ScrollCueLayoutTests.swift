@@ -263,11 +263,25 @@ enum TestAppWindow {
     }
 
     /// Settles, then keeps laying out until `ready` holds or 3 s pass: a slower host (CircleCI run efe2506d
-    /// on 24e4239) can publish measured frames after the fixed settle above.
+    /// on 24e4239) can publish measured frames after the fixed settle above. The recorded frames are one
+    /// store for every window, and a closed window's late onDisappear can remove keys this window recorded
+    /// (CI-4, CircleCI job 81fcb262); at an unchanged size nothing records them again. So every 0.3 s
+    /// without them the window is laid out one point wider and back: each frame is recorded afresh, and
+    /// the last record is taken at `size` itself.
     static func settle(_ window: NSWindow, _ view: NSView, size: CGSize, until ready: () -> Bool) async {
         await settle(window, view, size: size)
         let deadline = Date().addingTimeInterval(3)
+        var nextRelayout = Date().addingTimeInterval(0.3)
         while !ready(), Date() < deadline {
+            if Date() >= nextRelayout {
+                for width in [size.width + 1, size.width] {
+                    window.setContentSize(CGSize(width: width, height: size.height))
+                    view.layoutSubtreeIfNeeded()
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+                    await Task.yield()
+                }
+                nextRelayout = Date().addingTimeInterval(0.3)
+            }
             view.layoutSubtreeIfNeeded()
             RunLoop.main.run(until: Date().addingTimeInterval(0.03))
             await Task.yield()
