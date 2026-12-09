@@ -79,7 +79,8 @@ final class DependencyLockTests: XCTestCase {
     }
 
     func testBuiltAppContainsRequiredLocationResources() throws {
-        XCTAssertEqual(Bundle.main.bundleIdentifier, "com.pathchanger.app")
+        try PathChangerTestEnvironment.skipUnlessAppHosted("Checks the resources inside the built PathChanger app.")
+        XCTAssertEqual(Bundle.main.bundleIdentifier, PathChangerTestEnvironment.appBundleIdentifier)
         let resources = try XCTUnwrap(Bundle.main.resourceURL)
         for relativePath in [
             "location_bridge.py",

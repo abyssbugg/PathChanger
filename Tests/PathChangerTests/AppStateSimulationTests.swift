@@ -786,7 +786,7 @@ final class AppStateSimulationTests: XCTestCase {
 
     // MARK: P0-5b connection truth and ambiguous records (owner, 2026-11-30)
 
-    private let notConfirmedLabel = "Not confirmed"
+    private let notConfirmedLabel = PathChangerTestEnvironment.isAppHosted() ? "Not confirmed" : NSLocalizedString("location.status.connection.unconfirmed", comment: "") // AUD2-5: SwiftPM has no app strings; the state is still checked
 
     /// (a) The provisional session is not a probe: while the helper cannot confirm the
     /// connection, neither the Connection label nor the chip reads Ready. Gating is

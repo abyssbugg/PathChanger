@@ -465,14 +465,16 @@ final class AppliedLocationTextTests: XCTestCase {
         XCTAssertFalse(text.help.contains("Somewhere"), "a name never shows without an acknowledged coordinate")
     }
 
-    func testAKnownPlaceNameIsTheValueAndTheCoordinateIsInTheTooltipAndVoiceOver() {
+    func testAKnownPlaceNameIsTheValueAndTheCoordinateIsInTheTooltipAndVoiceOver() throws {
+        try PathChangerTestEnvironment.skipUnlessAppHosted("Compares the app's localized strings, which only the app bundle carries.")
         let text = AppliedLocationText(coordinate: point, placeName: "  Circular Quay, Sydney ")
         XCTAssertEqual(text.value, "Circular Quay, Sydney")
         XCTAssertEqual(text.help, "Applied: Circular Quay, Sydney, -33.868820, -151.209296")
         XCTAssertEqual(text.accessibilityValue, "Circular Quay, Sydney, -33.868820, -151.209296")
     }
 
-    func testWithoutANameTheValueIsAppliedAndTheCoordinateStaysInTheTooltipAndVoiceOver() {
+    func testWithoutANameTheValueIsAppliedAndTheCoordinateStaysInTheTooltipAndVoiceOver() throws {
+        try PathChangerTestEnvironment.skipUnlessAppHosted("Compares the app's localized strings, which only the app bundle carries.")
         for name in [nil, "", "   "] as [String?] {
             let text = AppliedLocationText(coordinate: point, placeName: name)
             XCTAssertEqual(text.value, "Applied", "name \(String(describing: name))")
@@ -481,7 +483,8 @@ final class AppliedLocationTextTests: XCTestCase {
         }
     }
 
-    func testTheLastAppliedStepReadsAppliedAndKeepsTheNameInTheTooltipAndVoiceOver() {
+    func testTheLastAppliedStepReadsAppliedAndKeepsTheNameInTheTooltipAndVoiceOver() throws {
+        try PathChangerTestEnvironment.skipUnlessAppHosted("Compares the app's localized strings, which only the app bundle carries.")
         let text = AppliedLocationText(coordinate: point, placeName: "Circular Quay, Sydney", showsName: false)
         XCTAssertEqual(text.value, "Applied")
         XCTAssertEqual(text.help, "Applied: Circular Quay, Sydney, -33.868820, -151.209296")
@@ -517,7 +520,8 @@ final class SearchFocusPolicyTests: XCTestCase {
 
 /// UX-3b owner decision (2026-12-07): the compact Connection cell shows only what the receipt measured.
 final class ConnectionCellTextTests: XCTestCase {
-    func testEachMeasuredTransportHasItsOwnGlyphAndTheFullTextStaysInTheTooltipAndVoiceOver() {
+    func testEachMeasuredTransportHasItsOwnGlyphAndTheFullTextStaysInTheTooltipAndVoiceOver() throws {
+        try PathChangerTestEnvironment.skipUnlessAppHosted("Compares the app's localized strings, which only the app bundle carries.")
         for (transport, label, glyph) in [(MeasuredTransport.usb, "Ready over USB", "cable.connector"),
                                           (.network, "Ready over Wi-Fi", "wifi"),
                                           (.unknown, "Ready · transport unknown", "questionmark.circle")] {

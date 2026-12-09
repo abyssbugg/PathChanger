@@ -330,10 +330,16 @@ final class AtEachStopHeadingTests: XCTestCase {
         let card = try String(contentsOf: root.appendingPathComponent("PathChanger/UI/ModeContextCard.swift"), encoding: .utf8)
         XCTAssertTrue(card.contains("title: L10n.Route.atEachStop,"), "the stop options heading uses the localized key")
 
-        let english = try XCTUnwrap(Bundle.main.path(forResource: "en", ofType: "lproj").flatMap(Bundle.init(path:)))
-        let japanese = try XCTUnwrap(Bundle.main.path(forResource: "ja", ofType: "lproj").flatMap(Bundle.init(path:)))
-        XCTAssertEqual(english.localizedString(forKey: "route.atEachStop", value: "MISSING", table: nil), "At each stop")
-        let japaneseHeading = japanese.localizedString(forKey: "route.atEachStop", value: "MISSING", table: nil)
+        // AUD2-5: the source strings, so this also runs under plain `swift test`.
+        func strings(_ language: String) throws -> [String: String] {
+            try XCTUnwrap(NSDictionary(
+                contentsOf: root.appendingPathComponent("PathChanger/Resources/\(language).lproj/Localizable.strings")
+            ) as? [String: String], language)
+        }
+        let english = try strings("en")
+        let japanese = try strings("ja")
+        XCTAssertEqual(english["route.atEachStop"], "At each stop")
+        let japaneseHeading = japanese["route.atEachStop"] ?? "MISSING"
         XCTAssertNotEqual(japaneseHeading, "MISSING")
         XCTAssertNotEqual(japaneseHeading, "At each stop", "the Japanese heading is translated")
     }

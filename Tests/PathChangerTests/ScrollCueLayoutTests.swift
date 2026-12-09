@@ -469,7 +469,8 @@ extension GUIArrangementSnapshotTests {
     /// edge, the five modes centred on the window's centre line, status (ending with Saved & History) at
     /// the trailing edge. The mode and Saved cards start one gap under the row (before, UX-3: three
     /// stacked full-width bars, 174 pt).
-    func testTheLocationPanelIsOneRowOfThreeSections() async {
+    func testTheLocationPanelIsOneRowOfThreeSections() async throws {
+        try PathChangerTestEnvironment.skipUnlessAppHosted("Measures the app's window, MapKit or sheet layout with its localized strings, which needs the app host.")
         let keys = ["locationBar.search", "locationBar.modes", "locationBar.status", "modeGroup", "savedHistoryButton"]
         var problems: [String] = []
         if LocationPanelMetrics.height != 56 { problems.append("panel height \(LocationPanelMetrics.height), not 56") }
@@ -559,7 +560,8 @@ extension GUIArrangementSnapshotTests {
     /// passes every one-row check at the minimum window and at 1800 pt, the modes stay centred, the row follows
     /// `LocationRowPlan` of its measured widths, nothing is compacted at 1800, and the full coordinate is in the
     /// map footer. Records the window width from which the modes keep their labels (option 4).
-    func testALongPlaceNameAndCoordinateStillFitTheOneRow() async {
+    func testALongPlaceNameAndCoordinateStillFitTheOneRow() async throws {
+        try PathChangerTestEnvironment.skipUnlessAppHosted("Measures the app's window, MapKit or sheet layout with its localized strings, which needs the app host.")
         let far = LocationCoordinate(latitude: -33.868820, longitude: -151.209296)
         let street = PlaceDescription(subThoroughfare: "1909", thoroughfare: "Avenida Presidente Juscelino Kubitschek de Oliveira",
                                       locality: "São Bernardo do Campo")

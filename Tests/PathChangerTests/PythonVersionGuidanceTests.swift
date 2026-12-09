@@ -269,7 +269,8 @@ final class FirstRunGuidanceTests: XCTestCase {
 final class OnboardingSheetLayoutTests: XCTestCase {
     private let keys = ["onboarding.sheet", "onboarding.headerIcon", "onboarding.primary"]
 
-    func testEveryPageKeepsItsIconAndButtonsInsideTheSheet() async {
+    func testEveryPageKeepsItsIconAndButtonsInsideTheSheet() async throws {
+        try PathChangerTestEnvironment.skipUnlessAppHosted("Measures the app's window, MapKit or sheet layout with its localized strings, which needs the app host.")
         var problems: [String] = []
         for step in OnboardingStep.allCases {
             for room in [CGFloat(640), 1100, 420] {
@@ -335,5 +336,161 @@ final class WindowFrameRestoreTests: XCTestCase {
         let fitted = WindowChrome.fittedFrame(NSRect(x: 2600, y: -900, width: 1180, height: 760), minimum: minimum, visible: visible)
         XCTAssertTrue(visible.contains(fitted), "\(fitted) is inside \(visible)")
         XCTAssertEqual(fitted.size, CGSize(width: 1180, height: 760))
+    }
+}
+
+// AUD2-5: moved from AutomaticReconnectTests.swift; it compares the app's localized strings,
+// so it runs only where the app hosts the tests (the Scheme Gate).
+extension AutomaticReconnectTests {
+    func testTheExhaustionTextSaysWhichLimitWasHitInEnglishAndJapanese() throws {
+        try PathChangerTestEnvironment.skipUnlessAppHosted("Compares the app's localized strings, which only the app bundle carries.")
+        XCTAssertEqual(AppState.automaticReconnectExhaustedText(.bursts),
+                       "PathChanger stopped trying to reconnect after 10 attempts. The phone may still show the last location. Press Reapply to try again, Clear to end it, or Start to reconnect.")
+        XCTAssertEqual(AppState.automaticReconnectExhaustedText(.duration),
+                       "PathChanger stopped trying to reconnect after 30 minutes. The phone may still show the last location. Press Reapply to try again, Clear to end it, or Start to reconnect.")
+        let path = try XCTUnwrap(Bundle.main.path(forResource: "ja", ofType: "lproj"))
+        let japanese = try XCTUnwrap(Bundle(path: path))
+        for key in ["autoReconnect.exhausted.bursts", "autoReconnect.exhausted.duration"] {
+            let text = japanese.localizedString(forKey: key, value: "MISSING", table: nil)
+            XCTAssertNotEqual(text, "MISSING", key)
+            XCTAssertTrue(text.contains("「Clear」"), text)
+            XCTAssertTrue(text.contains("「Reapply」") && text.contains("「Start」"), text)
+        }
+        XCTAssertTrue(japanese.localizedString(forKey: "autoReconnect.exhausted.bursts", value: nil, table: nil).contains("10"))
+        XCTAssertTrue(japanese.localizedString(forKey: "autoReconnect.exhausted.duration", value: nil, table: nil).contains("30"))
+    }
+}
+
+// AUD2-5: moved from UIComponentTests.swift; most of its checks compare the app's localized
+// strings, which run only where the app hosts the tests (the Scheme Gate).
+/// G5 U3: the Stop latch's Move reason (C3/W1/W2), the pill's unconfirmed Stop and bounded Retry
+/// (H6/W3), and Stop Reconnecting asking first (H5). English is the spec of record.
+final class LatchPresentationTests: XCTestCase {
+    private let stopLatchText = "Stop requested — disconnection not confirmed. Start the tunnel again before moving."
+    private let stopLatchSubtitle = "Move is unavailable while the tunnel is stopped by request."
+
+    func testTheStopLatchIsTheMoveReasonWithItsSubtitle() throws {
+        try PathChangerTestEnvironment.skipUnlessAppHosted("Compares the app's localized strings, which only the app bundle carries.")
+        let reason = MoveDisabledReason.select(
+            canMove: false, hasDevice: true, clearBlock: nil, canStartSimulation: true, mode: .teleport, stopLatch: true)
+        XCTAssertEqual(reason, .stopLatch)
+        XCTAssertEqual(reason?.text, stopLatchText)
+        XCTAssertEqual(reason?.subtitle, stopLatchSubtitle)
+        XCTAssertEqual(MoveDisabledReason.select(
+            canMove: false, hasDevice: false, clearBlock: .clearInProgress, canStartSimulation: false, mode: .route,
+            stopLatch: true), .stopLatch, "the latch is named before any other reason")
+        XCTAssertNil(MoveDisabledReason.select(
+            canMove: true, hasDevice: true, clearBlock: nil, canStartSimulation: true, mode: .teleport, stopLatch: true))
+        XCTAssertNil(MoveDisabledReason.selectLocation.subtitle)
+    }
+
+    // GUI finding 1: W1 only when the disconnect is genuinely unconfirmed; otherwise the neutral W1n, with W2 either way.
+    func testALatchedStopWithoutAnUnconfirmedOutcomeUsesTheNeutralReason() throws {
+        try PathChangerTestEnvironment.skipUnlessAppHosted("Compares the app's localized strings, which only the app bundle carries.")
+        let neutral = MoveDisabledReason.select(
+            canMove: false, hasDevice: true, clearBlock: nil, canStartSimulation: true, mode: .teleport,
+            stopLatch: true, stopLatchUnconfirmed: false)
+        XCTAssertEqual(neutral, .stopLatchNeutral)
+        XCTAssertEqual(neutral?.text, "Tunnel stopped by request. Start the tunnel again before moving.")
+        XCTAssertEqual(neutral?.subtitle, stopLatchSubtitle)
+        let unconfirmed = MoveDisabledReason.select(
+            canMove: false, hasDevice: true, clearBlock: nil, canStartSimulation: true, mode: .teleport,
+            stopLatch: true, stopLatchUnconfirmed: true)
+        XCTAssertEqual(unconfirmed, .stopLatch)
+        XCTAssertEqual(unconfirmed?.text, stopLatchText)
+        XCTAssertEqual(unconfirmed?.subtitle, stopLatchSubtitle)
+    }
+
+    func testTheJapaneseNeutralLatchReasonIsTheApprovedText() throws {
+        try PathChangerTestEnvironment.skipUnlessAppHosted("Compares the app's localized strings, which only the app bundle carries.")
+        let path = try XCTUnwrap(Bundle(for: AppState.self).path(forResource: "ja", ofType: "lproj"))
+        let japanese = try XCTUnwrap(Bundle(path: path))
+        XCTAssertEqual(japanese.localizedString(forKey: "location.action.disabled.stopLatchNeutral", value: nil, table: nil),
+                       "トンネルは要求により停止しています。移動する前にトンネルを再度開始してください。")
+    }
+
+    func testThePillReportsAnUnconfirmedStopAndOffersABoundedRetry() throws {
+        try PathChangerTestEnvironment.skipUnlessAppHosted("Compares the app's localized strings, which only the app bundle carries.")
+        func pill(unconfirmed: Bool, remaining: Int) -> TunnelPillModel {
+            TunnelPillModel.resolve(
+                isRunning: false, requiresLocationQuitDecision: false, isWaitingForDevice: false, isStarting: false,
+                isError: false, isAutoReconnecting: false, hasSelectedDevice: true,
+                stopUnconfirmed: unconfirmed, retryRemaining: remaining, retryBudget: 3)
+        }
+        XCTAssertEqual(pill(unconfirmed: true, remaining: 2).statusText, "Stop requested — disconnection not confirmed.")
+        XCTAssertTrue(pill(unconfirmed: true, remaining: 2).showsRetryDisconnect)
+        XCTAssertEqual(pill(unconfirmed: true, remaining: 2).retryDisconnectTitle, "Retry disconnect (2 of 3 remaining)")
+        XCTAssertEqual(pill(unconfirmed: true, remaining: 0).statusText, "Stop requested — disconnection not confirmed.",
+                       "at zero the text stays")
+        XCTAssertFalse(pill(unconfirmed: true, remaining: 0).showsRetryDisconnect, "at zero Retry is hidden")
+        XCTAssertNil(pill(unconfirmed: true, remaining: 0).retryDisconnectTitle)
+        XCTAssertEqual(pill(unconfirmed: false, remaining: 3).statusText, "Tunnel off")
+        XCTAssertFalse(pill(unconfirmed: false, remaining: 3).showsRetryDisconnect)
+    }
+
+    func testStopReconnectingAsksFirstOnlyWhenItWouldEndAHeldLocation() {
+        XCTAssertEqual(TunnelPillAction.resolve(
+            isRunning: false, requiresLocationQuitDecision: true, isWaitingForDevice: false, isStarting: false,
+            isAutoReconnecting: true), .confirmStopReconnecting)
+        XCTAssertEqual(TunnelPillAction.resolve(
+            isRunning: false, requiresLocationQuitDecision: false, isWaitingForDevice: false, isStarting: false,
+            isAutoReconnecting: true), .stopReconnecting)
+    }
+
+    func testTheJapaneseWordingIsTheApprovedText() throws {
+        try PathChangerTestEnvironment.skipUnlessAppHosted("Compares the app's localized strings, which only the app bundle carries.")
+        let path = try XCTUnwrap(Bundle(for: AppState.self).path(forResource: "ja", ofType: "lproj"))
+        let japanese = try XCTUnwrap(Bundle(path: path))
+        XCTAssertEqual(japanese.localizedString(forKey: "location.action.disabled.stopLatch", value: nil, table: nil),
+                       "停止が要求されました — 切断は未確認です。移動する前にトンネルを再度開始してください。")
+        XCTAssertEqual(japanese.localizedString(forKey: "location.action.disabled.stopLatch.subtitle", value: nil, table: nil),
+                       "トンネルが要求により停止している間、移動は利用できません。")
+        XCTAssertEqual(String(format: japanese.localizedString(forKey: "tunnel.retryDisconnect.remaining", value: nil, table: nil), 2, 3),
+                       "切断を再試行（残り 2/3）")
+    }
+}
+
+// AUD2-5: moved from ModePersistenceTests.swift; it compares the app's localized strings.
+extension ModePersistenceTests {
+    func testClearPublishesBusyStoppedStateWhileApplicationDrains() async throws {
+        try PathChangerTestEnvironment.skipUnlessAppHosted("Compares the app's localized strings, which only the app bundle carries.")
+        let fake = FakeLocationInjector()
+        let cancelled = expectation(description: "Pending joystick update cancelled")
+        await fake.setApplicationCancellationObserver { cancelled.fulfill() }
+        let (state, session) = makeJoystickState(injector: fake)
+        let startup = Task { await state.startSimulation() }
+        await fake.waitUntilApplicationPending()
+        await fake.releaseNextApplication(session: session)
+        await startup.value
+        await fake.waitUntilApplicationPending()
+        let receipt = state.locationSessionCoordinator.state.lastAcknowledgedReceipt
+        let desired = state.locationSessionCoordinator.state.desiredLocation
+
+        let clearing = Task { await state.clearLocation() }
+        await fulfillment(of: [cancelled], timeout: 1)
+
+        XCTAssertEqual(
+            state.locationPresentation.applicationLabel,
+            NSLocalizedString("location.status.application.clearing", comment: "")
+        )
+        XCTAssertFalse(state.locationPresentation.isMovementActive)
+        XCTAssertFalse(state.locationPresentation.canApply)
+        XCTAssertFalse(state.locationPresentation.canMove)
+        XCTAssertFalse(state.locationPresentation.canClear)
+        XCTAssertFalse(state.canStartSimulation)
+        XCTAssertFalse(state.isSimulating)
+        XCTAssertEqual(state.locationSessionCoordinator.state.movement, .idle)
+        XCTAssertEqual(state.locationSessionCoordinator.state.lastAcknowledgedReceipt, receipt)
+        XCTAssertEqual(state.locationSessionCoordinator.state.desiredLocation, desired)
+        let calls = await fake.calls()
+        XCTAssertFalse(calls.contains {
+            if case .clear = $0 { return true }
+            return false
+        })
+
+        await fake.releaseNextApplication(session: session)
+        await clearing.value
+        XCTAssertEqual(state.locationSessionCoordinator.state.application, .idle)
+        XCTAssertFalse(state.locationPresentation.canClear)
     }
 }

@@ -1071,6 +1071,7 @@ final class TunneldManagerTests: XCTestCase {
     // F3-T10: a latched Stop over a dead link drives the plan r2 latched-failed presentation end to end:
     // H6 pill text, bounded Retry "3 of 3 remaining", and the W1 Move reason with W2 (fails at HEAD: the Stop is .confirmed).
     func testADeadLinkStopShowsTheH6PillTheRetryBudgetAndW1() async throws {
+        try PathChangerTestEnvironment.skipUnlessAppHosted("Compares the app's localized strings, which only the app bundle carries.")
         _ = try await f3StopWithStatus(.notConnected("not connected"), results: [true])
         let unconfirmed = manager.stopDisconnect?.isUnconfirmed ?? false
         XCTAssertTrue(unconfirmed, "a dead-link Stop must be unconfirmed")

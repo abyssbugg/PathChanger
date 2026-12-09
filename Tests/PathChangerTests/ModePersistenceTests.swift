@@ -509,47 +509,6 @@ final class ModePersistenceTests: XCTestCase {
         }.count, 1)
     }
 
-    func testClearPublishesBusyStoppedStateWhileApplicationDrains() async {
-        let fake = FakeLocationInjector()
-        let cancelled = expectation(description: "Pending joystick update cancelled")
-        await fake.setApplicationCancellationObserver { cancelled.fulfill() }
-        let (state, session) = makeJoystickState(injector: fake)
-        let startup = Task { await state.startSimulation() }
-        await fake.waitUntilApplicationPending()
-        await fake.releaseNextApplication(session: session)
-        await startup.value
-        await fake.waitUntilApplicationPending()
-        let receipt = state.locationSessionCoordinator.state.lastAcknowledgedReceipt
-        let desired = state.locationSessionCoordinator.state.desiredLocation
-
-        let clearing = Task { await state.clearLocation() }
-        await fulfillment(of: [cancelled], timeout: 1)
-
-        XCTAssertEqual(
-            state.locationPresentation.applicationLabel,
-            NSLocalizedString("location.status.application.clearing", comment: "")
-        )
-        XCTAssertFalse(state.locationPresentation.isMovementActive)
-        XCTAssertFalse(state.locationPresentation.canApply)
-        XCTAssertFalse(state.locationPresentation.canMove)
-        XCTAssertFalse(state.locationPresentation.canClear)
-        XCTAssertFalse(state.canStartSimulation)
-        XCTAssertFalse(state.isSimulating)
-        XCTAssertEqual(state.locationSessionCoordinator.state.movement, .idle)
-        XCTAssertEqual(state.locationSessionCoordinator.state.lastAcknowledgedReceipt, receipt)
-        XCTAssertEqual(state.locationSessionCoordinator.state.desiredLocation, desired)
-        let calls = await fake.calls()
-        XCTAssertFalse(calls.contains {
-            if case .clear = $0 { return true }
-            return false
-        })
-
-        await fake.releaseNextApplication(session: session)
-        await clearing.value
-        XCTAssertEqual(state.locationSessionCoordinator.state.application, .idle)
-        XCTAssertFalse(state.locationPresentation.canClear)
-    }
-
     func testFailedClearStopsJoystickButPreservesAcknowledgedCoordinate() async {
         let fake = FakeLocationInjector()
         let cancelled = expectation(description: "Joystick movement cancelled")
@@ -753,7 +712,7 @@ final class ModePersistenceTests: XCTestCase {
         XCTAssertEqual(finalClearedSessions, [session, session, acknowledgedSession])
     }
 
-    private func makeJoystickState(
+    func makeJoystickState(
         injector: FakeLocationInjector
     ) -> (AppState, LocationSessionIdentity) {
         let state = AppState(

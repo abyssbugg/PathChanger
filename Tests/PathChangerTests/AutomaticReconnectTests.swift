@@ -868,23 +868,6 @@ final class AutomaticReconnectTests: XCTestCase {
         XCTAssertNil(fixture.state.automaticReconnectExhaustion)
     }
 
-    func testTheExhaustionTextSaysWhichLimitWasHitInEnglishAndJapanese() throws {
-        XCTAssertEqual(AppState.automaticReconnectExhaustedText(.bursts),
-                       "PathChanger stopped trying to reconnect after 10 attempts. The phone may still show the last location. Press Reapply to try again, Clear to end it, or Start to reconnect.")
-        XCTAssertEqual(AppState.automaticReconnectExhaustedText(.duration),
-                       "PathChanger stopped trying to reconnect after 30 minutes. The phone may still show the last location. Press Reapply to try again, Clear to end it, or Start to reconnect.")
-        let path = try XCTUnwrap(Bundle.main.path(forResource: "ja", ofType: "lproj"))
-        let ja = try XCTUnwrap(Bundle(path: path))
-        for key in ["autoReconnect.exhausted.bursts", "autoReconnect.exhausted.duration"] {
-            let text = ja.localizedString(forKey: key, value: "MISSING", table: nil)
-            XCTAssertNotEqual(text, "MISSING", key)
-            XCTAssertTrue(text.contains("「Clear」"), text)
-            XCTAssertTrue(text.contains("「Reapply」") && text.contains("「Start」"), text)
-        }
-        XCTAssertTrue(ja.localizedString(forKey: "autoReconnect.exhausted.bursts", value: nil, table: nil).contains("10"))
-        XCTAssertTrue(ja.localizedString(forKey: "autoReconnect.exhausted.duration", value: nil, table: nil).contains("30"))
-    }
-
     /// P0-4: the phone acknowledged the Clear but the helper could not confirm it durably.
     func testAClearThePhoneAcknowledgedButNotDurablyIsUncertainAndNeverBlocksMove() async throws {
         let fixture = makeFixture()

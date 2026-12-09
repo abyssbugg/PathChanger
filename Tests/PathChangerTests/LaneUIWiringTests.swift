@@ -525,7 +525,8 @@ final class SettingsTunnelControlTests: XCTestCase {
 }
 
 final class AppVersionInfoTests: XCTestCase {
-    func testVersionAndBuildComeFromTheDictionary() {
+    func testVersionAndBuildComeFromTheDictionary() throws {
+        try PathChangerTestEnvironment.skipUnlessAppHosted("Compares the app's localized strings, which only the app bundle carries.")
         let info = AppVersionInfo(infoDictionary: ["CFBundleShortVersionString": "9.8.7", "CFBundleVersion": "654"])
         XCTAssertEqual(info.display, String(format: L10n.SettingsPanel.versionAndBuild, "9.8.7", "654"))
         XCTAssertTrue(info.display.contains("9.8.7"))

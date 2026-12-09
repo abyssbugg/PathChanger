@@ -725,7 +725,8 @@ final class WindowMinimumSizeTests: XCTestCase {
         XCTAssertEqual(WindowLayout.oneRowDesignSize, CGSize(width: 1180, height: 760))
     }
 
-    func testTheContentAsksForExactlyTheSharedMinimum() {
+    func testTheContentAsksForExactlyTheSharedMinimum() throws {
+        try PathChangerTestEnvironment.skipUnlessAppHosted("Measures the app's window, MapKit or sheet layout with its localized strings, which needs the app host.")
         let state = AppState(startBackgroundServices: false, locationInjector: FakeLocationInjector())
         let hosting = NSHostingView(rootView: ContentView()
             .environmentObject(state)
@@ -823,7 +824,8 @@ extension GUIArrangementSnapshotTests {
     /// coordinate footer, and each one inset above the bottom edge. On 598ac22 MapKit drew the
     /// pitch control over the zoom buttons. MapKit hides its scale until the map zooms, so at
     /// rest the scale is measured by its zero-size slot, which keeps the column's trailing edge.
-    func testMapControlsShareOneColumnInsetFromTheEdges() async {
+    func testMapControlsShareOneColumnInsetFromTheEdges() async throws {
+        try PathChangerTestEnvironment.skipUnlessAppHosted("Measures the app's window, MapKit or sheet layout with its localized strings, which needs the app host.")
         for size in Self.overlayWindowSizes {
             let state = makeState(mode: .teleport)
             await hold(s0, on: state, thenMode: .teleport)
@@ -868,7 +870,8 @@ extension GUIArrangementSnapshotTests {
     /// UI-005: the joystick dial and a tall mode card end one inset above MapKit's Apple
     /// Maps logo and Legal link, and one inset from the map's leading edge. On 598ac22 the
     /// dial overlapped the logo and the Jump card covered both at 1180×760.
-    func testBottomLeadingOverlaysStayClearOfMapKitsAttribution() async {
+    func testBottomLeadingOverlaysStayClearOfMapKitsAttribution() async throws {
+        try PathChangerTestEnvironment.skipUnlessAppHosted("Measures the app's window, MapKit or sheet layout with its localized strings, which needs the app host.")
         let cases = [
             BottomLeadingCase(name: "joystick", mode: .joystick, cardOpen: false, overlay: "joystickDial"),
             BottomLeadingCase(name: "jump", mode: .jump, cardOpen: true, overlay: "modeCard")
@@ -899,7 +902,8 @@ extension GUIArrangementSnapshotTests {
     /// UI-005 + UX-7: at rest the panel handle sits one inset from the map's leading edge, centred on the map.
     /// An open card, the mode card or the Saved card, carries it on its trailing edge: no gap (within 0.5 pt),
     /// the handle within the card's height, so the card appears to come out of the handle.
-    func testThePanelHandleRestsInsetAndIsAttachedToAnOpenCard() async {
+    func testThePanelHandleRestsInsetAndIsAttachedToAnOpenCard() async throws {
+        try PathChangerTestEnvironment.skipUnlessAppHosted("Measures the app's window, MapKit or sheet layout with its localized strings, which needs the app host.")
         for size in Self.overlayWindowSizes {
             let closed = await measureOverlays(makeState(mode: .jump, stops: [s0]), ContentViewInitialState(mode: .jump, cardOpen: false),
                                                size: size, name: "handle-closed-\(label(size))")

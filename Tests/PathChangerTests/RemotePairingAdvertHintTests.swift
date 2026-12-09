@@ -230,19 +230,21 @@ final class RemotePairingAdvertHintLimiterTests: XCTestCase {
 /// The in-app `NWBrowser` needs the Bonjour type declared and a Local Network usage
 /// description, or macOS may deny or never ask. Reads the host app's built Info.plist.
 final class LocalNetworkPrivacyInfoPlistTests: XCTestCase {
+    /// AUD2-5: call this outside `XCTUnwrap`, whose autoclosure turns a thrown skip into a failure.
     private func appInfo() throws -> [String: Any] {
-        try XCTSkipUnless(Bundle.main.bundleIdentifier == "com.pathchanger.app",
-                          "needs the app as the test host (SwiftPM runs without it)")
+        try PathChangerTestEnvironment.skipUnlessAppHosted("Reads the built app's Info.plist.")
         return try XCTUnwrap(Bundle.main.infoDictionary)
     }
 
     func testTheAppDeclaresTheBonjourServiceItBrowses() throws {
-        let services = try XCTUnwrap(try appInfo()["NSBonjourServices"] as? [String])
+        let info = try appInfo()
+        let services = try XCTUnwrap(info["NSBonjourServices"] as? [String])
         XCTAssertEqual(services, [NetworkRemotePairingAdvertBrowser.serviceType])
     }
 
     func testTheAppExplainsWhyItUsesTheLocalNetwork() throws {
-        let description = try XCTUnwrap(try appInfo()["NSLocalNetworkUsageDescription"] as? String)
+        let info = try appInfo()
+        let description = try XCTUnwrap(info["NSLocalNetworkUsageDescription"] as? String)
         XCTAssertFalse(description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 }

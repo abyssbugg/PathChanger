@@ -85,6 +85,36 @@ enum PathChangerTestEnvironment {
             """)
         }
     }
+
+    // MARK: - App host (AUD2-5)
+
+    /// The bundle identifier of the PathChanger app, which hosts the tests in the
+    /// Scheme Gate (the Xcode scheme's test action).
+    static let appBundleIdentifier = "com.pathchanger.app"
+
+    /// The processes that run the tests under plain `swift test`, where `Bundle.main`
+    /// is the test tool rather than the app.
+    static let swiftPMTestProcessNames: Set<String> = ["xctest", "swiftpm-testing-helper"]
+
+    /// Whether the PathChanger app hosts the tests, so its bundle, resources and
+    /// localizations are `Bundle.main`'s.
+    static func isAppHosted(bundleIdentifier: String? = Bundle.main.bundleIdentifier) -> Bool {
+        bundleIdentifier == appBundleIdentifier
+    }
+
+    /// Skip a test that checks the built app's bundle unless the app hosts the tests.
+    /// Such tests still run in the Scheme Gate.
+    static func skipUnlessAppHosted(
+        _ reason: String,
+        bundleIdentifier: String? = Bundle.main.bundleIdentifier
+    ) throws {
+        guard isAppHosted(bundleIdentifier: bundleIdentifier) else {
+            throw XCTSkip("""
+            Skipping app-hosted test. \(reason)
+            It runs in the Scheme Gate, where the PathChanger app hosts the tests (this host: \(bundleIdentifier ?? "no bundle identifier")).
+            """)
+        }
+    }
 }
 
 final class PathChangerTestEnvironmentTests: XCTestCase {
@@ -137,6 +167,34 @@ final class PathChangerTestEnvironmentTests: XCTestCase {
         ) { error in
             XCTAssertTrue(error is XCTSkip)
         }
+    }
+
+    func testAppHostedRequiresThePathChangerBundle() {
+        XCTAssertTrue(PathChangerTestEnvironment.isAppHosted(bundleIdentifier: "com.pathchanger.app"))
+        XCTAssertFalse(PathChangerTestEnvironment.isAppHosted(bundleIdentifier: "com.apple.dt.xctest.tool"))
+        XCTAssertFalse(PathChangerTestEnvironment.isAppHosted(bundleIdentifier: nil))
+        XCTAssertThrowsError(
+            try PathChangerTestEnvironment.skipUnlessAppHosted("Reads the app bundle.", bundleIdentifier: nil)
+        ) { error in
+            XCTAssertTrue(error is XCTSkip)
+        }
+        XCTAssertNoThrow(
+            try PathChangerTestEnvironment.skipUnlessAppHosted(
+                "Reads the app bundle.",
+                bundleIdentifier: "com.pathchanger.app"
+            )
+        )
+    }
+
+    /// The app-hosted skip must never hide the Scheme Gate's checks: a host that is not
+    /// the app has to be the SwiftPM test process, and nothing else.
+    func testTheTestsRunInTheAppOrUnderSwiftPM() {
+        let process = ProcessInfo.processInfo.processName
+        XCTAssertTrue(
+            PathChangerTestEnvironment.isAppHosted() ||
+                PathChangerTestEnvironment.swiftPMTestProcessNames.contains(process),
+            "unexpected test host \(process) (\(Bundle.main.bundleIdentifier ?? "no bundle identifier"))"
+        )
     }
 
     func testPrivilegedRequiresExactOptIn() {
