@@ -318,7 +318,7 @@ final class PerformanceTests: XCTestCase {
             semaphore.signal()
         }
 
-        semaphore.wait()
+        guard semaphore.wait(timeout: .now() + timeout) == .success else { return nil }
         lock.lock()
         defer { lock.unlock() }
         return completionCount
