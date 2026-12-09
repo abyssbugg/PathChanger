@@ -1021,7 +1021,7 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
         stopDisconnectGeneration &+= 1
         let generation = stopDisconnectGeneration
         guard await connector.attachHelperIfNeeded() else {
-            Logger.info("[Tunnel] Retry Disconnect: the helper could not be attached", category: .device)
+            if generation == stopDisconnectGeneration, case .failed(let ids) = stopDisconnect { stopDisconnect = .notAsked(ids) } // D6: no attach, no close sent
             return
         }
         guard generation == stopDisconnectGeneration, isStoppedByUser else { return }

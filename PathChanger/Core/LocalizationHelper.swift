@@ -382,6 +382,21 @@ extension AppState {
     /// location, so the message does not claim the phone is back on its real location.
     static var tunnelStoppedByClosingMessage: String { L10n.text("tunnel.stop.closeConfirmed", "Tunnel stopped — the simulated location was ended by closing the connection") }
 
+    /// D6: Stop or Retry Disconnect asked the helper to close the held connection, but the
+    /// close was not confirmed over a live link. The location may still be held.
+    static var tunnelStopCloseSentMessage: String { L10n.text("tunnel.stop.closeSent", "Tunnel stopped — PathChanger asked the phone to close the connection but couldn't confirm it closed, so the phone may still show the simulated location") }
+    /// D6: no close reached the held connection (helper unreachable or the device unidentified).
+    static var tunnelStopCloseNotSentMessage: String { L10n.text("tunnel.stop.closeNotSent", "Tunnel stopped — PathChanger couldn't reach the phone's connection to close it, so the phone may still show the simulated location") }
+
+    /// D6: the status line for an unconfirmed disconnect outcome; nil when the outcome is not unconfirmed.
+    static func tunnelStopUnconfirmedMessage(_ outcome: StopDisconnectStatus) -> String? {
+        switch outcome {
+        case .failed: return tunnelStopCloseSentMessage
+        case .notAsked, .unidentified: return tunnelStopCloseNotSentMessage
+        case .pending, .confirmed, .nothingHeld: return nil
+        }
+    }
+
     // D5: localized AppState texts, kept out of the AppState type body.
     static var unadoptedRecordedLocationReason: String { L10n.text("location.unadoptedReason", "The helper recorded a location before this launch and cannot confirm the phone still holds it") }
 

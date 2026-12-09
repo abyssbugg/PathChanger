@@ -416,14 +416,18 @@ protocol TunnelQuitControlling: AnyObject {
     /// G5 H6/D5: one user Retry Disconnect for Stop's held connection; the outcome after it, or nil
     /// when this controller has no Stop outcome to retry. Never clears Stop's latch.
     func retryStopDisconnectForHeldLocation() async -> StopDisconnectStatus?
+    /// D6: what Stop's (or the last Retry's) disconnect established; nil when this controller has none.
+    var stopDisconnectOutcome: StopDisconnectStatus? { get }
 }
 
 extension TunnelQuitControlling {
     func retryStopDisconnectForHeldLocation() async -> StopDisconnectStatus? { nil }
+    var stopDisconnectOutcome: StopDisconnectStatus? { nil }
 }
 
 extension TunneldManager {
     var isStopDisconnectUnconfirmed: Bool { stopDisconnect?.isUnconfirmed ?? false }
+    var stopDisconnectOutcome: StopDisconnectStatus? { stopDisconnect }
 
     func retryStopDisconnectForHeldLocation() async -> StopDisconnectStatus? {
         await retryStopDisconnect()
@@ -3556,6 +3560,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
                   let close = tunnelQuitController.pendingHelperStop(for: heldDevice) else {
                 if locationSessionCoordinator.state.lastAcknowledgedReceipt != nil {
                     locationSessionCoordinator.connectionLost(reason: event.reason)
+                    statusMessage = Self.tunnelStopCloseNotSentMessage
                 }
                 return
             }
@@ -3570,6 +3575,8 @@ class AppState: ObservableObject, LocationTerminationHandling {
                     self.locationSessionCoordinator.connectionLost(
                         reason: "Tunnel stopped, but the device connection did not confirm it closed"
                     )
+                    self.statusMessage = self.tunnelQuitController.stopDisconnectOutcome
+                        .flatMap(AppState.tunnelStopUnconfirmedMessage) ?? AppState.tunnelStopCloseSentMessage
                 }
             }
             return
@@ -3736,6 +3743,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
             break
         default:
             Logger.info("[TunnelStop] Retry Disconnect did not confirm the close: \(outcome)", category: .device)
+            statusMessage = Self.tunnelStopUnconfirmedMessage(outcome) ?? statusMessage
             return
         }
         locationSessionCoordinator.locationEndedByStop()

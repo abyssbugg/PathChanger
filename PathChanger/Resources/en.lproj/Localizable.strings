@@ -406,3 +406,5 @@
 "saved.empty.favorites" = "Star a place from the map or a route stop.";
 "saved.empty.places" = "Places you pick stay here after you unstar them.";
 "saved.empty.recent" = "Locations you move to will show up here.";
+"tunnel.stop.closeSent" = "Tunnel stopped — PathChanger asked the phone to close the connection but couldn't confirm it closed, so the phone may still show the simulated location";
+"tunnel.stop.closeNotSent" = "Tunnel stopped — PathChanger couldn't reach the phone's connection to close it, so the phone may still show the simulated location";

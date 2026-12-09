@@ -406,3 +406,5 @@
 "saved.empty.favorites" = "地図やルートの停止地点から場所にスターを付けてください。";
 "saved.empty.places" = "選んだ場所は、スターを外してもここに残ります。";
 "saved.empty.recent" = "移動した場所がここに表示されます。";
+"tunnel.stop.closeSent" = "トンネルを停止しました — PathChanger は iPhone に接続を閉じるよう要求しましたが、閉じたことを確認できませんでした。iPhone にはシミュレートされた位置情報が表示されたままの可能性があります";
+"tunnel.stop.closeNotSent" = "トンネルを停止しました — PathChanger は接続を閉じるために iPhone の接続に到達できませんでした。iPhone にはシミュレートされた位置情報が表示されたままの可能性があります";
