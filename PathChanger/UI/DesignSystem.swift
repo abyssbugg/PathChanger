@@ -31,10 +31,10 @@ enum OrganicAppearance: String, CaseIterable, Identifiable {
 /// window (`PathChangerApp`) and `ContentView` both size themselves with it, so
 /// the window can never be resized below what the panels need. The audit saw the
 /// panels clip when the window allowed 1100 points while the content asked for 1180.
-/// WIN-1 (owner brief, 2026-12-08): the minimum is 960×640; below `oneRowDesignSize` the
-/// location row moves its status section to a second row (`LocationRowPlan.statusOnSecondRow`).
+/// WIN-2 (owner, queue v2 2026-12-08): the minimum is 800×560, and the location panel stays one row at
+/// every width (`LocationRowPlan` compacts it; WIN-1's second row was rejected).
 enum WindowLayout {
-    static let minimumContentSize = CGSize(width: 960, height: 640)
+    static let minimumContentSize = CGSize(width: 800, height: 560)
     /// The window the one-row location panel was designed at (the minimum before WIN-1). The search
     /// field's growth is anchored here, so every layout at this width and wider is unchanged by WIN-1.
     static let oneRowDesignSize = CGSize(width: 1180, height: 760)
@@ -79,8 +79,8 @@ enum LocationPanelMetrics {
     static let searchMaxWidth: CGFloat = 420
     /// The row's width at the one-row design window (the map chrome keeps `Organic.space4` on each side).
     static let referenceRowWidth: CGFloat = WindowLayout.oneRowDesignSize.width - 2 * 16
-    /// WIN-1: the panel's height with the status section on its own second row.
-    static let twoRowHeight: CGFloat = 2 * height + sectionGap
+    /// WIN-2 step 5: the search section collapsed to its magnifier button (44 pt button inside the section inset).
+    static let collapsedSearchWidth: CGFloat = 56
     /// The status section (owner option 1, 2026-12-05): each cell's side padding, the space between the
     /// cells and the action buttons, and Saved & History at 32 pt (its hit area stays above 28 pt).
     static let statusCellPadding: CGFloat = 5
@@ -90,13 +90,14 @@ enum LocationPanelMetrics {
     static let appliedValueMaxWidth: CGFloat = 160
 }
 
-/// UX-3b compaction (ux-batch addendum-1): the form of each section at a given row width. Applied only
-/// when space is short, in order: (a) status values without their titles, (b) icon-only Reapply and Clear,
-/// (c) search down to its minimum width, (d) icon-only modes. A wider row gives the extra space to search
-/// and the gaps, never to bigger controls. The modes stay centred, so search and status share equal sides.
-/// WIN-1: when even icon-only modes leave a side too narrow for search or the most compact status, the
-/// status section moves to its own second row at the trailing edge, in the first form the whole row holds;
-/// search and the centred modes keep the first row (modes labelled when their side still holds search).
+/// The form of each section at a given row width; one row at every width (WIN-2, owner queue v2). Each step
+/// applies only when the one before it does not fit, in this order (reversed as the row grows):
+/// 1 status values without their titles (titles stay the tooltip and VoiceOver label), 2 icon-only Reapply and
+/// Clear, 3 icon-only modes, 4 the short Applied value, then Connection as Ready plus its transport glyph,
+/// 5 search collapsed to a magnifier button. The modes stay centred on the row, so search and status share equal
+/// sides; only when even step 5 cannot fit centred (narrow windows) do they move toward search, by the least
+/// amount that fits (Agent A, owner-delegated 2026-12-09: the status text is state truth, centring is layout).
+/// A wider row gives the extra space to search and the gaps, never to bigger controls.
 struct LocationRowPlan: Equatable {
     /// Most to least room: titles, values only, icon actions, then the Applied cell without its place name,
     /// then the Connection cell as Ready plus its measured-transport glyph (owner decision 2026-12-07).
@@ -107,18 +108,38 @@ struct LocationRowPlan: Equatable {
         var modesLabelled: CGFloat = 0
         var modesIconOnly: CGFloat = 0
         var status: [CGFloat] = Array(repeating: 0, count: StatusForm.allCases.count)
+
+        /// The measured width of one status form (0 before measuring).
+        func width(of form: StatusForm) -> CGFloat { form.rawValue < status.count ? status[form.rawValue] : 0 }
     }
 
     let status: StatusForm
     let modesIconOnly: Bool
     let searchWidth: CGFloat
-    /// The width each side of the centred modes leaves for search and for status.
+    /// The width the modes leave for search (on their leading side).
     let side: CGFloat
-    /// WIN-1: the status section is on a second row under search and the modes.
-    var statusOnSecondRow = false
+    /// Step 5: search is a magnifier button that expands the field over its own section when used.
+    var searchCollapsed = false
+    /// How far the modes sit from the row's centre (negative: toward search); 0 whenever centring fits.
+    var modesOffset: CGFloat = 0
 
-    /// The location panel's height: one row, or two with the status section on the second.
-    var panelHeight: CGFloat { statusOnSecondRow ? LocationPanelMetrics.twoRowHeight : LocationPanelMetrics.height }
+    /// One compaction step: the status form, whether the modes are icons, whether search is its magnifier.
+    struct Step: Equatable {
+        let status: StatusForm
+        let modesIconOnly: Bool
+        let searchCollapsed: Bool
+    }
+
+    /// The compaction steps, most room first (WIN-2).
+    static let steps: [Step] = [
+        Step(status: .titled, modesIconOnly: false, searchCollapsed: false),
+        Step(status: .valuesOnly, modesIconOnly: false, searchCollapsed: false),
+        Step(status: .iconActions, modesIconOnly: false, searchCollapsed: false),
+        Step(status: .iconActions, modesIconOnly: true, searchCollapsed: false),
+        Step(status: .appliedShort, modesIconOnly: true, searchCollapsed: false),
+        Step(status: .connectionCompact, modesIconOnly: true, searchCollapsed: false),
+        Step(status: .connectionCompact, modesIconOnly: true, searchCollapsed: true)
+    ]
 
     static func make(rowWidth: CGFloat, widths: Widths, searchFocused: Bool) -> LocationRowPlan {
         guard rowWidth > 0, widths.status.count == StatusForm.allCases.count else {
@@ -126,22 +147,51 @@ struct LocationRowPlan: Equatable {
                                    searchWidth: LocationPanelMetrics.searchBaseWidth, side: .greatestFiniteMagnitude)
         }
         func side(_ modes: CGFloat) -> CGFloat { max(0, (rowWidth - modes) / 2 - LocationPanelMetrics.sectionGap) }
-        let mostCompactStatus = widths.status[StatusForm.connectionCompact.rawValue]
         let cap = min(LocationPanelMetrics.searchMaxWidth,
                       LocationPanelMetrics.searchBaseWidth + max(0, rowWidth - LocationPanelMetrics.referenceRowWidth) / 4)
-        if side(widths.modesIconOnly) < max(LocationPanelMetrics.searchMinWidth, mostCompactStatus) {
-            let modesIconOnly = side(widths.modesLabelled) < LocationPanelMetrics.searchMinWidth
-            let available = side(modesIconOnly ? widths.modesIconOnly : widths.modesLabelled)
-            let status = StatusForm.allCases.first { widths.status[$0.rawValue] <= rowWidth } ?? .connectionCompact
-            return LocationRowPlan(status: status, modesIconOnly: modesIconOnly,
-                                   searchWidth: searchFocused ? available : min(available, cap), side: available,
-                                   statusOnSecondRow: true)
+        for step in steps {
+            let available = side(step.modesIconOnly ? widths.modesIconOnly : widths.modesLabelled)
+            let search = step.searchCollapsed ? LocationPanelMetrics.collapsedSearchWidth : LocationPanelMetrics.searchMinWidth
+            guard available >= max(search, widths.status[step.status.rawValue]) else { continue }
+            if step.searchCollapsed {
+                return LocationRowPlan(status: step.status, modesIconOnly: true, searchWidth: LocationPanelMetrics.collapsedSearchWidth,
+                                       side: available, searchCollapsed: true)
+            }
+            return LocationRowPlan(status: step.status, modesIconOnly: step.modesIconOnly,
+                                   searchWidth: searchFocused ? available : min(available, cap), side: available)
         }
-        let modesIconOnly = side(widths.modesLabelled) < max(LocationPanelMetrics.searchMinWidth, mostCompactStatus)
-        let available = side(modesIconOnly ? widths.modesIconOnly : widths.modesLabelled)
-        let status = StatusForm.allCases.first { widths.status[$0.rawValue] <= available } ?? .connectionCompact
-        return LocationRowPlan(status: status, modesIconOnly: modesIconOnly,
-                               searchWidth: searchFocused ? available : min(available, cap), side: available)
+        // Step 6: the modes move toward search by the least amount the status needs; search keeps its field
+        // while the side left to it holds the field's minimum, and collapses only below that.
+        let centred = side(widths.modesIconOnly)
+        let shift = min(max(0, widths.status[StatusForm.connectionCompact.rawValue] - centred),
+                        max(0, centred - LocationPanelMetrics.collapsedSearchWidth))
+        let leading = centred - shift
+        let collapsed = leading < LocationPanelMetrics.searchMinWidth
+        return LocationRowPlan(status: .connectionCompact, modesIconOnly: true,
+                               searchWidth: collapsed ? LocationPanelMetrics.collapsedSearchWidth : (searchFocused ? leading : min(leading, cap)),
+                               side: leading, searchCollapsed: collapsed, modesOffset: -shift)
+    }
+}
+
+/// WIN-2 step 5: the collapsed search section; click it, or Tab to it and press Return or Space, to open the field.
+struct CollapsedSearchButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(Organic.neutral700)
+                .frame(width: 44, height: 44)
+                .background(Circle().fill(Organic.bg))
+                .overlay(Circle().strokeBorder(Organic.neutral300, lineWidth: 1))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help("Search a place or coordinates")
+        .accessibilityLabel("Search for a place")
+        .padding(LocationPanelMetrics.inset)
+        .locationSection("locationBar.search")
     }
 }
 
@@ -255,10 +305,9 @@ extension View {
 #endif
     }
 
-    /// UI-005: the mode card's place in the map area (`ModeContextCard.placementInsets`), under a location
-    /// panel of `panelHeight` (one row, or two at narrow windows: WIN-1).
-    func modeCardPlacement(panelHeight: CGFloat = LocationPanelMetrics.height) -> some View {
-        recordsMapOverlayFrame("modeCard").padding(ModeContextCard.placementInsets(panelHeight: panelHeight))
+    /// UI-005: the mode card's place in the map area (`ModeContextCard.placementInsets`).
+    func modeCardPlacement() -> some View {
+        recordsMapOverlayFrame("modeCard").padding(ModeContextCard.placementInsets)
     }
 
     /// UI-005: the panel handle at rest, with no card open: one inset from the map's leading edge.

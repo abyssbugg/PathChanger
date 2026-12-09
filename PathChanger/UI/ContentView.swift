@@ -424,6 +424,10 @@ struct ContentView: View {
     @State private var locationRowWidth: CGFloat = 0
     @State private var locationRowWidths = LocationRowPlan.Widths()
     @FocusState private var searchFocused: Bool
+    /// WIN-2 step 5: the collapsed search button has opened the field.
+    @State private var searchExpanded = false
+    /// The opened field's focus comes from the button's click or key, one run loop later.
+    @State private var searchFocusRequested = false
     @State private var showErrorDialog = false
     @State private var cardOpen = false
     @State private var savedOpen = false
@@ -585,7 +589,7 @@ struct ContentView: View {
                 SavedPlacesCard(tab: $savedTab, onSelect: applyPlace, onClose: { savedOpen = false })
                     .attachesPanelHandle(handleButton)
                     .padding(.leading, ModeContextCard.placementInsets.leading)
-                    .padding(.top, ModeContextCard.placementInsets(panelHeight: locationRowPlan.panelHeight).top)
+                    .padding(.top, ModeContextCard.placementInsets.top)
                     .zIndex(26)
             } else if cardOpen {
                 ModeContextCard(
@@ -598,7 +602,7 @@ struct ContentView: View {
                     onCommitCoords: commitTeleport
                 )
                 .attachesPanelHandle(handleButton)
-                .modeCardPlacement(panelHeight: locationRowPlan.panelHeight)
+                .modeCardPlacement()
                 .zIndex(25)
             }
 
@@ -623,7 +627,6 @@ struct ContentView: View {
     /// five modes centred on the window's centre line, then Connection, Location, Movement and the applied
     /// coordinate with Reapply, Clear and Saved & History at the trailing edge. `LocationRowPlan` compacts
     /// the sections only when the row is short, from the ideal widths of copies that are never shown.
-    /// WIN-1: at narrow windows the status section takes its own second row under search and the modes.
     private var locationRowPlan: LocationRowPlan {
         LocationRowPlan.make(rowWidth: locationRowWidth, widths: locationRowWidths, searchFocused: searchFocused)
     }
@@ -634,29 +637,38 @@ struct ContentView: View {
         MapOverlayFrames.locationRow = LocationRowRecord(rowWidth: locationRowWidth, widths: locationRowWidths,
                                                          searchFocused: searchFocused, plan: plan)
 #endif
-        return VStack(alignment: .trailing, spacing: LocationPanelMetrics.sectionGap) {
-            ZStack {
-                HStack(spacing: 0) {
-                    searchBarPanel
-                        .frame(width: plan.searchWidth)
-                        .accessibilitySortPriority(3)
-                    Spacer(minLength: 0)
-                    if !plan.statusOnSecondRow {
-                        statusBarPanel(plan.status, records: true)
-                            .accessibilitySortPriority(1)
+        let expanded = plan.searchCollapsed && searchExpanded
+        return ZStack(alignment: .leading) {
+            HStack(spacing: 0) {
+                Group {
+                    if plan.searchCollapsed {
+                        CollapsedSearchButton { searchFocusRequested = true; searchExpanded = true }
+                            .opacity(expanded ? 0 : 1).accessibilityHidden(expanded)
+                    } else {
+                        searchBarPanel
                     }
                 }
-                modeBarPanel(iconOnly: plan.modesIconOnly)
-                    .accessibilitySortPriority(2)
-            }
-            .frame(height: LocationPanelMetrics.height)
-            if plan.statusOnSecondRow {
+                .frame(width: plan.searchWidth)
+                .accessibilitySortPriority(3)
+                Spacer(minLength: 0)
                 statusBarPanel(plan.status, records: true)
                     .accessibilitySortPriority(1)
             }
+            modeBarPanel(iconOnly: plan.modesIconOnly)
+                .offset(x: plan.modesOffset)
+                .frame(maxWidth: .infinity)
+                .accessibilitySortPriority(2)
+            if expanded {
+                // WIN-2 step 5: the field opens over its own section (and the modes beside it), never over status.
+                searchBarPanel
+                    .frame(width: min(LocationPanelMetrics.searchBaseWidth, max(LocationPanelMetrics.collapsedSearchWidth,
+                                      locationRowWidth - locationRowWidths.width(of: plan.status) - LocationPanelMetrics.sectionGap)))
+                    .accessibilitySortPriority(3)
+                    .onAppear { DispatchQueue.main.async { searchFocused = true } }
+            }
         }
-        .frame(maxWidth: .infinity, alignment: .trailing)
-        .frame(height: plan.panelHeight, alignment: .top)
+        .frame(maxWidth: .infinity)
+        .frame(height: LocationPanelMetrics.height)
         .background(locationRowMeasurements)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Location")
@@ -690,6 +702,9 @@ struct ContentView: View {
         }
         .allowsHitTesting(false)
     }
+
+    /// Escape or losing focus closes the opened field (WIN-2 step 5); the typed text stays in the search service.
+    private func collapseSearch() { searchExpanded = false }
 
     private var searchBarPanel: some View {
         searchField
@@ -737,9 +752,13 @@ struct ContentView: View {
                 .onSubmit { commitSearch() }
                 .accessibilityLabel("Search for a place")
                 .focused($searchFocused)
+                .onExitCommand { collapseSearch() }
                 .onChange(of: searchFocused) { _, focused in
                     // Owner decision (2026-12-06): no focus when the window opens, only from a click or a key.
-                    if focused, !SearchFocusPolicy.acceptsFocus(during: NSApp.currentEvent?.type) { searchFocused = false }
+                    let requested = searchFocusRequested
+                    searchFocusRequested = false
+                    if focused, !requested, !SearchFocusPolicy.acceptsFocus(during: NSApp.currentEvent?.type) { searchFocused = false }
+                    if !focused { collapseSearch() }
                 }
             if searchService.isSearching {
                 ProgressView().controlSize(.mini)

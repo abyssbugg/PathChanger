@@ -718,10 +718,10 @@ final class WindowMinimumSizeTests: XCTestCase {
     }
 
     func testTheMinimumIsAtLeastWhatThePanelsNeed() {
-        // WIN-1 (owner brief, 2026-12-08; was D8's 1150 x 740 floor): the minimum is 960 x 640. Below the one-row
-        // design window (1180 x 760, the old minimum) the status section takes a second row, so nothing clips;
-        // the layout tests check every overlay at both sizes.
-        XCTAssertEqual(WindowLayout.minimumContentSize, CGSize(width: 960, height: 640))
+        // WIN-2 (owner queue v2, 2026-12-08; was D8's 1150 x 740 floor, then WIN-1's 960 x 640): the minimum is
+        // 800 x 560 and the location panel stays one row (LocationRowPlan compacts it); the layout tests check
+        // every overlay from the minimum to full screen.
+        XCTAssertEqual(WindowLayout.minimumContentSize, CGSize(width: 800, height: 560))
         XCTAssertEqual(WindowLayout.oneRowDesignSize, CGSize(width: 1180, height: 760))
     }
 
@@ -781,8 +781,9 @@ private let mapKitViewKinds: [(kind: String, classFragment: String)] = [
 extension GUIArrangementSnapshotTests {
     /// The minimum window and a large one. Light and Dark measured the same on 598ac22,
     /// so the layout is measured in Light.
-    /// WIN-1: the minimum, the one-row design window, two common sizes and a full-screen 16-inch display (1728 x 1117).
-    static let overlayWindowSizes = [WindowLayout.minimumContentSize, WindowLayout.oneRowDesignSize, CGSize(width: 1440, height: 900),
+    /// WIN-2: the minimum, 960 x 640, the one-row design window, two common sizes and a full-screen 16-inch display (1728 x 1117).
+    static let overlayWindowSizes = [WindowLayout.minimumContentSize, CGSize(width: 960, height: 640), WindowLayout.oneRowDesignSize,
+                                     CGSize(width: 1440, height: 900),
                                      CGSize(width: 1800, height: 1100), CGSize(width: 1728, height: 1117)]
 
     func measureOverlays(_ state: AppState, _ initial: ContentViewInitialState, size: CGSize, name: String) async -> MapOverlayMeasurement {
