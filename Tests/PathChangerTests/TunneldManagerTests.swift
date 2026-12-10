@@ -1669,7 +1669,6 @@ final class TunneldManagerTests: XCTestCase {
         process.standardOutput = pipe
         process.standardError = pipe
         process.standardInput = FileHandle.nullDevice
-        let processWatchdog = TestProcessWatchdog(process, label: "runManagedPythonParseOnly")
         do {
             try process.run()
         } catch {
@@ -1679,7 +1678,6 @@ final class TunneldManagerTests: XCTestCase {
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         try? pipe.fileHandleForReading.close()
         process.waitUntilExit()
-        processWatchdog.finish()
         return (process.terminationStatus, String(data: data, encoding: .utf8) ?? "")
     }
 
