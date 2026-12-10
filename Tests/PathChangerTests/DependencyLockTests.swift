@@ -794,6 +794,7 @@ final class LintSizeRatchetTests: XCTestCase {
         process.standardOutput = handle
         process.standardError = handle
         process.standardInput = FileHandle.nullDevice
+        let processWatchdog = TestProcessWatchdog(process, label: "run")
         do {
             try process.run()
         } catch {
@@ -801,6 +802,7 @@ final class LintSizeRatchetTests: XCTestCase {
             throw error
         }
         process.waitUntilExit()
+        processWatchdog.finish()
         try handle.close()
         return (process.terminationStatus, try String(contentsOf: outputURL, encoding: .utf8))
     }
@@ -881,10 +883,12 @@ final class BundleLocalizationsTests: XCTestCase {
         let errorPipe = Pipe()
         process.standardError = errorPipe
         process.standardOutput = FileHandle.nullDevice
+        let processWatchdog = TestProcessWatchdog(process, label: "runScript")
         try process.run()
         let errorData = errorPipe.fileHandleForReading.readDataToEndOfFile()
         try? errorPipe.fileHandleForReading.close()
         process.waitUntilExit()
+        processWatchdog.finish()
         return (process.terminationStatus, String(bytes: errorData, encoding: .utf8) ?? "")
     }
 
