@@ -280,7 +280,66 @@ final class TestProcessWatchdog: @unchecked Sendable {
     }
 }
 
+extension TestProcessWatchdog {
+    private final class Registry: @unchecked Sendable {
+        let lock = NSLock()
+        var watchdogs: [ObjectIdentifier: TestProcessWatchdog] = [:]
+    }
+    private static let registry = Registry()
+
+    /// Runs `process` under a watchdog; wait for it with `waitUntilExit(_:)`. One line for `try process.run()`.
+    static func run(_ process: Process, seconds: TimeInterval = defaultSeconds, label: String) throws {
+        let watchdog = TestProcessWatchdog(process, seconds: seconds, label: label)
+        do {
+            try process.run()
+        } catch {
+            watchdog.finish()
+            throw error
+        }
+        registry.lock.lock()
+        registry.watchdogs[ObjectIdentifier(process)] = watchdog
+        registry.lock.unlock()
+    }
+
+    /// Waits for `process` and fails the test if its watchdog had to stop it. A process started elsewhere gets a
+    /// watch from now when `label` is given. One line for `process.waitUntilExit()`.
+    static func waitUntilExit(_ process: Process, label: String? = nil, file: StaticString = #filePath, line: UInt = #line) {
+        registry.lock.lock()
+        var watchdog = registry.watchdogs[ObjectIdentifier(process)]
+        registry.lock.unlock()
+        if watchdog == nil, let label {
+            watchdog = TestProcessWatchdog(process, label: label)
+        }
+        process.waitUntilExit()
+        registry.lock.lock()
+        registry.watchdogs[ObjectIdentifier(process)] = nil
+        registry.lock.unlock()
+        watchdog?.finish(file: file, line: line)
+    }
+}
+
 final class TestProcessWatchdogTests: XCTestCase {
+    func testRunAndWaitReportAProcessStillRunningAtTheLimit() throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        process.arguments = ["20"]
+        let started = Date()
+        try TestProcessWatchdog.run(process, seconds: 0.3, label: "sleep 20")
+        XCTExpectFailure("the stopped process fails the test") {
+            TestProcessWatchdog.waitUntilExit(process)
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(started), 5)
+        XCTAssertEqual(process.terminationReason, .uncaughtSignal)
+    }
+
+    func testRunAndWaitLeaveAProcessThatExitsInTimeAlone() throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+        try TestProcessWatchdog.run(process, label: "true")
+        TestProcessWatchdog.waitUntilExit(process)
+        XCTAssertEqual(process.terminationStatus, 0)
+    }
+
     func testAProcessStillRunningAtTheLimitIsStoppedSoItsPipeReadReturns() throws {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sleep")
