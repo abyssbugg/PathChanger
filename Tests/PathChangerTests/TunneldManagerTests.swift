@@ -1670,14 +1670,14 @@ final class TunneldManagerTests: XCTestCase {
         process.standardError = pipe
         process.standardInput = FileHandle.nullDevice
         do {
-            try process.run()
+            try TestProcessWatchdog.run(process, label: "runManagedPythonParseOnly")
         } catch {
             try? pipe.fileHandleForReading.close()
             return (-1, "could not launch \(PythonPathResolver.managedPythonPath): \(error)")
         }
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         try? pipe.fileHandleForReading.close()
-        process.waitUntilExit()
+        TestProcessWatchdog.waitUntilExit(process)
         return (process.terminationStatus, String(data: data, encoding: .utf8) ?? "")
     }
 
