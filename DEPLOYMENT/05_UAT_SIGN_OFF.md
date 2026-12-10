@@ -1,14 +1,26 @@
 # PathChanger User Acceptance Testing (UAT) Sign-Off
 
+> **Status note (2026-11, production remediation):** this template predates the
+> five-mode product contract (`PRODUCT_REQUIREMENTS.md`) and the August-2026
+> audit lineage. UI element names in the test steps below ("Connect", "Inject
+> Location", "Emergency Stop", "Load GPX Route") are pre-remediation
+> approximations — re-map each step to the current GUI (five-mode card with
+> **Move** / Pause / Stop movement / **Clear**, device picker, tunnel pill,
+> Settings panel) before execution. Stage 2 device-acceptance gates **G1–G3 are
+> NOT passed**; the ten-case USB/Wi-Fi matrix in `PRODUCT_REQUIREMENTS.md` §10
+> and the `DEPLOYMENT/README.md` gates remain the authoritative acceptance
+> checklist. Treat every unchecked box as unverified.
+
 ## Release Information
 
 - **Product:** PathChanger macOS Application
-- **Version:** 1.0.0
-- **Build Date:** December 4, 2025
-- **Build Number:** 20251204
-- **Release Candidate:** RC1
-- **Platform:** macOS 11.0+
-- **Architecture:** ARM64/x86_64 Universal Binary
+- **Version:** Release candidate TBD (must match `v*` tag and `Info.plist` at release time)
+- **Build Date:** ____________
+- **Build Number:** ____________
+- **Release Candidate:** RC__
+- **Platform:** macOS 14.0+
+- **iOS device:** iOS 17+ required (iOS 18+ caution-only)
+- **Architecture:** ARM64/x86_64 Universal Binary (verify at build time)
 
 ---
 
@@ -17,17 +29,19 @@
 This document serves as the sign-off sheet for User Acceptance Testing of PathChanger v1.0.0.
 
 ### What is being tested:
-✓ Core location spoofing functionality
-✓ Device communication reliability
+✓ Five user modes (Teleport, Jump, Two-Spot, Multi-Spot, Joystick) over USB and Wi-Fi
+✓ Held-session persistence until explicit Clear/Reset
+✓ Truthful three-dimensional state (connection / application / movement)
+✓ Device communication reliability and recovery
 ✓ Performance under load
 ✓ Security controls
-✓ User interface usability
+✓ User interface usability and accessibility
 ✓ Error handling and recovery
 ✓ Documentation completeness
 
 ### What is NOT being tested:
-- iOS target device (separate app)
-- Network layer changes
+- The unsupported iOS companion package (`PathChangerCompanion/` — not distributed)
+- Network-layer changes outside the approved transport design
 - Third-party integrations
 
 ---
@@ -56,10 +70,10 @@ This document serves as the sign-off sheet for User Acceptance Testing of PathCh
   - Result: ______________
 
 ### Code Quality Verification
-- [ ] Codacy analysis completed
-  - Issues found: ______________
-  - Security issues: ______________
-  - Quality score: ______________
+- [ ] CI gates green on the release commit
+  - config-validation (lockfile/wrapper/release-config validators): YES / NO
+  - security-scan incl. `scripts/check-sensitive-data.py`: YES / NO
+  - test suite + coverage thresholds: YES / NO
 
 - [ ] No compilation warnings
   - Result: ______________
@@ -94,9 +108,9 @@ This document serves as the sign-off sheet for User Acceptance Testing of PathCh
 **Objective:** Verify successful connection to iOS device
 
 **Prerequisites:**
-- USB-connected iOS device
-- pymobiledevice3 installed on Mac
-- iOS device unlocked
+- USB-connected iOS device (iOS 17+, Developer Mode on, trusted)
+- PathChanger-managed Python runtime (bootstrapped by the app; no manual pip install)
+- iOS device unlocked and awake
 
 **Steps:**
 1. Ensure iOS device is visible in device list
@@ -570,7 +584,7 @@ None identified as of release date.
 
 ## Release Notes
 
-PathChanger v1.0.0 - Production Release
+PathChanger — Release Candidate (version per `v*` tag at publish time)
 
 ### New Features
 - Core location spoofing functionality
@@ -585,9 +599,10 @@ PathChanger v1.0.0 - Production Release
 - Fixed status broadcast performance
 
 ### Known Limitations
-- Requires pymobiledevice3 installation
-- USB connection preferred over wireless
-- macOS 11.0 or later required
+- Requires the PathChanger-managed Python runtime (auto-bootstrapped; dependency check can rebuild it)
+- Preferred Connection is Wi-Fi (default) or USB; Wi-Fi requires the phone unlocked, awake, and on the same network
+- Wi-Fi discovery visibility is intermittently unstable — documented Stage 2 limitation; G1–G3 device gates not passed
+- macOS 14.0 or later required
 
 ### Future Enhancements
 - Spline-based route interpolation

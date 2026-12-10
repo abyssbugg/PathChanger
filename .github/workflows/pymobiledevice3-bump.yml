@@ -1,0 +1,163 @@
+name: pymobiledevice3 Weekly Bump
+
+# P1-2b: proposes a newer pymobiledevice3 lock as a pull request for the owner to review.
+# The job stays off until the owner sets the repository variable PYMOBILEDEVICE3_BUMP_ENABLED
+# to true. It never merges: the owner reviews and merges every bump. A version younger than
+# seven days is proposed only from a manual run with an exact version and the word APPROVED.
+
+on:
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Exact pymobiledevice3 version (empty = newest at least 7 days old)'
+        required: false
+        default: ''
+      emergency_owner_approved:
+        description: 'Type APPROVED only for an owner-approved emergency bump younger than 7 days'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: pymobiledevice3-bump
+  cancel-in-progress: false
+
+env:
+  # CI-1: GitHub retired macos-14 on 2026-11-02 (jobs were cancelled before start).
+  # Pin one GA Xcode on the xcode-27 Apple Silicon image so an image default change
+  # can never silently change the toolchain.
+  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+
+jobs:
+  bump:
+    name: Propose pymobiledevice3 Lock Bump
+    if: vars.PYMOBILEDEVICE3_BUMP_ENABLED == 'true'
+    runs-on: xcode-27
+    timeout-minutes: 30
+
+    steps:
+    - name: Checkout
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        git init "$GITHUB_WORKSPACE"
+        git -C "$GITHUB_WORKSPACE" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+        git -C "$GITHUB_WORKSPACE" config gc.auto 0
+        git -C "$GITHUB_WORKSPACE" config advice.detachedHead false
+        git config --global --add safe.directory "$GITHUB_WORKSPACE"
+        # F-04: credentials via GIT_CONFIG_* env, never -c argv.
+        AUTH_HEADER=$(printf "x-access-token:%s" "$GITHUB_TOKEN" | base64 | tr -d '\n')
+        export GIT_CONFIG_COUNT=1
+        export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+        export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${AUTH_HEADER}"
+        git -C "$GITHUB_WORKSPACE" fetch --no-tags --prune --depth=1 origin "$GITHUB_SHA"
+        git -C "$GITHUB_WORKSPACE" checkout --force FETCH_HEAD
+        unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 AUTH_HEADER
+
+    - name: Select Version
+      id: select
+      env:
+        INPUT_VERSION: ${{ github.event.inputs.version }}
+        INPUT_EMERGENCY: ${{ github.event.inputs.emergency_owner_approved }}
+      run: |
+        set -euo pipefail
+        INPUT_VERSION="${INPUT_VERSION:-}"
+        INPUT_EMERGENCY="${INPUT_EMERGENCY:-}"
+        age=(--min-age-days 7)
+        if [ "$INPUT_EMERGENCY" = "APPROVED" ]; then
+          if [ "${GITHUB_EVENT_NAME:-}" != "workflow_dispatch" ]; then
+            echo "::error::An emergency bump runs only from a manual run." >&2
+            exit 1
+          fi
+          if [ -z "$INPUT_VERSION" ]; then
+            echo "::error::An emergency bump needs the exact version to propose." >&2
+            exit 1
+          fi
+          age=(--min-age-days 0 --emergency-approved)
+          echo "::warning::Owner-approved emergency bump: the 7-day minimum age is lifted for $INPUT_VERSION."
+        fi
+        pick=()
+        if [ -n "$INPUT_VERSION" ]; then
+          pick=(--version "$INPUT_VERSION")
+        fi
+        version=$(python3 scripts/pymobiledevice3_lock.py select "${age[@]}" ${pick[@]+"${pick[@]}"})
+        cutoff=$(python3 scripts/pymobiledevice3_lock.py cutoff "${age[@]}")
+        current=$(python3 scripts/pymobiledevice3_lock.py check-lock scripts/requirements-location.lock --in scripts/requirements-location.in)
+        changed=true
+        if [ "$version" = "$current" ]; then
+          changed=false
+          echo "pymobiledevice3 $current is already the pinned version; nothing to propose."
+        fi
+        {
+          echo "version=$version"
+          echo "cutoff=$cutoff"
+          echo "current=$current"
+          echo "changed=$changed"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Compile, Verify and Probe the New Lock
+      env:
+        VERSION: ${{ steps.select.outputs.version }}
+        CUTOFF: ${{ steps.select.outputs.cutoff }}
+        CHANGED: ${{ steps.select.outputs.changed }}
+      run: |
+        set -euo pipefail
+        if [ "$CHANGED" != "true" ]; then
+          echo "No newer version; skipping."
+          exit 0
+        fi
+        cutoff="$CUTOFF"
+        brew install python@3.13
+        PY=/opt/homebrew/bin/python3.13
+        "$PY" -m venv "$RUNNER_TEMP/tools"
+        "$RUNNER_TEMP/tools/bin/python" -m pip install --disable-pip-version-check --no-input uv==0.13.10
+        export PATH="$RUNNER_TEMP/tools/bin:$PATH"
+        printf 'pymobiledevice3==%s\n' "$VERSION" > scripts/requirements-location.in
+        uv pip compile scripts/requirements-location.in --universal --generate-hashes --python-version 3.13 --exclude-newer "$cutoff" --no-header --index-url https://pypi.org/simple -o scripts/requirements-location.lock
+        python3 scripts/pymobiledevice3_lock.py check-lock scripts/requirements-location.lock --in scripts/requirements-location.in
+        python3 scripts/pymobiledevice3_lock.py verify-pypi scripts/requirements-location.lock --platform macosx_14_0_arm64
+        "$PY" -m venv "$RUNNER_TEMP/runtime"
+        "$RUNNER_TEMP/runtime/bin/python" -m pip install --isolated --disable-pip-version-check --no-input --require-hashes --only-binary :all: -r scripts/requirements-location.lock
+        python3 scripts/pymobiledevice3_lock.py probe-script PathChanger/Core/PythonPathResolver.swift > "$RUNNER_TEMP/probe.py"
+        "$RUNNER_TEMP/runtime/bin/python" "$RUNNER_TEMP/probe.py" > "$RUNNER_TEMP/probe-report.json"
+        python3 scripts/pymobiledevice3_lock.py probe-check "$RUNNER_TEMP/probe-report.json" scripts/requirements-location.lock
+        scripts/run-python-tests.sh
+
+    - name: Open Pull Request for Review
+      env:
+        GH_TOKEN: ${{ github.token }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        VERSION: ${{ steps.select.outputs.version }}
+        CURRENT: ${{ steps.select.outputs.current }}
+        CHANGED: ${{ steps.select.outputs.changed }}
+      run: |
+        set -euo pipefail
+        if [ "$CHANGED" != "true" ]; then
+          echo "No newer version; no pull request."
+          exit 0
+        fi
+        branch="pymobiledevice3-bump-$VERSION"
+        if gh pr list --head "$branch" --state open --json number --jq '.[0].number' | grep -q .; then
+          echo "A pull request for $branch is already open."
+          exit 0
+        fi
+        git config user.name "github-actions[bot]"
+        git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+        git checkout -b "$branch"
+        git add scripts/requirements-location.in scripts/requirements-location.lock
+        git commit -m "chore(deps): propose pymobiledevice3 $VERSION (was $CURRENT)"
+        AUTH_HEADER=$(printf "x-access-token:%s" "$GH_TOKEN" | base64 | tr -d '\n')
+        export GIT_CONFIG_COUNT=1
+        export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+        export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${AUTH_HEADER}"
+        git push origin "HEAD:refs/heads/$branch"
+        unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 AUTH_HEADER
+        gh pr create --base "$DEFAULT_BRANCH" --head "$branch" \
+          --title "Propose pymobiledevice3 $VERSION" \
+          --body "Automated proposal: pymobiledevice3 $CURRENT -> $VERSION. The lock was compiled behind the age cutoff, verified against PyPI for macosx_14_0_arm64, installed hash-checked, and passed the capability probe and Python tests. The owner reviews and merges; nothing merges automatically. Run the Swift gates and the owner GUI check before merging."

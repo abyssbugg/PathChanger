@@ -457,6 +457,160 @@ final class DevLocationBridgeReceiptTests: XCTestCase {
         XCTAssertEqual(receipt.outcome, .applied)
     }
 
+    // MARK: - P0-4 post-acknowledgement semantics
+
+    func testAnUnconfirmedAcknowledgementIsAdoptedNotRolledBack() throws {
+        let request = LocationApplicationRequest(
+            id: UUID(),
+            target: .init(stableDeviceID: "device", transport: .usb),
+            coordinate: .init(latitude: 37.33182, longitude: -122.03118),
+            mode: .teleport
+        )
+        var tracker = LocationSessionGenerationTracker()
+        let provisional = tracker.resolve(stableDeviceID: "device", transport: .usb, endpointClass: .direct)
+        let acknowledgement = try XCTUnwrap(LocationProviderAcknowledgement(
+            requestID: request.id, sessionGeneration: provisional.generation,
+            physicalTransport: .usb, channel: .nativeRSD, endpointClass: .remoteServiceDiscovery
+        ))
+        let error = LocationApplicationAcknowledgementRouter.acceptUnconfirmed(
+            request: request, provisionalSession: provisional, acknowledgement: acknowledgement,
+            reason: "record refresh failed", generationTracker: &tracker
+        )
+        guard case .appliedButUnconfirmed(let receipt?, let reason) = error else {
+            return XCTFail("the acknowledgement was dropped: \(error)")
+        }
+        XCTAssertEqual(reason, "record refresh failed")
+        XCTAssertEqual(receipt.requestID, request.id)
+        XCTAssertEqual(receipt.sessionGeneration, provisional.generation)
+        XCTAssertEqual(receipt.endpointClass, .remoteServiceDiscovery)
+        XCTAssertEqual(receipt.outcome, .applied)
+        // The tracker holds the acknowledged session (not rolled back): its Clear reaches the helper.
+        XCTAssertNoThrow(try tracker.beginClear(LocationSessionIdentity(
+            stableDeviceID: "device", transport: .usb,
+            endpointClass: .remoteServiceDiscovery, generation: provisional.generation
+        )))
+    }
+
+    func testAQueuedPointAcknowledgedButUnconfirmedIsKeptThenLost() throws {
+        let request = LocationApplicationRequest(
+            id: UUID(),
+            target: .init(stableDeviceID: "device", transport: .usb),
+            coordinate: .init(latitude: 37.33182, longitude: -122.03118),
+            mode: .joystick
+        )
+        var tracker = LocationSessionGenerationTracker()
+        let provisional = tracker.resolve(stableDeviceID: "device", transport: .usb, endpointClass: .direct)
+        let acknowledgement = try XCTUnwrap(LocationProviderAcknowledgement(
+            requestID: request.id, sessionGeneration: provisional.generation,
+            physicalTransport: .usb, channel: .nativeRSD, endpointClass: .remoteServiceDiscovery
+        ))
+        let events = LocationApplicationAcknowledgementRouter.queuedUnconfirmedEvents(
+            request: request, provisionalSession: provisional,
+            acknowledgement: acknowledgement, reason: "record refresh failed", generationTracker: &tracker
+        )
+        XCTAssertEqual(events.count, 2, "a kept point, then the loss: \(events)")
+        guard case .receipt(let receipt)? = events.first else {
+            return XCTFail("the acknowledged queued point must be reported first: \(events)")
+        }
+        XCTAssertEqual(receipt.outcome, .applied, "an acknowledged queued point is not a failure")
+        XCTAssertEqual(receipt.requestID, request.id)
+        XCTAssertEqual(receipt.sessionGeneration, provisional.generation)
+        XCTAssertEqual(receipt.endpointClass, .remoteServiceDiscovery)
+        XCTAssertEqual(events.last, .sessionLost(nil, reason: "record refresh failed"))
+        XCTAssertNoThrow(try tracker.beginClear(LocationSessionIdentity(
+            stableDeviceID: "device", transport: .usb,
+            endpointClass: .remoteServiceDiscovery, generation: provisional.generation
+        )), "the acknowledged session is adopted, not rolled back")
+    }
+
+    func testAQueuedPointWithAMismatchedAcknowledgementIsALossNotAFailure() throws {
+        let request = LocationApplicationRequest(
+            id: UUID(),
+            target: .init(stableDeviceID: "device", transport: .usb),
+            coordinate: .init(latitude: 37.33182, longitude: -122.03118),
+            mode: .joystick
+        )
+        var tracker = LocationSessionGenerationTracker()
+        let provisional = tracker.resolve(stableDeviceID: "device", transport: .usb, endpointClass: .direct)
+        let foreign = try XCTUnwrap(LocationProviderAcknowledgement(
+            requestID: UUID(), sessionGeneration: provisional.generation,
+            physicalTransport: .usb, channel: .nativeRSD, endpointClass: .remoteServiceDiscovery
+        ))
+        let events = LocationApplicationAcknowledgementRouter.queuedUnconfirmedEvents(
+            request: request, provisionalSession: provisional,
+            acknowledgement: foreign, reason: "record refresh failed", generationTracker: &tracker
+        )
+        // The provider applied something nothing confirmed: what the phone holds is
+        // unknown (uncertain), not a command that failed.
+        XCTAssertEqual(events, [.sessionLost(nil, reason: "record refresh failed")],
+                       "a mismatched acknowledgement must be a loss, never a failed receipt")
+    }
+
+    func testTheQueueReportsAPostAcknowledgementFailureThroughTheRouter() throws {
+        let path = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("PathChanger/Device/DevLocationBridge.swift").path
+        let source = try String(contentsOfFile: path, encoding: .utf8)
+        let start = try XCTUnwrap(source.range(of: "private func processQueue() async {")?.lowerBound)
+        let end = try XCTUnwrap(source.range(of: "\n    }\n", range: start..<source.endIndex)?.upperBound)
+        let body = String(source[start..<end])
+        let arm = try XCTUnwrap(body.range(
+            of: "catch PersistentLocationBridge.PersistentBridgeError.acknowledgedButUnconfirmed("
+        ), "the queue has no post-acknowledgement arm")
+        let armEnd = try XCTUnwrap(body.range(of: "} catch", range: arm.upperBound..<body.endIndex)?.lowerBound)
+        let armText = String(body[arm.lowerBound..<armEnd])
+        XCTAssertTrue(armText.contains("queuedUnconfirmedEvents("), "the queue bypasses the tested router")
+        XCTAssertTrue(armText.contains("emit(event)"), "the queue drops the router's events")
+        XCTAssertFalse(armText.contains("outcome:"), "the queue builds its own receipt")
+        XCTAssertFalse(armText.contains("rollbackApply"), "the queue rolls back an acknowledged point")
+    }
+
+    func testAnUnconfirmedClearStillEndsTheSession() throws {
+        var tracker = LocationSessionGenerationTracker()
+        let provisional = tracker.resolve(stableDeviceID: "device", transport: .usb, endpointClass: .direct)
+        let session = LocationSessionIdentity(
+            stableDeviceID: "device", transport: .usb, endpointClass: .direct, generation: provisional.generation
+        )
+        let error = LocationClearAcknowledgementRouter.commitUnconfirmed(
+            session: session, reason: "record still lists it", generationTracker: &tracker
+        )
+        guard case .clearedButUnconfirmed(let reason) = error else { return XCTFail("\(error)") }
+        XCTAssertEqual(reason, "record still lists it")
+        XCTAssertNoThrow(try tracker.beginClear(session), "a retried Clear still reaches the helper")
+        let next = tracker.resolve(stableDeviceID: "device", transport: .usb, endpointClass: .direct)
+        XCTAssertGreaterThan(next.generation, provisional.generation,
+                             "the acknowledged Clear must end the session, never roll it back")
+    }
+
+    func testApplyAndClearRouteAPostAcknowledgementFailureWithoutRollback() throws {
+        let path = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("PathChanger/Device/DevLocationBridge.swift").path
+        let source = try String(contentsOfFile: path, encoding: .utf8)
+        let marker = "catch PersistentLocationBridge.PersistentBridgeError.acknowledgedButUnconfirmed("
+        for (signature, handler, call) in [
+            ("func apply(_ request: LocationApplicationRequest)", "acceptUnconfirmed(", "try await applyViaPersistentBridge("),
+            ("func clear(target: LocationInjectionTarget", "commitUnconfirmed(", "PersistentLocationBridge.shared.clearLocation("),
+        ] {
+            guard let start = source.range(of: signature)?.lowerBound,
+                  let end = source.range(of: "\n    }\n", range: start..<source.endIndex)?.upperBound else {
+                XCTFail("could not isolate \(signature)")
+                continue
+            }
+            let body = String(source[start..<end])
+            let arm = try XCTUnwrap(body.range(of: marker), "\(signature) has no post-acknowledgement arm")
+            let armEnd = body.range(of: "} catch", range: arm.upperBound..<body.endIndex)?.lowerBound ?? body.endIndex
+            let armText = String(body[arm.lowerBound..<armEnd])
+            XCTAssertTrue(armText.contains(handler), "\(signature) does not keep the acknowledgement")
+            XCTAssertFalse(armText.contains("rollbackApply"), "\(signature) rolls back an acknowledged command")
+            let callSite = try XCTUnwrap(body.range(of: call), "\(signature) no longer calls the provider")
+            if let generic = body.range(of: "} catch {", range: callSite.upperBound..<body.endIndex) {
+                XCTAssertLessThan(arm.lowerBound, generic.lowerBound,
+                                  "\(signature): the generic catch runs before the post-acknowledgement arm")
+            }
+        }
+    }
+
     func testReceiptEchoesAcceptedRequestAndSession() {
         let request = LocationApplicationRequest(
             id: UUID(),
@@ -510,29 +664,6 @@ final class DevLocationBridgeReceiptTests: XCTestCase {
         XCTAssertEqual(LocationBridgeEvent.receipt(completed), .receipt(completed))
     }
 
-    func testKeepAliveCommandReturnsAfterOwnershipIsRetained() async throws {
-        let bridge = DevLocationBridge(
-            pythonExecutablePath: "/bin/sleep",
-            keepAliveObservationWindow: 0.05
-        )
-        let device = Device(id: "test-device", displayName: "Test Device", connectionType: .usb)
-        let clock = ContinuousClock()
-        let startedAt = clock.now
-
-        let result = try await bridge.runPythonForTesting(
-            arguments: ["30"],
-            device: device,
-            keepAlive: true
-        )
-        let elapsed = startedAt.duration(to: clock.now)
-        let retained = await bridge.hasHeldSimulationProcessForTesting()
-        await bridge.stopHeldSimulation()
-
-        XCTAssertEqual(result, "")
-        XCTAssertTrue(retained)
-        XCTAssertLessThan(elapsed, .seconds(1))
-    }
-
     /// Live 2026-11-02: after a loss (and after a relaunch) the app cleared a provisional
     /// session this Mac never held. The tracker refused it before the helper and the app
     /// saw a generic failure, stored an unresolved Clear, and every retry was refused the
@@ -540,7 +671,7 @@ final class DevLocationBridgeReceiptTests: XCTestCase {
     /// tell "nothing held here" from a Clear the helper failed, and it is thrown before
     /// anything reaches the helper (no helper is running in this test host).
     func testAClearOfASessionThisMacDoesNotHoldIsTypedAndNeverReachesTheHelper() async throws {
-        let bridge = DevLocationBridge(pythonExecutablePath: "/usr/bin/false")
+        let bridge = DevLocationBridge()
         let deviceID = "00008130-0011223344556677"
         let target = LocationInjectionTarget(stableDeviceID: deviceID, transport: .usb)
         func identity(_ generation: UInt64) -> LocationSessionIdentity {

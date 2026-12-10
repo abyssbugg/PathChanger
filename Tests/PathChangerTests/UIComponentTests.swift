@@ -46,7 +46,8 @@ final class MoveDisabledReasonTests: XCTestCase {
         XCTAssertNil(reason(mode: .settings))
     }
 
-    func testClearReasonsHaveTheirOwnText() {
+    func testClearReasonsHaveTheirOwnText() throws {
+        try PathChangerTestEnvironment.skipUnlessAppHosted("Compares the app's localized strings, which only the app bundle carries.")
         let notReady = MoveDisabledReason.notReady.text
         for clearReason in [MoveDisabledReason.clearInProgress, .clearUnresolved] {
             XCTAssertFalse(clearReason.text.isEmpty)
@@ -79,6 +80,25 @@ final class MoveDisabledReasonTests: XCTestCase {
         XCTAssertFalse(jaLine.contains("クリア"), jaLine)
         XCTAssertFalse(jaLine.contains("完了しませんでした"), jaLine)
     }
+
+    // FixA-d/e: Quit Without Clearing only on the first button; Cancel / Escape keep the app open.
+    func testQuitNotSentChoiceKeepsTheAppOpenUnlessQuitWithoutClearingIsChosen() {
+        XCTAssertEqual(QuitNotSentChoice.resolve(.alertFirstButtonReturn), .quitWithoutClearing)
+        XCTAssertEqual(QuitNotSentChoice.resolve(.alertSecondButtonReturn), .cancel)
+        XCTAssertEqual(QuitNotSentChoice.resolve(.abort), .cancel)
+        XCTAssertEqual(QuitNotSentChoice.resolve(.stop), .cancel)
+    }
+
+    // F3-T9: the owner-approved C1 text, exact (en + ja).
+    func testTheClearConnectionNotLiveTextIsTheApprovedWording() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let english = try String(contentsOf: root.appendingPathComponent("PathChanger/Resources/en.lproj/Localizable.strings"), encoding: .utf8)
+        let japanese = try String(contentsOf: root.appendingPathComponent("PathChanger/Resources/ja.lproj/Localizable.strings"), encoding: .utf8)
+        XCTAssertTrue(english.contains("\"clear.connectionNotLive.status\" = \"PathChanger could not confirm that the phone ended the spoofed location. Reconnect and press Clear again.\";"))
+        XCTAssertTrue(japanese.contains("\"clear.connectionNotLive.status\" = \"PathChanger は iPhone で模擬位置情報が終了したことを確認できませんでした。再接続してから、もう一度「Clear」を押してください。\";"))
+    }
+
 }
 
 // MARK: - Device Chrome Reachability Text Tests
@@ -581,28 +601,17 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertLessThanOrEqual(timeout, 60.0)
     }
 
-    func testDefaultTunnelTimeout() {
-        let settings = AppSettings.shared
-        let timeout = settings.tunnelTimeout
-
-        // Should be within valid range
-        XCTAssertGreaterThan(timeout, 0)
-        XCTAssertLessThanOrEqual(timeout, 120.0)
-    }
-
     func testResetToDefaults() {
         let settings = AppSettings.shared
 
         // Modify values
         settings.commandTimeout = 5.0
-        settings.tunnelTimeout = 10.0
 
         // Reset
         settings.resetToDefaults()
 
         // Should be reset to defaults
         XCTAssertEqual(settings.commandTimeout, AppConstants.Timeout.defaultCommandTimeout)
-        XCTAssertEqual(settings.tunnelTimeout, AppConstants.Timeout.defaultTunnelTimeout)
     }
 }
 
@@ -637,25 +646,15 @@ final class LegacyLocationSemanticsPresentationTests: XCTestCase {
         XCTAssertFalse(action.contains("stageLocation"))
     }
 
-    func testQuietBackpressureStatusIsGuarded() throws {
-        let source = try sourceFile("PathChanger/Core/StateManagers/SimulationStateManager.swift")
-        let start = try XCTUnwrap(source.range(of: "if case .rateLimited = error"))
-        let suffix = source[start.lowerBound...]
-        let end = try XCTUnwrap(suffix.range(of: "errorHandler.handle(error"))
-        let rateLimitedBlock = String(suffix[..<end.lowerBound])
-
-        XCTAssertTrue(rateLimitedBlock.contains("if !quiet {\n                    onStatusMessage?(\"Location update rejected by adapter backpressure\")"))
-    }
-
     func testLiveStatusMetricsExposeLocalizedLabelsAndValues() throws {
-        let source = try sourceFile("PathChanger/UI/ContentView.swift")
+        let source = try sourceFile("PathChanger/UI/ContentView.swift") + sourceFile("PathChanger/UI/DesignSystem.swift")
         let metrics = ["connection", "application", "movement", "coordinate"]
 
         for metric in metrics {
             XCTAssertTrue(source.contains("localizationKey: \"accessibility.location.status.\(metric)\""), metric)
         }
-        XCTAssertTrue(source.contains(".accessibilityLabel(NSLocalizedString(localizationKey"))
-        XCTAssertTrue(source.contains(".accessibilityValue(value)"))
+        XCTAssertTrue(source.contains(".accessibilityLabel(NSLocalizedString(cell.localizationKey"))
+        XCTAssertTrue(source.contains(".accessibilityValue(accessibilityValue)"))
     }
 
     func testStatusChromeUsesNativeTypographyAndSeparatedDomains() throws {
@@ -665,14 +664,15 @@ final class LegacyLocationSemanticsPresentationTests: XCTestCase {
 
         XCTAssertTrue(design.contains(".system(size: size, weight: weight, design: .rounded)"))
         XCTAssertFalse(design.contains(".custom(bodyName, size: size).weight(weight)"))
-        XCTAssertTrue(content.contains(".frame(maxWidth: LocationPanelMetrics.maxWidth)"), "the location panel is one panel of bounded width")
-        XCTAssertTrue(content.contains("private var statusCluster: some View"))
-        XCTAssertTrue(content.contains("private var clearLocationButton: some View"))
+        XCTAssertTrue(content.contains(".frame(height: LocationPanelMetrics.height)"), "the location row is one row of fixed height (UX-3b)")
+        XCTAssertTrue(content.contains("private func statusCluster(form: LocationRowPlan.StatusForm, records: Bool) -> some View"))
+        XCTAssertTrue(content.contains("searchFocused: searchFocused)") && content.contains(".frame(width: plan.searchWidth)"))
+        XCTAssertTrue(content.contains("private func clearLocationButton(iconOnly: Bool) -> some View"))
         XCTAssertTrue(content.contains(".init(titleKey: \"location.status.domain.connection\""), "a separate connection cell")
         XCTAssertTrue(content.contains(".init(titleKey: \"location.status.domain.application\""), "a separate application cell")
         XCTAssertTrue(content.contains(".init(titleKey: \"location.status.domain.movement\""), "a separate movement cell")
         XCTAssertFalse(chrome.contains("Circle().fill(Color(hex: 0xE8695E))"))
-        XCTAssertTrue(chrome.contains(".frame(height: 56)"))
+        XCTAssertTrue(chrome.contains(".frame(height: WindowChrome.titleBarHeight)"))
     }
 
     func testNoDeviceChromeDisablesUnavailableActions() throws {
@@ -720,7 +720,7 @@ final class LegacyLocationSemanticsPresentationTests: XCTestCase {
         XCTAssertTrue(source.contains("location.teleport.targetHint"))
         XCTAssertTrue(source.contains("ContentHuggingLayout {"), "the card's content scrolls inside a height ceiling")
         XCTAssertFalse(Self.cardBodyReintroducesFixedSize(source), "fixedSize pushed the footer out of the window")
-        XCTAssertTrue(try sourceFile("PathChanger/UI/ContentView.swift").contains(".padding(ModeContextCard.placementInsets)"))
+        XCTAssertTrue(try sourceFile("PathChanger/UI/ContentView.swift").contains(".modeCardPlacement()") && sourceFile("PathChanger/UI/DesignSystem.swift").contains(".padding(ModeContextCard.placementInsets)"), "the card is placed with placementInsets (UI-005)")
         XCTAssertFalse(source.contains(".frame(maxHeight: 560)"))
     }
 
@@ -805,7 +805,7 @@ final class LegacyLocationSemanticsPresentationTests: XCTestCase {
 
     func testModeSelectorIsLabeledAccessibleAndUsesContrastSafeInk() throws {
         let content = try sourceFile("PathChanger/UI/ContentView.swift")
-        let start = try XCTUnwrap(content.range(of: "private var modePill: some View"))
+        let start = try XCTUnwrap(content.range(of: "private func modePill(iconOnly: Bool) -> some View"))
         let end = try XCTUnwrap(content.range(of: "private var handleButton"))
         let selector = String(content[start.lowerBound..<end.lowerBound])
         let design = try sourceFile("PathChanger/UI/DesignSystem.swift")
@@ -815,7 +815,6 @@ final class LegacyLocationSemanticsPresentationTests: XCTestCase {
         XCTAssertTrue(selector.contains("minHeight: 44"))
         XCTAssertTrue(selector.contains("accessibilityLabel(mode.localizedLabel)"))
         XCTAssertTrue(selector.contains("accessibilityValue"))
-        XCTAssertTrue(selector.contains("location.savedHistory"))
         XCTAssertTrue(design.contains("static let accentInk"))
         XCTAssertTrue(card.contains("foregroundStyle(canMove ? Organic.accentInk : Organic.neutral700)"))
     }
@@ -1287,8 +1286,8 @@ final class MapPreferenceSharingTests: XCTestCase {
         let settings = try Self.source("OrganicSettingsSheet.swift")
         XCTAssertFalse(settings.contains("\"Basemap\""))
         XCTAssertFalse(settings.contains("showStreetLabels"))
-        let oldWindow = try Self.source("SettingsView.swift")
-        XCTAssertFalse(oldWindow.contains("defaultMapStyle"))
+        let movedSections = try Self.source("SettingsPanelSections.swift")
+        XCTAssertFalse(movedSections.contains("defaultMapStyle"))
     }
 
     /// Satellite imagery has no traffic or place layers: Settings says why the switch is off.

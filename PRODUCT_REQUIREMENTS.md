@@ -38,6 +38,13 @@ The implementation may reuse shared technical engines. Jump may use discrete tel
 
 The Python dependency is `pymobiledevice3`. “PyMobile3” in informal discussion means `pymobiledevice3`; source, documentation, logs, and tests should use the canonical name.
 
+### 2.4 Platform and Python runtime (owner decisions 2026-11-30)
+
+- **v1 supports Apple Silicon Macs only (D9).** Intel Macs are out of scope; the release build is verified to be arm64 only, and the location runtime lock is verified for `macosx_14_0_arm64`.
+- The managed location runtime uses Python 3.13 only (any patch release) and `pymobiledevice3` pinned exactly, installed only from the tested, hashed lock bundled with the app (`--require-hashes --only-binary :all:`).
+- Without Python 3.13, or with a runtime on another Python, the GUI says exactly what to install. A runtime that differs from the tested lock is reported in Diagnostics as a warning and never blocks location work.
+- Version bumps follow `docs/pymobiledevice3-updates.md`: at least seven days old, proposed as a pull request, merged only by the owner; emergency bumps only with explicit owner approval.
+
 ### 2.3 Location terms
 
 - **Desired location:** the coordinate the user most recently asked PathChanger to maintain.
@@ -259,7 +266,20 @@ Current disposition:
 
 Automatic USB/Wi-Fi failover is allowed only when it preserves identity and desired state. A failover is successful only after the new channel acknowledges reapplication of the desired coordinate. Until then, the GUI reports reconnecting or uncertain, never active.
 
-Recovery order (owner decision 2026-11-06): after an unexpected drop, PathChanger first retries the Preferred Connection (§7.5) within a bounded retry policy, and only then tries the alternate transport. Both directions (Wi-Fi then USB, USB then Wi-Fi) are equally required. Recovery never rewrites the saved Preferred Connection, never requests administrator privileges, never runs two location injections on one device at once, and reports the transport actually carrying the session. The retry limits, the failback policy and their implementation follow the recovery design the owner approves; until then the existing recovery code stays in place.
+Recovery order (owner decision 2026-11-06): after an unexpected drop, PathChanger first retries the Preferred Connection (§7.5) within a bounded retry policy, and only then tries the alternate transport. Both directions (Wi-Fi then USB, USB then Wi-Fi) are equally required. Recovery never rewrites the saved Preferred Connection, never requests administrator privileges, never runs two location injections on one device at once, and reports the transport actually carrying the session.
+
+Approved recovery design (owner approval 2026-11-07): `docs/superpowers/specs/2026-11-07-part-c-transport-recovery-design.md`, revision r5 (SHA-256 `bd95cb7dcc604f865a02add24c1752302651d59267a12361fbe4ede34527650f`). It is the binding detail for this section, subject to its recorded OA4 and OA7 caveats. Its retry limits and failback policy:
+
+- **Burst.** Each burst begins with one bounded preflight of the existing session (a status probe, at most 8 s, and when connected one reapply, at most 12 s). A preflight that passes every acknowledgement check cancels recovery; otherwise the existing connection is released before any replacement attempt. Then up to 3 attempts on the Preferred Connection: the first immediately, the second 1 s and the third 2 s after the previous attempt has definitively failed **and its connection is confirmed closed**. Then, if the alternate is eligible, its first attempt 4 s after the third preferred attempt is confirmed closed, and up to 2 more alternate attempts at the same 1 s and 2 s spacing. No random jitter. A Swift timeout alone never ends an attempt; only a confirmed close does. If no close can be confirmed, recovery stops.
+- **Budget.** At most 10 bursts or 30 minutes from the original loss, whichever comes first. Each preflight counts as one burst, including one that passes. A budget resets only after 60 continuous seconds of stable operation with a valid current-generation acknowledgement and no loss, handoff, Clear or Stop. The worst-case burst is 897 s, a bound for the specified sequence that depends on mounting the Developer Disk Image at most once per transport per burst; it is not a guarantee.
+- **Exhaustion.** No further connection attempts or injections; passive observation only; the GUI shows **Recovery stopped**, and only an explicit Retry (a new bounded budget) or Reapply resumes.
+- **Failback.** A manual **Switch back** with confirmation only. Automatic failback stays disabled until device testing measures and validates the handoff gap.
+- **Eligibility.** With USB preferred, the only Wi-Fi fallback is an eligible usbmux Network route. Automatic recovery never pairs and never causes a Trust prompt; Wi-Fi without a valid pairing record is reported unavailable, with Prepare for Wi-Fi as the remedy.
+- **Transport truth.** The active transport is measured, never inferred from the requested hint, and reported as Unknown when it cannot be measured. The helper enforces the requested transport or fails before sending a location. The legacy RSD lane and the CLI `mounter` path stay out of every connection path until they can enforce and verify their transport.
+- **Handoff.** Every handoff closes the old connection before opening the new one, marks the location uncertain during the gap, uses a new session generation, and reports active only after a current-generation acknowledgement.
+- **User intent and ownership.** Stop, Clear, Quit and the existing user-stop latches cancel or suppress recovery, and recovery never restarts movement. One coordinator owns recovery: no overlapping injections, no competing reconnect loops, no unbounded retries. The 10 Hz movement pipeline outside recovery is unchanged.
+
+The existing recovery code stays in place until the stages of that design that replace it are merged.
 
 ### 7.5 Preferred Connection (owner decisions 2026-11-06)
 

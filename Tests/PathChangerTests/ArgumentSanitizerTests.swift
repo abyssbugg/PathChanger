@@ -151,7 +151,7 @@ final class ArgumentSanitizerTests: XCTestCase {
     func testValidIPv6IPv4Mapped() {
         // IPv4-mapped IPv6 addresses
         XCTAssertTrue(ArgumentSanitizer.isValidIPv6Address("::ffff:192.0.2.1"))
-        XCTAssertTrue(ArgumentSanitizer.isValidIPv6Address("::ffff:10.0.0.1"))
+        XCTAssertTrue(ArgumentSanitizer.isValidIPv6Address("::ffff:198.51.100.1"))
     }
 
     func testValidIPv6Multicast() {
@@ -162,8 +162,8 @@ final class ArgumentSanitizerTests: XCTestCase {
 
     func testInvalidIPv6PlainIPv4() {
         // Plain IPv4 should be rejected
-        XCTAssertFalse(ArgumentSanitizer.isValidIPv6Address("192.168.1.1"))
-        XCTAssertFalse(ArgumentSanitizer.isValidIPv6Address("10.0.0.1"))
+        XCTAssertFalse(ArgumentSanitizer.isValidIPv6Address("192.0.2.1"))
+        XCTAssertFalse(ArgumentSanitizer.isValidIPv6Address("198.51.100.1"))
         XCTAssertFalse(ArgumentSanitizer.isValidIPv6Address("127.0.0.1"))
     }
 
@@ -219,7 +219,7 @@ final class ArgumentSanitizerTests: XCTestCase {
     func testParseIPv6AddressInvalid() {
         // Invalid address returns nil
         XCTAssertNil(ArgumentSanitizer.parseIPv6Address("invalid"))
-        XCTAssertNil(ArgumentSanitizer.parseIPv6Address("192.168.1.1"))
+        XCTAssertNil(ArgumentSanitizer.parseIPv6Address("192.0.2.1"))
         XCTAssertNil(ArgumentSanitizer.parseIPv6Address(""))
     }
 

@@ -1,7 +1,13 @@
 # ADR 001: Python Bridge Architecture
 
 ## Status
-Accepted
+Accepted — updated 2026-11 (production remediation F-25)
+
+> **Update:** `PersistentLocationBridge` is now the primary lane for all
+> transports — the managed helper owns the device connection (Option A) and
+> per-UDID serialization/socket guards apply. `DevLocationBridge` remains for
+> direct/dev paths only. The Background Daemon `--tunnel` path was removed
+> 2026-11-06; user transports are Wi-Fi (default) and USB.
 
 ## Context
 PathChanger needs to communicate with iOS devices to simulate GPS locations. The pymobiledevice3 library provides this capability but is Python-based. We needed to decide between:

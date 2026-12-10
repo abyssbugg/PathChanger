@@ -4,6 +4,10 @@
 //
 //  MultipeerConnectivity service for iPhone companion communication
 //
+//  UNSUPPORTED — not distributed. Experimental reference code only; see
+//  PathChangerCompanion/README.md. Invitations are auto-accepted with no
+//  pairing/authentication — do not ship.
+//
 
 import Foundation
 import MultipeerConnectivity

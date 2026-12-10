@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import XCTest
 @testable import PathChanger
@@ -50,6 +51,174 @@ final class PersistentBridgeRequestSerializerTests: XCTestCase {
         serializer.release()
         try await serializer.acquire()  // the slot is free again
         serializer.release()
+    }
+
+    /// F-10: the request serializer must cover the WHOLE location transaction —
+    /// session mutation, socket exchange, helper-session refresh and the durable
+    /// confirmation — not just the socket write, or two commands can interleave a
+    /// half-applied state and produce a false receipt.
+    func testLocationCommandsHoldSerializerAcrossDurableConfirmation() throws {
+        let source = try String(
+            contentsOfFile: Self.bridgeSourcePath, encoding: .utf8
+        )
+        for signature in [
+            "func setLocation(",
+            "func clearLocation(",
+        ] {
+            guard let start = source.range(of: signature)?.lowerBound,
+                  let end = source.range(
+                    of: "\n    func ", range: start..<source.endIndex
+                  )?.lowerBound else {
+                XCTFail("could not isolate \(signature)")
+                continue
+            }
+            let body = String(source[start..<end])
+            let acquire = try XCTUnwrap(
+                body.range(of: "try await requestSerializer.acquire()"),
+                "\(signature) never acquires the request serializer"
+            )
+            let release = try XCTUnwrap(
+                body.range(of: "defer { requestSerializer.release() }"),
+                "\(signature) never releases the request serializer"
+            )
+            XCTAssertLessThan(acquire.lowerBound, release.lowerBound)
+            XCTAssertLessThan(
+                release.lowerBound,
+                try XCTUnwrap(body.range(of: "sendCommandSerialized(")).lowerBound,
+                "\(signature) sends outside the serialized transaction"
+            )
+            // The durable confirmation must sit inside the held region too: the
+            // `defer` release brackets everything after acquire, so confirm and the
+            // session refresh both appear after it in the same body.
+            let confirmMarker = signature.contains("setLocation")
+                ? "confirmDurableApplication"
+                : "confirmDurableClear"
+            let confirm = try XCTUnwrap(
+                body.range(of: confirmMarker),
+                "\(signature) lost its durable confirmation"
+            )
+            XCTAssertLessThan(acquire.lowerBound, confirm.lowerBound)
+            XCTAssertTrue(body.contains("refreshAdoptedHelperSessions()"))
+        }
+        // The raw sendCommand still serializes itself for every other caller.
+        XCTAssertTrue(source.contains("private func sendCommand(_ request: BridgeRequest) async throws -> BridgeResponse {"))
+        XCTAssertTrue(source.contains("return try await sendCommandSerialized(request)"))
+    }
+
+    // MARK: - P0-4 post-acknowledgement semantics
+
+    private func postAckAcknowledgement() throws -> LocationProviderAcknowledgement {
+        try XCTUnwrap(LocationProviderAcknowledgement(
+            requestID: UUID(), sessionGeneration: 7, physicalTransport: .wifi,
+            channel: .nativeRSD, endpointClass: .remoteServiceDiscovery
+        ))
+    }
+
+    /// Apply/Clear acknowledged, then the record refresh or durable confirmation throws:
+    /// the error carries the acknowledgement instead of reading as a command never run.
+    func testAConfirmationFailureAfterTheAcknowledgementKeepsTheAcknowledgement() async throws {
+        let acknowledgement = try postAckAcknowledgement()
+        do {
+            _ = try await PersistentLocationBridge.confirmingAfterAcknowledgement(acknowledgement) {
+                throw ManagedLocationHelperController.ControllerError.helperIdentityMismatch
+            }
+            XCTFail("a failed confirmation must still throw")
+        } catch PersistentLocationBridge.PersistentBridgeError.acknowledgedButUnconfirmed(let kept, let reason) {
+            XCTAssertEqual(kept, acknowledgement)
+            XCTAssertFalse(reason.isEmpty)
+        } catch {
+            XCTFail("the acknowledgement was dropped: \(error)")
+        }
+    }
+
+    func testAConfirmedAcknowledgementIsReturnedUnchanged() async throws {
+        let acknowledgement = try postAckAcknowledgement()
+        let returned = try await PersistentLocationBridge.confirmingAfterAcknowledgement(acknowledgement) {}
+        XCTAssertEqual(returned, acknowledgement)
+    }
+
+    func testSetAndClearConfirmThroughThePostAcknowledgementSeam() throws {
+        let source = try String(contentsOfFile: Self.bridgeSourcePath, encoding: .utf8)
+        for signature in ["func setLocation(", "func clearLocation("] {
+            guard let start = source.range(of: signature)?.lowerBound,
+                  let end = source.range(of: "\n    func ", range: start..<source.endIndex)?.lowerBound else {
+                XCTFail("could not isolate \(signature)")
+                continue
+            }
+            let body = String(source[start..<end])
+            let seam = try XCTUnwrap(
+                body.range(of: "confirmingAfterAcknowledgement(acknowledgement)"),
+                "\(signature) confirms outside the post-acknowledgement seam"
+            )
+            let refresh = try XCTUnwrap(body.range(of: "refreshAdoptedHelperSessions()"))
+            XCTAssertLessThan(seam.lowerBound, refresh.lowerBound,
+                              "\(signature) refreshes before entering the seam")
+        }
+    }
+
+    private static var bridgeSourcePath: String {
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("PathChanger/Device/PersistentLocationBridge.swift")
+            .path
+    }
+}
+
+/// P0-4 (audit #12, R-15): the launch inputs are hashed once per file version, not per point.
+@MainActor
+final class LaunchEvidenceDigestCacheTests: XCTestCase {
+    func testAnUnchangedLaunchInputIsHashedOnceAndAChangedOneAgain() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pathchanger-digest-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("location_bridge.py")
+        try Data("one".utf8).write(to: file)
+        let cache = LaunchEvidenceDigestCache()
+        let first = try cache.digest(ofFileAtPath: file.path)
+        XCTAssertEqual(try cache.digest(ofFileAtPath: file.path), first)
+        XCTAssertEqual(cache.computations, 1, "an unchanged launch input was hashed again")
+        try Data("two, longer".utf8).write(to: file)
+        let rebuilt = try cache.digest(ofFileAtPath: file.path)
+        XCTAssertNotEqual(rebuilt, first, "a rebuilt launch input kept its old digest")
+        XCTAssertEqual(cache.computations, 2)
+        try Data("uno, longer".utf8).write(to: file)  // same size, new contents
+        XCTAssertNotEqual(try cache.digest(ofFileAtPath: file.path), rebuilt,
+                          "a same-size rewrite kept its old digest")
+    }
+
+    func testTheRefreshAfterEachPointDoesNotRehashTheLaunchInputs() async throws {
+        let root = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
+            .appendingPathComponent("pathchanger-digest-refresh-\(UUID().uuidString.prefix(8))")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let python = root.appendingPathComponent("python3")
+        let bridge = root.appendingPathComponent("location_bridge.py")
+        try Data("python stand-in".utf8).write(to: python)
+        try Data("bridge stand-in".utf8).write(to: bridge)
+        let controller = ManagedLocationHelperController(
+            paths: ManagedLocationHelperPaths(baseDirectory: root.appendingPathComponent("helper", isDirectory: true)),
+            pythonPath: python.path,
+            bridgePath: bridge.path
+        )
+        func refresh() async {
+            do {
+                _ = try await controller.refreshConnection()
+                XCTFail("harness: there is no helper record, so the refresh fails")
+            } catch ManagedLocationHelperController.ControllerError.invalidRecord {
+            } catch {
+                XCTFail("harness: \(error)")
+            }
+        }
+        let before = LaunchEvidenceDigestCache.shared.computations
+        await refresh()
+        let afterFirst = LaunchEvidenceDigestCache.shared.computations
+        XCTAssertEqual(afterFirst - before, 2, "harness: the first refresh hashes both launch inputs")
+        for _ in 0..<5 { await refresh() }
+        XCTAssertEqual(LaunchEvidenceDigestCache.shared.computations, afterFirst,
+                       "every refresh re-hashed the unchanged launch inputs")
     }
 }
 
@@ -187,6 +356,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
 
     @MainActor
     func testPersistentBridgeExposesAdoptedHelperSessions() async throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -389,9 +559,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
 
     @MainActor
     func testRefreshInvalidatesStateWhenVerifiedHelperIdentityRecordDisappears() async throws {
-        guard FileManager.default.isExecutableFile(atPath: PythonPathResolver.managedPythonPath) else {
-            throw XCTSkip("Managed Python runtime is unavailable")
-        }
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let repositoryRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -450,9 +618,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
 
     @MainActor
     func testProductionControllerLaunchesAndAdoptsManagedHelper() async throws {
-        guard FileManager.default.isExecutableFile(atPath: PythonPathResolver.managedPythonPath) else {
-            throw XCTSkip("Managed Python runtime is unavailable")
-        }
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let repositoryRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -493,9 +659,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
     func testNeverStartedBridgeShutsDownHelperLeftByEarlierSession() async throws {
         // Quit in a session that never used the helper must still stop a helper an
         // earlier session left running; shutdownHelper used to return early.
-        guard FileManager.default.isExecutableFile(atPath: PythonPathResolver.managedPythonPath) else {
-            throw XCTSkip("Managed Python runtime is unavailable")
-        }
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let repositoryRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -535,6 +699,33 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
 
     // MARK: An orphaned helper (live 2026-11-03)
 
+    // G5 Risk 1 (R1-T, G3): a controller marked for the test host neither launches nor replaces
+    // a helper. Before the fix this test launches its own helper in /private/tmp, never the real one.
+    @MainActor
+    func testAControllerMarkedForTheTestHostRefusesToLaunchOrReplaceAHelper() async throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
+        let (paths, bridgeScript, root) = try orphanFixture("refuses-launch")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let controller = ManagedLocationHelperController(
+            paths: paths, pythonPath: PythonPathResolver.managedPythonPath, bridgePath: bridgeScript)
+        controller.refusesLaunchUnderTestHost = true
+        var launched: Set<Int32> = []
+        do {
+            launched.insert(try await controller.connectOrLaunch().record.pid)
+            XCTFail("connectOrLaunch launched a helper")
+        } catch {
+            XCTAssertEqual(error as? PersistentLocationBridge.PersistentBridgeError, .sharedHelperLaunchRefusedUnderTestHost)
+        }
+        do {
+            launched.insert(try await controller.replaceForeignHelper().record.pid)
+            XCTFail("replaceForeignHelper launched or kept a helper")
+        } catch {
+            XCTAssertEqual(error as? PersistentLocationBridge.PersistentBridgeError, .sharedHelperLaunchRefusedUnderTestHost)
+        }
+        for pid in launched { kill(pid, SIGKILL) } // only this test's own helper, if the guard is missing
+        XCTAssertTrue(launched.isEmpty, "a helper was launched")
+    }
+
     /// Live 2026-11-03: helper 95276, launched by app 94135, was adopted by the next app
     /// after 94135 exited (its parent PID was 1). macOS denied the orphan the local
     /// network (EHOSTUNREACH) and its RemotePairing tunnel dropped 0.85 s after its app
@@ -543,9 +734,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
     private func orphanFixture(_ label: String) throws -> (
         paths: ManagedLocationHelperPaths, bridgeScript: String, root: URL
     ) {
-        guard FileManager.default.isExecutableFile(atPath: PythonPathResolver.managedPythonPath) else {
-            throw XCTSkip("Managed Python runtime is unavailable")
-        }
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let repositoryRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let root = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
@@ -591,6 +780,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
 
     @MainActor
     func testAnOrphanedHelperWithoutADeviceConnectionIsReplacedKeepingItsHeldSession() async throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let (paths, bridgeScript, root) = try orphanFixture("orphan-replace")
         defer { try? FileManager.default.removeItem(at: root) }
         let earlier = ManagedLocationHelperController(
@@ -638,6 +828,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
     /// adopts that helper (a Clear can come before the first adoption).
     @MainActor
     func testAForeignHelpersSessionsAreAlwaysStampedInitial() async throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let (paths, bridgeScript, root) = try orphanFixture("orphan-initial-stamp")
         defer { try? FileManager.default.removeItem(at: root) }
         let earlier = ManagedLocationHelperController(
@@ -665,6 +856,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
 
     @MainActor
     func testAHelperThisAppLaunchedIsNeverTreatedAsAnOrphan() async throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let (paths, bridgeScript, root) = try orphanFixture("own-helper")
         defer { try? FileManager.default.removeItem(at: root) }
         let controller = ManagedLocationHelperController(
@@ -689,6 +881,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
     /// the `connect_device` that proves DVT anyway. One probe per adopted helper decides.
     @MainActor
     func testAKeptOrphanIsProbedOnceNotBeforeEveryConnect() async throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let (paths, bridgeScript, root) = try orphanFixture("orphan-keep")
         defer { try? FileManager.default.removeItem(at: root) }
         let earlier = ManagedLocationHelperController(
@@ -723,6 +916,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
     /// `local_network_blocked` stayed in use. Any failed connect through it re-arms the probe.
     @MainActor
     func testAFailedConnectThroughAKeptOrphanMakesTheNextConnectProbeItAgain() async throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let (paths, bridgeScript, root) = try orphanFixture("orphan-connect-fail")
         defer { try? FileManager.default.removeItem(at: root) }
         let earlier = ManagedLocationHelperController(
@@ -768,6 +962,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
     /// The same when the status poll finds the kept orphan holding no live connection.
     @MainActor
     func testAKeptOrphanTheStatusPollFindsNotConnectedIsProbedAgainOnTheNextConnect() async throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let (paths, bridgeScript, root) = try orphanFixture("orphan-poll-lost")
         defer { try? FileManager.default.removeItem(at: root) }
         let earlier = ManagedLocationHelperController(
@@ -807,6 +1002,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
     /// replaced helper and must not wipe the new helper's state.
     @MainActor
     func testALateFailureFromAReplacedHelperLeavesTheNewHelpersStateAlone() async throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let (paths, bridgeScript, root) = try orphanFixture("late-failure")
         defer { try? FileManager.default.removeItem(at: root) }
         let earlier = ManagedLocationHelperController(
@@ -851,6 +1047,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
     /// PID its validated record names, and a new helper starts.
     @MainActor
     func testAnOrphanThatCannotBeAskedToQuitIsTerminatedByItsRecordedPID() async throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let (paths, bridgeScript, root) = try orphanFixture("orphan-sigterm")
         defer { try? FileManager.default.removeItem(at: root) }
         let earlier = ManagedLocationHelperController(
@@ -887,6 +1084,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
 
     @MainActor
     func testAHelperFromAnotherBuildIsReplacedAndItsHeldSessionInheritedStampedInitial() async throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let (paths, bridgeScript, root) = try orphanFixture("other-build")
         defer { try? FileManager.default.removeItem(at: root) }
         let earlier = ManagedLocationHelperController(
@@ -934,6 +1132,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
     /// socket is gone cannot be: SIGTERM goes only to the PID its record names.
     @MainActor
     func testAHelperFromAnotherBuildThatCannotBeAskedToQuitIsTerminatedByItsRecordedPID() async throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         for protocolVersion in [1, 0] {
             let (paths, bridgeScript, root) = try orphanFixture("other-build-sigterm-\(protocolVersion)")
             defer { try? FileManager.default.removeItem(at: root) }
@@ -964,6 +1163,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
     /// The token is what proves the record was written by a helper this user's app launched.
     @MainActor
     func testARecordWithAnotherTokenIsStillRefusedAndItsHelperLeftAlone() async throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let (paths, bridgeScript, root) = try orphanFixture("other-build-token")
         defer { try? FileManager.default.removeItem(at: root) }
         let earlier = ManagedLocationHelperController(
@@ -998,6 +1198,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
     /// 2026-11-04 issue 8).
     @MainActor
     func testAProcessThatIsNotThisSocketsHelperIsNeverSignalledAndItsRecordIsStale() async throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let (paths, bridgeScript, root) = try orphanFixture("other-build-cmdline")
         defer { try? FileManager.default.removeItem(at: root) }
         let earlier = ManagedLocationHelperController(
@@ -1039,6 +1240,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
     /// build's helper, which ends the location it held.
     @MainActor
     func testANeverStartedBridgeStopsAHelperFromAnotherBuild() async throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let (paths, bridgeScript, root) = try orphanFixture("other-build-quit")
         defer { try? FileManager.default.removeItem(at: root) }
         let earlier = ManagedLocationHelperController(
@@ -1103,6 +1305,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
     /// two instances' automatic reconnects ran (review issue 2).
     @MainActor
     func testAHelperFromAnotherBuildWhoseParentIsAliveIsRefusedAndNeverSignalled() async throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let (paths, bridgeScript, root) = try orphanFixture("other-build-live-parent")
         defer { try? FileManager.default.removeItem(at: root) }
         let (parent, old) = try await launchHelperUnderSeparateParent(
@@ -1145,6 +1348,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
     /// ending the spoof that PathChanger held through it. Only an orphan is replaced.
     @MainActor
     func testASameBuildHelperWhoseParentIsAliveIsRefusedNotReplaced() async throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let (paths, bridgeScript, root) = try orphanFixture("same-build-live-parent")
         defer { try? FileManager.default.removeItem(at: root) }
         let (parent, old) = try await launchHelperUnderSeparateParent(
@@ -1197,6 +1401,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
     /// is PID 1), so its helper is stopped and replaced.
     @MainActor
     func testAnOrphanedHelperFromAnotherBuildIsStillReplaced() async throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let (paths, bridgeScript, root) = try orphanFixture("other-build-orphan")
         defer { try? FileManager.default.removeItem(at: root) }
         let (parent, old) = try await launchHelperUnderSeparateParent(
@@ -1233,6 +1438,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
     /// location, once, instead of dropping it with only "Managed helper unavailable".
     @MainActor
     func testAFailedLaunchAfterStoppingAnotherBuildsHelperKeepsItsSessionAndReportsTheLocationEnded() async throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let (paths, bridgeScript, root) = try orphanFixture("other-build-launch-fails")
         defer { try? FileManager.default.removeItem(at: root) }
         let failingBridge = URL(fileURLWithPath: root.path + "-failing-bridge.py")
@@ -1290,6 +1496,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
     /// Start (the default) still replaces it.
     @MainActor
     func testAStartThatMayNotReplaceLeavesAHelperFromAnotherBuildRunningAndSaysSo() async throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let (paths, bridgeScript, root) = try orphanFixture("other-build-refresh")
         defer { try? FileManager.default.removeItem(at: root) }
         let earlier = ManagedLocationHelperController(
@@ -1374,6 +1581,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
     /// The refresh still cleans up after a helper that died, and reports it not running.
     @MainActor
     func testARefreshOfADeadHelperRemovesItsFilesAndReportsItNotRunning() async throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let (paths, bridgeScript, root) = try orphanFixture("stale-refresh")
         defer { try? FileManager.default.removeItem(at: root) }
         let controller = ManagedLocationHelperController(
@@ -1403,6 +1611,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
     /// helper is pinged instead, so a new helper is launched.
     @MainActor
     func testAnAdoptedHelperThatExitedIsNotHandedBackWhileItsPIDIsInUse() async throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let (paths, bridgeScript, root) = try orphanFixture("adopted-exited")
         defer { try? FileManager.default.removeItem(at: root) }
         let earlier = ManagedLocationHelperController(
@@ -1439,6 +1648,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
     /// This app's own helper is checked through its Process, not its PID.
     @MainActor
     func testThisAppsOwnHelperThatCrashedIsReplacedByANewOne() async throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let (paths, bridgeScript, root) = try orphanFixture("own-crashed")
         defer { try? FileManager.default.removeItem(at: root) }
         let controller = ManagedLocationHelperController(
@@ -1503,9 +1713,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
 
     @MainActor
     func testPersistentBridgeUsesManagedHelperForStartPingAndShutdown() async throws {
-        guard FileManager.default.isExecutableFile(atPath: PythonPathResolver.managedPythonPath) else {
-            throw XCTSkip("Managed Python runtime is unavailable")
-        }
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let repositoryRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -1536,9 +1744,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
 
     @MainActor
     func testPersistentBridgeInvalidatesStateWhenVerifiedHelperDisappears() async throws {
-        guard FileManager.default.isExecutableFile(atPath: PythonPathResolver.managedPythonPath) else {
-            throw XCTSkip("Managed Python runtime is unavailable")
-        }
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let repositoryRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -1575,9 +1781,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
     }
 
     func testSwiftClientAuthenticatesReconnectsAndQuitsManagedHelper() async throws {
-        guard FileManager.default.isExecutableFile(atPath: PythonPathResolver.managedPythonPath) else {
-            throw XCTSkip("Managed Python runtime is unavailable")
-        }
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let repositoryRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -1636,6 +1840,367 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
         XCTAssertEqual(process.terminationStatus, 0)
         XCTAssertFalse(FileManager.default.fileExists(atPath: paths.socketURL.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: paths.recordURL.path))
+    }
+
+    /// F-11: the bearer token must never reach a peer that is not this user. The
+    /// peer-credential check runs before the request is written, so a rejecting
+    /// peer receives zero bytes.
+    func testClientRejectsNonOwnerPeerBeforeSendingToken() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pathchanger-peer-\(UUID().uuidString.prefix(8))")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let server = try UnixSocketTestServer(directory: root)
+        defer { server.close() }
+
+        let client = ManagedLocationHelperClient(
+            socketPath: server.path,
+            token: "secret-token",
+            peerIsOwner: { _ in false }
+        )
+        async let accepted = server.accept()
+        do {
+            _ = try await client.send(
+                ManagedLocationHelperCommand(cmd: "ping"),
+                responseType: ManagedLocationHelperPingResponse.self
+            )
+            XCTFail("a non-owner peer must be rejected")
+        } catch let error as ManagedLocationHelperClient.ClientError {
+            guard case .peerNotOwner = error else {
+                return XCTFail("expected peerNotOwner, got \(error)")
+            }
+        }
+        let peer = try await accepted
+        // The server side saw a connection but no request bytes: the token never left.
+        // recv returns -1 (EAGAIN, nothing arrived) or 0 (peer already closed) — both
+        // mean zero bytes were written to an untrusted peer.
+        var buffer = [UInt8](repeating: 0, count: 256)
+        let count = Darwin.recv(peer, &buffer, buffer.count, Int32(MSG_DONTWAIT))
+        XCTAssertLessThanOrEqual(count, 0, "the client wrote \(count) bytes to an untrusted peer")
+        Darwin.close(peer)
+    }
+
+    /// F-11: SO_NOSIGPIPE — a helper that exits between connect and write must
+    /// surface an error, not kill the app with SIGPIPE.
+    func testClientWriteToClosedSocketReturnsErrorNotCrash() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pathchanger-epipe-\(UUID().uuidString.prefix(8))")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let server = try UnixSocketTestServer(directory: root)
+        defer { server.close() }
+
+        async let accepted = server.accept()
+        let client = ManagedLocationHelperClient(socketPath: server.path, token: "t")
+        async let send = client.send(
+            ManagedLocationHelperCommand(cmd: "ping"),
+            responseType: ManagedLocationHelperPingResponse.self,
+            timeoutSeconds: 5
+        )
+        // The peer accepts then closes without reading: the client's write/read must
+        // fail with a ClientError (EPIPE when observable), never crash the process.
+        let peer = try await accepted
+        _ = Darwin.shutdown(peer, SHUT_RDWR)
+        Darwin.close(peer)
+        do {
+            _ = try await send
+            XCTFail("a dead peer must not answer")
+        } catch let error as ManagedLocationHelperClient.ClientError {
+            if case let .writeFailed(code) = error {
+                XCTAssertEqual(code, EPIPE, "expected EPIPE, got errno \(code)")
+            }
+        }
+    }
+
+    /// F-11: a cancelled in-flight read returns promptly — the socket is shut down
+    /// so the blocked Darwin.read wakes instead of parking until the timeout.
+    func testClientCancelledReadReturnsPromptly() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pathchanger-cancel-\(UUID().uuidString.prefix(8))")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let server = try UnixSocketTestServer(directory: root)
+        defer { server.close() }
+
+        // The peer accepts and never responds.
+        async let accepted = server.accept()
+        let client = ManagedLocationHelperClient(socketPath: server.path, token: "t")
+        let sendTask = Task<ManagedLocationHelperPingResponse, Error> {
+            try await client.send(
+                ManagedLocationHelperCommand(cmd: "ping"),
+                responseType: ManagedLocationHelperPingResponse.self,
+                timeoutSeconds: 30
+            )
+        }
+        let peer = try await accepted
+        defer { Darwin.close(peer) }
+        try await Task.sleep(nanoseconds: 150_000_000)
+        sendTask.cancel()
+        let start = Date()
+        do {
+            _ = try await sendTask.value
+            XCTFail("a cancelled send must not return a response")
+        } catch is CancellationError {
+            // expected
+        } catch let error as ManagedLocationHelperClient.ClientError {
+            XCTFail("expected CancellationError, got \(error)")
+        }
+        XCTAssertLessThan(
+            Date().timeIntervalSince(start), 2.0,
+            "cancelling an in-flight read took too long"
+        )
+    }
+
+    /// F-11: the socket lives under a short owner-only directory so sun_path (104
+    /// bytes) never depends on the account name's length; the legacy location stays
+    /// recorded for adoption of helpers launched by older builds.
+    func testHelperSocketPathStaysWithinSunPathLimit() throws {
+        let base = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
+            .appendingPathComponent(String(repeating: "a", count: 80), isDirectory: true)
+            .appendingPathComponent("location-helper", isDirectory: true)
+        let socketRoot = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
+            .appendingPathComponent("pc-sock-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        defer {
+            try? FileManager.default.removeItem(at: socketRoot)
+            try? FileManager.default.removeItem(at: base.deletingLastPathComponent())
+        }
+        let paths = ManagedLocationHelperPaths(baseDirectory: base, socketDirectory: socketRoot)
+
+        XCTAssertGreaterThan(
+            paths.legacySocketURL.path.utf8.count, 104,
+            "fixture must reproduce the overflowing legacy path"
+        )
+        XCTAssertLessThanOrEqual(
+            paths.socketURL.path.utf8.count, 104,
+            "socket path must fit sockaddr_un.sun_path"
+        )
+        XCTAssertEqual(paths.legacySocketURL.path, base.appendingPathComponent("helper.sock").path)
+        XCTAssertEqual(paths.tokenURL.deletingLastPathComponent().path, base.path)
+        XCTAssertEqual(paths.recordURL.deletingLastPathComponent().path, base.path)
+
+        // prepare() creates both directories owner-only.
+        _ = try paths.prepare()
+        for directory in [base, socketRoot] {
+            let attributes = try FileManager.default.attributesOfItem(atPath: directory.path)
+            XCTAssertEqual(
+                (attributes[.posixPermissions] as? NSNumber)?.intValue ?? 0, 0o700,
+                "\(directory.path) must be owner-only"
+            )
+        }
+    }
+
+    /// F-11 adoption: a helper launched by an older build still listens at the
+    /// legacy socket path named in its record. Same build evidence + legacy socket
+    /// path => adopted through record.socketPath; after it quits, the next launch
+    /// binds the short path — the migration completes without losing the helper.
+    @MainActor
+    func testAdoptionFollowsRecordedSocketPathThenMigratesToShortPath() async throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
+        let repositoryRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let bridgeScript = repositoryRoot.appendingPathComponent("scripts/location_bridge.py")
+        let root = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
+            .appendingPathComponent("pathchanger-migrate-\(UUID().uuidString.prefix(8))")
+        let socketRoot = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
+            .appendingPathComponent("pc-sock-\(UUID().uuidString.prefix(8))")
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: socketRoot)
+        }
+        let paths = ManagedLocationHelperPaths(baseDirectory: root, socketDirectory: socketRoot)
+        _ = try paths.prepare()
+
+        // The "old build" helper: the REAL bridge script bound to the legacy path,
+        // so its record carries this build's python/bridge hashes and is adopted,
+        // not replaced.
+        let oldHelper = Process()
+        oldHelper.executableURL = URL(fileURLWithPath: PythonPathResolver.managedPythonPath)
+        oldHelper.arguments = [
+            "-B", bridgeScript.path,
+            "--socket", paths.legacySocketURL.path,
+            "--token-file", paths.tokenURL.path,
+            "--record-file", paths.recordURL.path,
+        ]
+        oldHelper.standardInput = FileHandle.nullDevice
+        oldHelper.standardOutput = FileHandle.nullDevice
+        oldHelper.standardError = FileHandle.nullDevice
+        try oldHelper.run()
+        defer { if oldHelper.isRunning { oldHelper.terminate() } }
+
+        for _ in 0..<250 where !FileManager.default.fileExists(atPath: paths.recordURL.path) {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: paths.recordURL.path))
+
+        let controller = ManagedLocationHelperController(
+            paths: paths,
+            pythonPath: PythonPathResolver.managedPythonPath,
+            bridgePath: bridgeScript.path
+        )
+        do {
+            let adopted = try await controller.connectOrLaunch()
+            XCTAssertFalse(adopted.launchedNewHelper, "a same-build legacy helper must be adopted")
+            XCTAssertEqual(adopted.record.socketPath, paths.legacySocketURL.path)
+            XCTAssertEqual(adopted.client.socketPath, paths.legacySocketURL.path)
+
+            // Quitting it through its recorded socket removes BOTH its files.
+            try await controller.shutdown()
+            XCTAssertFalse(FileManager.default.fileExists(atPath: paths.recordURL.path))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: paths.legacySocketURL.path))
+
+            // The next launch binds the short path — migration complete.
+            let relaunched = try await controller.connectOrLaunch()
+            XCTAssertTrue(relaunched.launchedNewHelper)
+            XCTAssertEqual(relaunched.record.socketPath, paths.socketURL.path)
+            XCTAssertNotEqual(relaunched.record.socketPath, paths.legacySocketURL.path)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: paths.socketURL.path))
+            try await controller.shutdown()
+        } catch {
+            try? await controller.shutdown()
+            throw error
+        }
+    }
+
+    /// F-11/F-20: a same-build record naming a socket path too long for sun_path is
+    /// unreachable — the helper is stopped through its validated PID and this
+    /// build's helper is launched at the short path instead of failing forever.
+    @MainActor
+    func testUnreachableLegacySocketHelperIsReplacedByShortPathHelper() async throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
+        let repositoryRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let bridgeScript = repositoryRoot.appendingPathComponent("scripts/location_bridge.py")
+        // A base directory long enough that its legacy socket path exceeds sun_path.
+        let root = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
+            .appendingPathComponent(String(repeating: "m", count: 82), isDirectory: true)
+            .appendingPathComponent("location-helper", isDirectory: true)
+        let socketRoot = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
+            .appendingPathComponent("pc-sock-\(UUID().uuidString.prefix(8))")
+        defer {
+            try? FileManager.default.removeItem(at: root.deletingLastPathComponent().deletingLastPathComponent())
+            try? FileManager.default.removeItem(at: socketRoot)
+        }
+        let paths = ManagedLocationHelperPaths(baseDirectory: root, socketDirectory: socketRoot)
+        let token = try paths.prepare()
+        XCTAssertGreaterThan(paths.legacySocketURL.path.utf8.count, 104)
+
+        // A live process whose command line claims the recorded --socket argument:
+        // the identity check treats it as the recorded helper, exactly as it would
+        // a real pre-move helper (which could never have bound that path anyway).
+        let sleeper = Process()
+        sleeper.executableURL = URL(fileURLWithPath: PythonPathResolver.managedPythonPath)
+        sleeper.arguments = [
+            "-c", "import time; time.sleep(120)",
+            "--socket", paths.legacySocketURL.path,
+        ]
+        sleeper.standardInput = FileHandle.nullDevice
+        sleeper.standardOutput = FileHandle.nullDevice
+        sleeper.standardError = FileHandle.nullDevice
+        try sleeper.run()
+        defer {
+            if sleeper.isRunning { sleeper.terminate() }
+            sleeper.waitUntilExit()
+        }
+
+        // Hand-craft the record a pre-move helper would have written.
+        let canonicalPython = URL(fileURLWithPath: PythonPathResolver.managedPythonPath)
+            .resolvingSymlinksInPath().standardizedFileURL.path
+        let canonicalBridge = bridgeScript.resolvingSymlinksInPath().standardizedFileURL.path
+        func sha256Hex(_ path: String) throws -> String {
+            SHA256.hash(data: try Data(contentsOf: URL(fileURLWithPath: path)))
+                .map { String(format: "%02x", $0) }.joined()
+        }
+        func sha256Hex(_ data: Data) -> String {
+            SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        }
+        let record: [String: Any] = [
+            "protocol_version": 1,
+            "helper_id": UUID().uuidString,
+            "pid": Int(sleeper.processIdentifier),
+            "socket_path": paths.legacySocketURL.path,
+            "python_path": canonicalPython,
+            "python_sha256": try sha256Hex(canonicalPython),
+            "bridge_path": canonicalBridge,
+            "bridge_sha256": try sha256Hex(canonicalBridge),
+            "token_sha256": sha256Hex(Data(token.utf8)),
+            "active_sessions": [],
+            "recent_results": [],
+        ]
+        let recordData = try JSONSerialization.data(withJSONObject: record)
+        try recordData.write(to: paths.recordURL, options: .atomic)
+        try FileManager.default.setAttributes(
+            [.posixPermissions: NSNumber(value: 0o600)], ofItemAtPath: paths.recordURL.path)
+
+        let controller = ManagedLocationHelperController(
+            paths: paths,
+            pythonPath: PythonPathResolver.managedPythonPath,
+            bridgePath: bridgeScript.path
+        )
+        do {
+            let connection = try await controller.connectOrLaunch()
+            XCTAssertTrue(connection.launchedNewHelper)
+            XCTAssertEqual(connection.record.socketPath, paths.socketURL.path)
+            XCTAssertNotEqual(connection.record.socketPath, paths.legacySocketURL.path)
+            let deadline = Date().addingTimeInterval(3)
+            while sleeper.isRunning, Date() < deadline {
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
+            XCTAssertFalse(sleeper.isRunning, "the unreachable helper's PID was not stopped")
+            try await controller.shutdown()
+        } catch {
+            try? await controller.shutdown()
+            throw error
+        }
+    }
+
+    /// F-24: a helper that ignores SIGTERM must not park the launch path forever —
+    /// the bounded stop escalates to SIGKILL off the main actor's critical path.
+    @MainActor
+    func testConnectOrLaunchTimeoutTerminatesSignalIgnoringHelperWithinBound() async throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pathchanger-f24-\(UUID().uuidString.prefix(8))")
+        let scriptDirectory = try FileManager.default.url(
+            for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true
+        ).appendingPathComponent("PathChangerTests-f24-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: scriptDirectory)
+        }
+        try FileManager.default.createDirectory(at: scriptDirectory, withIntermediateDirectories: true)
+        // A "helper" that never writes its record and ignores SIGTERM: the old
+        // waitUntilExit() cleanup would block the main actor forever.
+        let sleeperBridge = scriptDirectory.appendingPathComponent("sleeper_bridge.py")
+        try Data("""
+        import signal, time
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        time.sleep(120)
+        """.utf8).write(to: sleeperBridge)
+
+        let paths = ManagedLocationHelperPaths(
+            baseDirectory: root,
+            socketDirectory: root.appendingPathComponent("sock", isDirectory: true)
+        )
+        _ = try paths.prepare()
+        let controller = ManagedLocationHelperController(
+            paths: paths,
+            pythonPath: PythonPathResolver.managedPythonPath,
+            bridgePath: sleeperBridge.path
+        )
+        let start = Date()
+        do {
+            _ = try await controller.connectOrLaunch()
+            XCTFail("a helper that never comes up must time out")
+        } catch let error as ManagedLocationHelperController.ControllerError {
+            guard case .startupTimedOut = error else {
+                XCTFail("expected startupTimedOut, got \(error)")
+                return
+            }
+        }
+        XCTAssertLessThan(
+            Date().timeIntervalSince(start), 15.0,
+            "SIGTERM-ignoring helper was not killed within the bounded stop"
+        )
     }
 
     func testAdoptionRequiresMatchingProtocolAndFingerprints() throws {
@@ -1836,7 +2401,7 @@ final class ManagedLocationHelperStderrLogTests: XCTestCase {
     }
 
     @MainActor
-    func testTheControllerCapsTheStderrLogAtMostOncePerInterval() throws {
+    func testTheControllerCapsTheStderrLogAtMostOncePerInterval() async throws {
         let logURL = root.appendingPathComponent("Logs/location-helper-stderr.txt")
         let rotatedURL = URL(fileURLWithPath: logURL.path + ".1")
         let clock = TestClock(Date(timeIntervalSinceReferenceDate: 20_000))
@@ -1853,28 +2418,26 @@ final class ManagedLocationHelperStderrLogTests: XCTestCase {
         // Each tail is exactly the 12-byte cap.
         helper.write(Data("first-episode-old\nfirst-tail1\n".utf8))
 
-        controller.capStderrLogIfDue()
+        await controller.capStderrLogIfDue()
         XCTAssertEqual(try String(contentsOf: rotatedURL, encoding: .utf8), "first-tail1\n")
         XCTAssertEqual(try Data(contentsOf: logURL).count, 0)
 
         // Within the interval: the log may exceed the cap until the next due check.
         helper.write(Data("second-episode-old\nsecond-tail\n".utf8))
         clock.now += 30
-        controller.capStderrLogIfDue()
+        await controller.capStderrLogIfDue()
         XCTAssertEqual(try String(contentsOf: rotatedURL, encoding: .utf8), "first-tail1\n")
         XCTAssertGreaterThan(try Data(contentsOf: logURL).count, 12)
 
         clock.now += 31
-        controller.capStderrLogIfDue()
+        await controller.capStderrLogIfDue()
         XCTAssertEqual(try String(contentsOf: rotatedURL, encoding: .utf8), "second-tail\n")
         XCTAssertEqual(try Data(contentsOf: logURL).count, 0)
     }
 
     @MainActor
     func testRunningHelpersStderrLogIsCappedOnRefreshAndHealthProbeOncePerInterval() async throws {
-        guard FileManager.default.isExecutableFile(atPath: PythonPathResolver.managedPythonPath) else {
-            throw XCTSkip("Managed Python runtime is unavailable")
-        }
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let repositoryRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -1921,7 +2484,7 @@ final class ManagedLocationHelperStderrLogTests: XCTestCase {
             // caps it too, under the same interval.
             try appendOversizedEpisode("probe-tail")
             clock.now += 61
-            _ = await bridge.deviceConnectionStatus("00008130-000C5144019A0000", transport: .wifi)
+            _ = await bridge.deviceConnectionStatus("00000000-0000000000000003", transport: .wifi)
             XCTAssertTrue(try String(contentsOf: rotatedURL, encoding: .utf8).hasSuffix("probe-tail\n"))
         } catch {
             try? await controller.shutdown()
@@ -2374,41 +2937,6 @@ final class PersistentLocationBridgeEdgeCaseTests: XCTestCase {
 
 // MARK: - Performance Mode Integration Tests
 
-final class PerformanceModeTests: XCTestCase {
-
-    /// Test that DevLocationBridge has performance mode setting
-    func testPerformanceModePropertyExists() async {
-        let bridge = DevLocationBridge()
-        // Just verify the method exists and is callable
-        await bridge.setPerformanceMode(true)
-        await bridge.setPerformanceMode(false)
-        XCTAssertTrue(true, "Performance mode methods should be callable")
-    }
-
-    /// Test that setLocation accepts usePerformanceMode parameter
-    func testSetLocationAcceptsPerformanceMode() async {
-        // This test verifies the API signature exists
-        // Actual location setting would require a device
-        let bridge = DevLocationBridge()
-        let coordinate = LocationCoordinate(latitude: 37.785834, longitude: -122.406417)
-        let device = Device(id: "TEST-DEVICE-00008030-001234567890ABCD", displayName: "Test iPhone", connectionType: .usb)
-
-        // The method should exist with the usePerformanceMode parameter
-        // We can't actually call it without a real device, but the signature should compile
-        _ = { [bridge] in
-            Task {
-                do {
-                    try await bridge.setLocation(coordinate, for: device, priority: .normal, usePerformanceMode: true)
-                } catch {
-                    // Expected to fail without a real device
-                }
-            }
-        }
-
-        XCTAssertTrue(true, "setLocation should accept usePerformanceMode parameter")
-    }
-}
-
 // MARK: - Python Bridge Script Tests
 
 final class LocationBridgeScriptTests: XCTestCase {
@@ -2422,20 +2950,20 @@ final class LocationBridgeScriptTests: XCTestCase {
             .appendingPathComponent("scripts/location_bridge.py")
             .path
 
-        // Check if script exists (may be in workspace or bundle)
-        let scriptExists = FileManager.default.fileExists(atPath: workspacePath)
-
-        // In test environment, the script should be in the workspace
-        if !scriptExists {
-            // Not a failure if running in a different context
-            print("Note: Bridge script not found at \(workspacePath)")
-        }
-
-        XCTAssertTrue(true, "Script check completed")
+        // F-18: was `XCTAssertTrue(true)` — the script's presence is a real contract:
+        // the managed helper cannot launch without it.
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: workspacePath),
+            "scripts/location_bridge.py must exist at \(workspacePath)"
+        )
     }
 
     /// Test that the bridge script is valid Python
     func testBridgeScriptSyntax() throws {
+        // F-18: shells out to a real python3 — opt-in like every other python exec.
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled(
+            "Compiles the bridge script with a real Python interpreter."
+        )
         let workspacePath = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -2449,7 +2977,13 @@ final class LocationBridgeScriptTests: XCTestCase {
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-        process.arguments = ["-m", "py_compile", workspacePath]
+        // F-18: `py_compile` writes a .pyc into scripts/__pycache__ inside the repo.
+        // The compile() builtin checks syntax without writing any bytecode.
+        process.arguments = [
+            "-B", "-c",
+            "import sys; compile(open(sys.argv[1], encoding='utf-8').read(), sys.argv[1], 'exec')",
+            workspacePath,
+        ]
 
         let pipe = Pipe()
         process.standardError = pipe
@@ -2466,6 +3000,7 @@ final class LocationBridgeScriptTests: XCTestCase {
     }
 
     func testBridgeLoadsManagedPymobiledeviceAPI() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let script = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -2481,13 +3016,14 @@ assert module.DeviceConnection()._lazy_import()
 """
         let process = Process()
         process.executableURL = URL(fileURLWithPath: PythonPathResolver.managedPythonPath)
-        process.arguments = ["-c", code]
+        process.arguments = ["-B", "-c", code] // -B: no __pycache__ into the repo (F-18)
         try process.run()
         process.waitUntilExit()
         XCTAssertEqual(process.terminationStatus, 0)
     }
 
     func testBridgeUsesAsyncPymobiledeviceLifecycle() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let script = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -2505,7 +3041,7 @@ assert inspect.iscoroutinefunction(module.DeviceConnection.close_all)
 """
         let process = Process()
         process.executableURL = URL(fileURLWithPath: PythonPathResolver.managedPythonPath)
-        process.arguments = ["-c", code]
+        process.arguments = ["-B", "-c", code] // -B: no __pycache__ into the repo (F-18)
         try process.run()
         process.waitUntilExit()
         XCTAssertEqual(process.terminationStatus, 0)
@@ -2524,6 +3060,7 @@ assert inspect.iscoroutinefunction(module.DeviceConnection.close_all)
     }
 
     func testNonObjectRequestsPreserveBridgeProtocolSession() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let script = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -2582,10 +3119,15 @@ assert not result.stderr, result.stderr
         }
         let invalidation = String(source[start..<end])
         XCTAssertTrue(invalidation.contains("try:\n            await cached[\"stack\"].aclose()"))
-        XCTAssertTrue(invalidation.contains("except Exception:\n            pass"))
+        // P0-2: a close failure is still contained (never raised), and is now recorded as
+        // an unconfirmed close the caller must report instead of reusing the connection.
+        XCTAssertTrue(invalidation.contains("except Exception:\n            confirmed = False"))
+        XCTAssertTrue(invalidation.contains("return confirmed"))
+        XCTAssertFalse(invalidation.contains("raise"))
     }
 
     func testPythonCacheInvalidationRebuildsService() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let script = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -2648,6 +3190,7 @@ asyncio.run(verify())
     }
 
     func testPythonAcknowledgementReportsExplicitUsbmuxChannel() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let script = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -2699,6 +3242,7 @@ asyncio.run(verify())
     }
 
     func testPythonAcknowledgementReportsNativeFallbackChannel() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let script = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -2772,7 +3316,7 @@ asyncio.run(verify())
                 assert "FutureTunnel" in result["error"]
             else:
                 assert result["actual_channel"] == expected
-                assert result["endpoint_class"] == "remoteServiceDiscovery"
+                assert result["endpoint_class"] == "remoteServiceDiscovery" and result["physical_transport"] == "unknown", result  # R-11: lane transport is never measured
             await connection.close_all()
 
         async def verify():
@@ -2796,11 +3340,12 @@ asyncio.run(verify())
     /// RSD endpoint supplied by Swift, proves DVT answers before reporting a
     /// connection, and reports the connection's live state honestly.
     func testPythonHelperOwnsTheOnlyDeviceConnection() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let script = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("scripts/location_bridge.py").path
         let code = """
-        import asyncio, importlib.util
+        import asyncio, importlib.util, types
         spec = importlib.util.spec_from_file_location("bridge", r"\(script)")
         bridge = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(bridge)
@@ -2818,11 +3363,17 @@ asyncio.run(verify())
                 calls.append(("ls", path))
                 if ls_error: raise ls_error
                 return ["/usr", "/bin"]
+        # The transport pin asks the tunnel module's create_using_usbmux for the
+        # device during the open; the fake tunnel answers it like upstream does.
+        async def pin_lockdown(serial=None, autopair=True, **kwargs): return object()
+        usermod = types.SimpleNamespace(create_using_usbmux=pin_lockdown)
         class Tunnel:
             def __init__(self, **kwargs):
                 calls.append(("userspace", kwargs))
+                self.serial = kwargs.get("serial")
             async def aopen(self):
                 await asyncio.sleep(0.05)  # widen the race window
+                await usermod.create_using_usbmux(serial=self.serial, autopair=True)
                 return object()
             async def aclose(self): calls.append(("aclose",))
         def forbidden_rsd(endpoint):
@@ -2832,6 +3383,7 @@ asyncio.run(verify())
             c = bridge.DeviceConnection()
             c._initialized = True
             c._userspace_tunnel_factory = Tunnel
+            c._userspace_tunnel_module = usermod
             c._rsd_module = forbidden_rsd
             c._dvt_module = lambda provider: Context()
             c._location_module = lambda dvt: Location()
@@ -2852,11 +3404,12 @@ asyncio.run(verify())
                 "request_id": "r", "session_generation": 0}) == (True, "")
 
             c = make_connection()
-            # Concurrent connect + set open exactly one tunnel (one per process),
-            # even when they carry different transport hints.
+            # Concurrent connect + set for the same transport open exactly one tunnel
+            # (one per process). A different transport is never served by the same
+            # connection (P0-2; Tests/python/test_location_bridge_transport_switch.py).
             connected, applied = await asyncio.gather(
                 bridge.process_command(c, {"cmd": "connect_device", "udid": "dev",
-                    "connection_type": "USB"}),
+                    "connection_type": "Network"}),
                 c.set_location(36.3, -86.6, "dev", rsd_address="fdc9::1",
                     rsd_port=55817, connection_type="Network"),
             )
@@ -2873,9 +3426,12 @@ asyncio.run(verify())
 
             status = await bridge.process_command(c, {"cmd": "connection_status",
                 "udid": "dev", "connection_type": "Network"})
+            # P0-1: the reply names the measured transport; the fake tunnel's usbmux
+            # lockdown reports none, so it is unknown, never the requested hint.
             assert status == {"success": True, "connected": True,
                 "actual_channel": "userspaceRSD",
-                "endpoint_class": "remoteServiceDiscovery"}, status
+                "endpoint_class": "remoteServiceDiscovery",
+                "physical_transport": "unknown"}, status
 
             # A dead connection is reported as not connected and torn down.
             ls_error = ConnectionResetError("tunnel gone")
@@ -2920,6 +3476,7 @@ asyncio.run(verify())
     /// can wait for the phone, and a lane's own failure must never be hidden behind
     /// the next lane's (the GUI showed only the last lane's usbmux error).
     func testPythonHelperReportsDeviceNotVisibleAndEveryLanesError() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let script = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("scripts/location_bridge.py").path
@@ -2939,9 +3496,16 @@ asyncio.run(verify())
             async def __aexit__(self, *args): pass
         class Info(Context):
             async def ls(self, path): return ["/usr"]
+        # The transport pin asks the tunnel module's create_using_usbmux for the
+        # device before the tunnel's own open verdict; keep that provider silent so
+        # each lane's raiser stays the error the walk reports.
+        async def pin_lockdown(serial=None, autopair=True, **kwargs): return object()
+        usermod = types.SimpleNamespace(create_using_usbmux=pin_lockdown)
         class Userspace:
-            def __init__(self, **kwargs): pass
-            async def aopen(self): raiser("userspace"); return object()
+            def __init__(self, **kwargs): self.serial = kwargs.get("serial")
+            async def aopen(self):
+                await usermod.create_using_usbmux(serial=self.serial, autopair=True)
+                raiser("userspace"); return object()
             async def aclose(self): pass
         async def lockdown(**kwargs): raiser("usbmux"); return object()
         class Preferred:
@@ -2961,7 +3525,7 @@ asyncio.run(verify())
             c._lockdown_usb = lockdown
             c._preferred_tunnel_factory = Preferred
             c._mobdev2_lockdowns = mobdev2_lockdowns
-            c._userspace_tunnel_module = types.SimpleNamespace(create_using_usbmux=lockdown)
+            c._userspace_tunnel_module = usermod
             c._dvt_module = lambda provider: Context()
             c._location_module = lambda dvt: Context()
             c._device_info_module = lambda dvt: Info()
@@ -3027,6 +3591,7 @@ asyncio.run(verify())
     /// never outlive the open (success, failure, cancellation), never leak into a
     /// concurrent open of another device, and must close the lockdown it found.
     func testPythonHelperOpensMobdev2LaneWhenUsbmuxSeesNoDevice() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let code = mobdev2LaneFixture() + """
 
         async def verify():
@@ -3037,7 +3602,7 @@ asyncio.run(verify())
             assert result["success"] is True and result["actual_channel"] == "mobdev2RSD", result
             assert result["endpoint_class"] == "remoteServiceDiscovery", result
             assert usermod.create_using_usbmux is ORIGINAL, "global restored after success"
-            assert ("dev", False) in seen, seen
+            assert ("dev", "mobdev2") in seen, seen
             lane_lockdown = lockdowns[-1]
             assert lane_lockdown.closed == 0, "the open connection keeps its lockdown"
             moved = await bridge.process_command(c, {"cmd": "set_location", "lat": 1.0,
@@ -3091,7 +3656,7 @@ asyncio.run(verify())
             r1, r2 = await asyncio.gather(first, second)
             await c.close_all()
             assert r1["actual_channel"] == "mobdev2RSD" and r2["actual_channel"] == "userspaceRSD", (r1, r2)
-            assert ("other", True) in seen and ("other", False) not in seen, seen
+            assert ("other", "pin") in seen and ("other", "mobdev2") not in seen, seen
             state["hold"] = None
             usbmux_visible.discard("other")
 
@@ -3125,6 +3690,7 @@ asyncio.run(verify())
     /// reason ends Start at once. The lane must also notice when pymobiledevice3 no
     /// longer reads the global it swaps, and must refuse unpaired lockdowns.
     func testPythonHelperMobdev2LaneVerdictKeepsWaitingOnlyOnTransportFailures() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let code = mobdev2LaneFixture() + """
 
         problems = []
@@ -3307,6 +3873,7 @@ asyncio.run(verify())
     /// USB must never cross to Wi-Fi: with lanes 1-3 absent, lane 4 is not attempted
     /// and the phone is reported not visible. Network and no transport hint still run it.
     func testPythonHelperMobdev2LaneNeverRunsForAUsbRequest() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let code = mobdev2LaneFixture() + """
 
         async def verify():
@@ -3316,11 +3883,11 @@ asyncio.run(verify())
             await c.close_all()
             assert result["success"] is False and result["reason"] == "device_not_visible", result
             assert not browse_calls, browse_calls
-            assert ("dev", False) not in seen, seen
+            assert ("dev", "mobdev2") not in seen, seen
             assert "mobdev2" not in result["error"], result
             # The remote pairing lane reaches the phone over Wi-Fi too: never for USB.
             rp_records["dev"] = {"peer_alt_irk": b"k" * 16}
-            rp_adverts["dev"] = ["192.168.0.177"]
+            rp_adverts["dev"] = ["192.0.2.177"]
             c = make_connection()
             result = await connect(c, connection_type="USB")
             await c.close_all()
@@ -3330,8 +3897,11 @@ asyncio.run(verify())
             rp_records.clear()
             rp_adverts.clear()
             for text in ("userspace tunnel: DeviceNotFoundError", "usbmux direct: DeviceNotFoundError",
-                         "preferred RSD: DeviceNotFoundError"):
+                         "preferred RSD: LaneUnsupportedError"):
                 assert text in result["error"], result
+            # Lane 3 cannot prove USB transport, so for a USB request it reports itself
+            # unsupported rather than risk a Wi-Fi/native fallback.
+            assert "cannot guarantee USB transport" in result["error"], result
 
             for hint in ("Network", None):
                 c = make_connection()
@@ -3351,6 +3921,7 @@ asyncio.run(verify())
     /// usbmuxd (proven live read-only). Lane 5 runs before mobdev2, picks one advertised
     /// address, closes the rest, and swaps the tunnel module's provider for one open only.
     func testPythonHelperOpensRemotePairingLaneWhenUsbmuxSeesNoDevice() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let code = mobdev2LaneFixture() + """
 
         GOOD = {"peer_alt_irk": b"k" * 16, "private_key": b"x" * 32}
@@ -3368,8 +3939,8 @@ asyncio.run(verify())
             pick = bridge.DeviceConnection._preferred_remote_pairing_service
             def hosts(*names): return [types.SimpleNamespace(hostname=name) for name in names]
             for names, expected in [
-                (("fe80::1%anri0", "169.254.10.2", "fe80::2%en7", "192.168.0.177"), "192.168.0.177"),
-                (("fe80::1%anri0", "169.254.10.2", "10.0.0.5", "192.168.0.177"), "10.0.0.5"),
+                (("fe80::1%anri0", "169.254.10.2", "fe80::2%en7", "192.0.2.177"), "192.0.2.177"),
+                (("fe80::1%anri0", "169.254.10.2", "198.51.100.5", "192.0.2.177"), "198.51.100.5"),
                 (("fe80::1%anri0", "169.254.10.2"), "169.254.10.2"),
                 (("fe80::1%en0", "2001:db8::1"), "fe80::1%en0"),
                 (("not-an-address", "fe80::1%en0"), "not-an-address"),
@@ -3383,7 +3954,7 @@ asyncio.run(verify())
             # Wi-Fi one; the others are closed at once; mobdev2 is never browsed.
             reset()
             rp_records["dev"] = GOOD
-            rp_adverts["dev"] = ["fe80::1%anri0", "169.254.10.2", "fe80::2%en7", "192.168.0.177"]
+            rp_adverts["dev"] = ["fe80::1%anri0", "169.254.10.2", "fe80::2%en7", "192.0.2.177"]
             mobdev2_visible.add("dev")
             c = make_connection()
             result = await connect(c)
@@ -3395,7 +3966,7 @@ asyncio.run(verify())
                 "a mobdev2 lockdown discovered at the same time is closed"
             assert rp_calls == [{"udid": "dev", "bonjour_timeout": bridge.REMOTE_PAIRING_BROWSE_SLICE_SECONDS}], rp_calls
             chosen = providers[-1]
-            assert chosen.source == "remotepairing" and chosen.hostname == "192.168.0.177", chosen
+            assert chosen.source == "remotepairing" and chosen.hostname == "192.0.2.177", chosen
             assert chosen.closed == 0, "the open connection keeps its service"
             assert all(s.closed >= 1 for s in rp_services if s is not chosen), [(s.hostname, s.closed) for s in rp_services]
             assert_restored("after success")
@@ -3411,7 +3982,7 @@ asyncio.run(verify())
             # No transport hint also runs the lane.
             reset()
             rp_records["dev"] = GOOD
-            rp_adverts["dev"] = ["192.168.0.177"]
+            rp_adverts["dev"] = ["192.0.2.177"]
             c = make_connection()
             result = await connect(c, connection_type=None)
             await c.close_all()
@@ -3421,7 +3992,7 @@ asyncio.run(verify())
             # real failure; every service closed; the provider restored.
             reset()
             rp_records["dev"] = GOOD
-            rp_adverts["dev"] = ["fe80::1%anri0", "192.168.0.177"]
+            rp_adverts["dev"] = ["fe80::1%anri0", "192.0.2.177"]
             state["tunnel_error"] = UserspaceTunnelUnavailableError("CoreDeviceProxy refused")
             c = make_connection()
             result = await connect(c)
@@ -3435,7 +4006,7 @@ asyncio.run(verify())
             # (c) Cancellation mid-open restores the provider and closes every service.
             reset()
             rp_records["dev"] = GOOD
-            rp_adverts["dev"] = ["fe80::1%anri0", "192.168.0.177"]
+            rp_adverts["dev"] = ["fe80::1%anri0", "192.0.2.177"]
             state["hold"], state["entered"] = asyncio.Event(), asyncio.Event()
             c = make_connection()
             task = asyncio.create_task(connect(c))
@@ -3472,7 +4043,7 @@ asyncio.run(verify())
             # (d) The swap never leaks into a concurrent open of another device.
             reset()
             rp_records["dev"] = GOOD
-            rp_adverts["dev"] = ["192.168.0.177"]
+            rp_adverts["dev"] = ["192.0.2.177"]
             usbmux_visible.add("other")
             state["hold"], state["entered"] = asyncio.Event(), asyncio.Event()
             c = make_connection()
@@ -3494,7 +4065,7 @@ asyncio.run(verify())
             for mode in ("ignores-global", "ignores-global-returns"):
                 reset()
                 rp_records["dev"] = GOOD
-                rp_adverts["dev"] = ["192.168.0.177"]
+                rp_adverts["dev"] = ["192.0.2.177"]
                 state["upstream"], state["usbmux_now"] = mode, set()
                 closed_before = state["aclosed"]
                 c = make_connection()
@@ -3517,7 +4088,7 @@ asyncio.run(verify())
             # guard) is upstream's verdict, re-raised as is.
             reset()
             rp_records["dev"] = GOOD
-            rp_adverts["dev"] = ["192.168.0.177"]
+            rp_adverts["dev"] = ["192.0.2.177"]
             state["pre_provider_error"] = PyMobileDevice3Exception(
                 "A userspace tunnel is already active in this process; only one userspace tunnel per "
                 "process is supported.")
@@ -3536,7 +4107,7 @@ asyncio.run(verify())
             for broken in ("services", "records", "module"):
                 reset()
                 rp_records["dev"] = GOOD
-                rp_adverts["dev"] = ["192.168.0.177"]
+                rp_adverts["dev"] = ["192.0.2.177"]
                 mobdev2_visible.add("dev")
                 c = make_connection()
                 if broken == "services":
@@ -3577,6 +4148,7 @@ asyncio.run(verify())
     /// missing or pre-altIRK record is its own class telling the user to refresh it over
     /// the cable; it looked at nothing, so it neither starts nor ends the wait.
     func testPythonHelperRemotePairingLaneVerdicts() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let code = mobdev2LaneFixture() + """
 
         import time
@@ -3676,7 +4248,7 @@ asyncio.run(verify())
                           ConnectionTerminatedError("TLS handshake reset"), ConnectionFailedError("could not connect")):
                 reset()
                 rp_records["dev"] = GOOD
-                rp_adverts["dev"] = ["192.168.0.177", "fe80::1%en0"]
+                rp_adverts["dev"] = ["192.0.2.177", "fe80::1%en0"]
                 state["tunnel_error"] = error
                 result = await attempt()
                 name = type(error).__name__
@@ -3691,7 +4263,7 @@ asyncio.run(verify())
             try:
                 reset()
                 rp_records["dev"] = GOOD
-                rp_adverts["dev"] = ["192.168.0.177", "fe80::1%en0"]
+                rp_adverts["dev"] = ["192.0.2.177", "fe80::1%en0"]
                 state["hold"], state["entered"] = asyncio.Event(), asyncio.Event()
                 result = await attempt()
                 check("outer timeout keeps waiting", result.get("reason") == "device_not_visible", result)
@@ -3721,7 +4293,7 @@ asyncio.run(verify())
                 for mobdev2_answers in (True, False):
                     reset()
                     rp_records["dev"] = GOOD
-                    rp_adverts["dev"] = ["192.168.0.177"]
+                    rp_adverts["dev"] = ["192.0.2.177"]
                     rp_state["browse_hold"], rp_state["browse_entered"] = asyncio.Event(), asyncio.Event()
                     if mobdev2_answers:
                         mobdev2_visible.add("dev")
@@ -3771,6 +4343,7 @@ asyncio.run(verify())
     /// both find the phone, remote pairing is used (the lane order), and the unused mobdev2
     /// lockdown is closed.
     func testPythonHelperWiFiLanesRetryNewAdvertsAndDiscoverConcurrently() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let code = mobdev2LaneFixture() + """
 
         GOOD = {"peer_alt_irk": b"k" * 16, "private_key": b"x" * 32}
@@ -3838,10 +4411,10 @@ asyncio.run(verify())
             # new address during the window: tried again, connected over remote pairing.
             reset()
             rp_records["dev"] = GOOD
-            live_adverts[:] = [{"name": "X", "host": "192.168.0.10", "ok": False}]
+            live_adverts[:] = [{"name": "X", "host": "192.0.2.10", "ok": False}]
             c = make()
             def readvertise():
-                live_adverts[:] = [{"name": "X", "host": "192.168.0.11", "ok": True}]
+                live_adverts[:] = [{"name": "X", "host": "192.0.2.11", "ok": True}]
             mover = asyncio.ensure_future(later(0.3, readvertise))
             result, elapsed, _ = await timed_connect(c)
             await mover
@@ -3854,10 +4427,10 @@ asyncio.run(verify())
             # A new instance name appearing during the window is tried too.
             reset()
             rp_records["dev"] = GOOD
-            live_adverts[:] = [{"name": "X", "host": "192.168.0.10", "ok": False}]
+            live_adverts[:] = [{"name": "X", "host": "192.0.2.10", "ok": False}]
             c = make()
             def new_instance():
-                live_adverts[:] = [{"name": "Y", "host": "192.168.0.12", "ok": True}]
+                live_adverts[:] = [{"name": "Y", "host": "192.0.2.12", "ok": True}]
             mover = asyncio.ensure_future(later(0.3, new_instance))
             result, _, _ = await timed_connect(c)
             await mover
@@ -3898,7 +4471,7 @@ asyncio.run(verify())
             live_adverts[:] = []
             c = make(mobdev2_delay=0.0, mobdev2_found=True)
             def phone_answers():
-                live_adverts[:] = [{"name": "X", "host": "192.168.0.11", "ok": True}]
+                live_adverts[:] = [{"name": "X", "host": "192.0.2.11", "ok": True}]
             mover = asyncio.ensure_future(later(0.15, phone_answers))
             result, _, _ = await timed_connect(c)
             await mover
@@ -3914,7 +4487,7 @@ asyncio.run(verify())
             # meanwhile is used.
             reset()
             rp_records["dev"] = GOOD
-            live_adverts[:] = [{"name": "X", "host": "192.168.0.11", "ok": True}]
+            live_adverts[:] = [{"name": "X", "host": "192.0.2.11", "ok": True}]
             c = make(mobdev2_delay=0.0, mobdev2_found=True)
             class RemotePairingTunnelFails(Userspace):
                 async def aopen(self):
@@ -3968,6 +4541,7 @@ asyncio.run(verify())
     /// none can and the refusals are EHOSTUNREACH/EPERM, `connect_device` says so with the
     /// typed code `local_network_blocked` next to the usual text.
     func testPythonHelperReportsATypedLocalNetworkBlock() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let code = mobdev2LaneFixture() + """
 
         import errno
@@ -4069,6 +4643,7 @@ asyncio.run(verify())
     /// The local network probe is upstream's (`pymobiledevice3.bonjour`); the managed
     /// runtime must provide it and the helper must wire exactly those functions.
     func testManagedRuntimeProvidesTheLocalNetworkProbe() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let script = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("scripts/location_bridge.py").path
@@ -4091,6 +4666,7 @@ asyncio.run(verify())
     /// rolling-latest policy; the managed runtime must have them and the helper must
     /// wire exactly those objects.
     func testManagedRuntimeProvidesRemotePairingLaneAPI() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let script = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("scripts/location_bridge.py").path
@@ -4230,9 +4806,22 @@ asyncio.run(verify())
             def __init__(self, serial=None, autopair=True, remotepairing_fallback=True):
                 self.serial, self.remotepairing_fallback = serial, remotepairing_fallback
             async def aopen(self):
-                swapped = (usermod.create_using_usbmux is not ORIGINAL
+                # Lane 1 pins an explicit transport by swapping create_using_usbmux for
+                # the duration of its own open; that is the lane's own business, not a
+                # foreign swap. Only the mobdev2 swap (or a swapped provider, which is
+                # what the remote pairing lane does) counts as "swapped" here: the hang
+                # and pre-provider-error fakes model lane-1 wedging, which a pin does
+                # not prevent.
+                installed = usermod.create_using_usbmux
+                if installed is ORIGINAL:
+                    swap_kind = "original"
+                elif getattr(installed, "__name__", "") == "transport_only_usbmux":
+                    swap_kind = "pin"
+                else:
+                    swap_kind = "mobdev2"
+                swapped = (swap_kind == "mobdev2"
                            or usermod._create_no_root_tunnel_provider is not ORIGINAL_PROVIDER)
-                seen.append((self.serial, usermod.create_using_usbmux is ORIGINAL))
+                seen.append((self.serial, swap_kind))
                 if state["userspace_hold"] is not None and not swapped:
                     # Lane 1 hangs (for example a wedged lifecycle lock in the helper).
                     await state["userspace_hold"].wait()
@@ -4302,6 +4891,7 @@ asyncio.run(verify())
     /// over the provider DVT runs over (every lane), never open a connection, and a DDI
     /// failure never closes the device connection.
     func testPythonHelperDiskImageCommandsUseTheHeldConnection() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let code = mobdev2LaneFixture() + """
 
         import threading
@@ -4373,7 +4963,7 @@ asyncio.run(verify())
             async def lane_remote_pairing(c):
                 usbmux_visible.discard("dev")
                 rp_records["dev"] = {"peer_alt_irk": b"irk"}
-                rp_adverts["dev"] = ["192.168.0.177"]
+                rp_adverts["dev"] = ["192.0.2.177"]
             async def lane_mobdev2(c):
                 usbmux_visible.discard("dev")
                 rp_records.pop("dev", None)
@@ -4504,6 +5094,7 @@ asyncio.run(verify())
     /// download running in a worker thread, and the next attempt started a second download
     /// into the same cache at the same time.
     func testPythonHelperDiskImageMountQueueAndSharedDownload() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let code = mobdev2LaneFixture() + """
 
         import threading, time
@@ -4623,6 +5214,7 @@ asyncio.run(verify())
     /// rolling-latest policy; the managed runtime must have them and the helper must wire
     /// exactly those objects.
     func testManagedRuntimeProvidesDiskImageAPI() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let script = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("scripts/location_bridge.py").path
@@ -4691,6 +5283,7 @@ asyncio.run(verify())
     /// module-global `create_using_usbmux` lookup. The managed runtime must have both,
     /// and the helper must wire exactly those objects.
     func testManagedRuntimeProvidesMobdev2LaneAPI() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let script = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("scripts/location_bridge.py").path
@@ -4742,11 +5335,12 @@ asyncio.run(verify())
     /// gone, a probe that merely times out must not destroy a live connection, and
     /// a failure must close only the connection it happened on.
     func testPythonHelperKeepsConnectionTruthHonest() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let script = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("scripts/location_bridge.py").path
         let code = """
-        import asyncio, importlib.util, json, os, tempfile
+        import asyncio, importlib.util, json, os, tempfile, types
         spec = importlib.util.spec_from_file_location("bridge", r"\(script)")
         bridge = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(bridge)
@@ -4768,15 +5362,24 @@ asyncio.run(verify())
                     await asyncio.sleep(5)
                 if ls_mode == "dead": raise ConnectionResetError("tunnel gone")
                 return ["/usr"]
+        # The transport pin asks the tunnel module's create_using_usbmux for the
+        # device during the open; the fake tunnel answers it like upstream does.
+        async def pin_lockdown(serial=None, autopair=True, **kwargs): return object()
+        usermod = types.SimpleNamespace(create_using_usbmux=pin_lockdown)
         class Tunnel:
-            def __init__(self, **kwargs): calls.append(("open",))
-            async def aopen(self): return object()
+            def __init__(self, **kwargs):
+                calls.append(("open",))
+                self.serial = kwargs.get("serial")
+            async def aopen(self):
+                await usermod.create_using_usbmux(serial=self.serial, autopair=True)
+                return object()
             async def aclose(self): calls.append(("aclose",))
 
         def make_connection():
             c = bridge.DeviceConnection()
             c._initialized = True
             c._userspace_tunnel_factory = Tunnel
+            c._userspace_tunnel_module = usermod
             c._dvt_module = lambda provider: Context()
             c._location_module = lambda dvt: Location()
             c._device_info_module = lambda dvt: Info()
@@ -4860,6 +5463,7 @@ asyncio.run(verify())
     }
 
     func testPythonCommandLoopPropagatesConnectionType() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let script = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("scripts/location_bridge.py").path
@@ -4890,6 +5494,7 @@ asyncio.run(verify())
     }
 
     func testHelperRecordTracksAcknowledgedSessionWithoutRawDeviceIdentity() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let script = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("scripts/location_bridge.py").path
@@ -4933,7 +5538,10 @@ asyncio.run(verify())
             assert session["device_id_sha256"]
             assert session["request_id"] == "set-request"
             assert session["session_generation"] == 7
-            assert session["physical_transport"] == "USB"
+            # P0-1: the record keeps the measured transport (nothing measured here) apart
+            # from the transport the request asked for.
+            assert session["physical_transport"] == "unknown"
+            assert session["requested_transport"] == "USB"
             assert session["actual_channel"] == "native_rsd"
             assert session["endpoint_class"] == "remote_service_discovery"
             assert session["coordinate"] == {"latitude": 37.33182, "longitude": -122.03118}
@@ -4943,7 +5551,8 @@ asyncio.run(verify())
             assert set_result["request_id"] == "set-request"
             assert set_result["session_generation"] == 7
             assert set_result["success"] is True
-            assert set_result["physical_transport"] == "USB"
+            assert set_result["physical_transport"] == "unknown"
+            assert set_result["requested_transport"] == "USB"
             assert set_result["actual_channel"] == "native_rsd"
             assert set_result["endpoint_class"] == "remote_service_discovery"
             assert set_result["device_id_sha256"] == session["device_id_sha256"]
@@ -4970,6 +5579,7 @@ asyncio.run(verify())
     }
 
     func testHelperOwnershipRecordFailureDoesNotImplicitlyClearLocation() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let script = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("scripts/location_bridge.py").path
@@ -4982,6 +5592,9 @@ asyncio.run(verify())
         class FakeConnection:
             def __init__(self):
                 self.clear_calls = 0
+                self._command_lock = asyncio.Lock()
+            def command_lock(self, udid):
+                return self._command_lock
             async def set_location(self, *args, **kwargs):
                 return {
                     "success": True,
@@ -5044,6 +5657,7 @@ asyncio.run(verify())
     }
 
     func testManagedHelperSurvivesClientDisconnectAndRequiresExplicitShutdown() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let script = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("scripts/location_bridge.py").path
@@ -5120,10 +5734,816 @@ asyncio.run(verify())
         process.waitUntilExit()
         XCTAssertEqual(process.terminationStatus, 0)
     }
+
+    /// Shared fixture for the socket-server Python tests: module loader plus fake
+    /// per-device services whose set/clear critical sections are observable.
+    private func bridgeSocketFixture() -> String {
+        let script = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("scripts/location_bridge.py").path
+        return """
+        import asyncio, importlib.util, json, os, shutil, tempfile, time
+        spec = importlib.util.spec_from_file_location("bridge", r"\(script)")
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+
+        def make_private_dir():
+            tmp = tempfile.mkdtemp(prefix="lhelper-")
+            os.chmod(tmp, 0o700)
+            return tmp
+
+        class FakeStack:
+            def __init__(self, log, name):
+                self.log, self.name, self.closed = log, name, False
+            async def aclose(self):
+                self.closed = True
+                self.log.append(("close", self.name, time.monotonic()))
+
+        class FakeLocation:
+            def __init__(self, log, name, delay=0.12):
+                self.log, self.name, self.delay = log, name, delay
+            async def set(self, lat, lng):
+                self.log.append(("set_enter", self.name, lat, time.monotonic()))
+                await asyncio.sleep(self.delay)
+                self.log.append(("set_exit", self.name, lat, time.monotonic()))
+            async def clear(self):
+                self.log.append(("clear_enter", self.name, time.monotonic()))
+                await asyncio.sleep(self.delay)
+                self.log.append(("clear_exit", self.name, time.monotonic()))
+
+        def seed_service(c, udid, log, delay=0.12):
+            key = c._cache_key(udid, None)
+            c._service_cache[key] = {
+                "stack": FakeStack(log, udid),
+                "provider": object(),
+                "dvt": object(),
+                "location": FakeLocation(log, udid, delay),
+                "channel": "testChannel",
+                "endpoint_class": "testClass",
+            }
+            return key
+
+        def overlaps(log, udid):
+            events = [e for e in log if e[1] == udid and e[0] in
+                      ("set_enter", "set_exit", "clear_enter", "clear_exit")]
+            depth = 0
+            for e in events:
+                if e[0].endswith("enter"):
+                    depth += 1
+                    if depth > 1:
+                        return True
+                else:
+                    depth -= 1
+            return False
+
+        async def socket_client(sock_path, payloads):
+            reader, writer = await asyncio.open_unix_connection(sock_path)
+            out = []
+            for payload in payloads:
+                writer.write((json.dumps(payload) + "\\n").encode())
+                await writer.drain()
+                line = await reader.readline()
+                out.append(json.loads(line.decode()))
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except Exception:
+                pass
+            return out
+
+        def req(cmd, udid, rid, token, **kw):
+            base = {"cmd": cmd, "udid": udid, "auth_token": token,
+                    "request_id": rid, "session_generation": 1}
+            base.update(kw)
+            return base
+
+        async def start_server(c, tmp, token="tok", hid="hid"):
+            sock_path = os.path.join(tmp, "h.sock")
+            rec = os.path.join(tmp, "helper.json")
+            bridge._shutdown_event = asyncio.Event()
+            bridge._shutdown_requested = False
+            server = asyncio.ensure_future(
+                bridge._serve_unix_socket(c, sock_path, token, rec, hid))
+            for _ in range(300):
+                if os.path.exists(sock_path):
+                    break
+                await asyncio.sleep(0.01)
+            assert os.path.exists(sock_path), "socket never appeared"
+            return server, sock_path, rec
+
+        async def stop_server(server):
+            bridge._shutdown_event.set()
+            await asyncio.wait_for(server, 5)
+        """
+    }
+
+    /// F-10: the socket server accepts clients concurrently; each device's
+    /// mutation + helper.json update must serialize per UDID so the durable
+    /// record never describes a state the device did not have.
+    func testPythonSocketCommandsSerializePerDevice() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
+        let code = bridgeSocketFixture() + """
+
+        async def verify():
+            tmp = make_private_dir()
+            try:
+                c = bridge.DeviceConnection()
+                c._initialized = True
+                log = []
+                seed_service(c, "devA", log)
+                seed_service(c, "devB", log)
+                async def reopen_lanes(udid, cache_key, connection_type,
+                                      failures=None, progress=None):
+                    seed_service(c, udid, log)
+                c._open_lanes = reopen_lanes
+                server, sock_path, rec = await start_server(c, tmp)
+                c.on_connection_closed = lambda udid: bridge._forget_device_sessions(rec, udid)
+
+                # set+set same udid from two clients: critical sections must not overlap
+                t1 = asyncio.ensure_future(socket_client(sock_path, [
+                    req("set_location", "devA", "s1", "tok", lat=1.0, lng=2.0)]))
+                t2 = asyncio.ensure_future(socket_client(sock_path, [
+                    req("set_location", "devA", "s2", "tok", lat=3.0, lng=4.0)]))
+                r1, r2 = await asyncio.gather(t1, t2)
+                assert r1[0]["success"] and r2[0]["success"], (r1, r2)
+                assert not overlaps(log, "devA"), f"devA ops overlapped: {log}"
+
+                record = json.load(open(rec))
+                results = record["recent_results"]
+                assert len(results) == 2, results
+                sessions = record["active_sessions"]
+                assert len(sessions) == 1, sessions
+                # record order must equal the order location.set actually ran
+                applied = [e for e in log if e[1] == "devA" and e[0] == "set_enter"]
+                recorded = [r["request_id"] for r in results]
+                first_applied = "s1" if applied[0][2] == 1.0 else "s2"
+                assert recorded[0] == first_applied, (recorded, applied)
+                last_applied = "s1" if applied[-1][2] == 1.0 else "s2"
+                final_coord = sessions[0]["coordinate"]
+                expect = {"s1": (1.0, 2.0), "s2": (3.0, 4.0)}[last_applied]
+                assert (final_coord["latitude"], final_coord["longitude"]) == expect
+
+                # set+clear same udid: final record must match the last applied op
+                log.clear()
+                t1 = asyncio.ensure_future(socket_client(sock_path, [
+                    req("set_location", "devA", "s3", "tok", lat=5.0, lng=6.0)]))
+                t2 = asyncio.ensure_future(socket_client(sock_path, [
+                    req("clear_location", "devA", "c1", "tok")]))
+                r1, r2 = await asyncio.gather(t1, t2)
+                assert r1[0]["success"] and r2[0]["success"], (r1, r2)
+                assert not overlaps(log, "devA"), f"devA set/clear overlapped: {log}"
+                record = json.load(open(rec))
+                ops = [e for e in log if e[1] == "devA" and e[0] in ("set_exit", "clear_exit")]
+                last_op = "set" if ops[-1][0] == "set_exit" else "clear"
+                assert bool(record["active_sessions"]) == (last_op == "set"), (record, log)
+
+                # disconnect+set same udid: exactly one consistent outcome
+                log.clear()
+                t1 = asyncio.ensure_future(socket_client(sock_path, [
+                    req("disconnect_device", "devA", "d1", "tok")]))
+                t2 = asyncio.ensure_future(socket_client(sock_path, [
+                    req("set_location", "devA", "s4", "tok", lat=7.0, lng=8.0)]))
+                r1, r2 = await asyncio.gather(t1, t2)
+                assert r1[0]["success"] and r2[0]["success"], (r1, r2)
+                record = json.load(open(rec))
+                sessions = record["active_sessions"]
+                assert len(sessions) <= 1, sessions
+                dev_events = [e for e in log if e[1] == "devA"]
+                last_kind = dev_events[-1][0] if dev_events else None
+                if last_kind == "close":
+                    assert not sessions, (record, log)
+                elif last_kind == "set_exit":
+                    assert len(sessions) == 1, (record, log)
+
+                # different udids may overlap: the lock is per-device, not global
+                log.clear()
+                seed_service(c, "devA", log)
+                seed_service(c, "devB", log)
+                t1 = asyncio.ensure_future(socket_client(sock_path, [
+                    req("set_location", "devA", "s5", "tok", lat=1.0, lng=1.0)]))
+                t2 = asyncio.ensure_future(socket_client(sock_path, [
+                    req("set_location", "devB", "s6", "tok", lat=2.0, lng=2.0)]))
+                await asyncio.gather(t1, t2)
+                evA = [e for e in log if e[1] == "devA"]
+                evB = [e for e in log if e[1] == "devB"]
+                assert evB[0][3] < evA[-1][3] or evA[0][3] < evB[-1][3], \\
+                    "expected overlap across udids"
+
+                await stop_server(server)
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)
+        asyncio.run(verify())
+        """
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: PythonPathResolver.managedPythonPath)
+        process.arguments = ["-B", "-c", code]
+        try process.run()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
+    }
+
+    /// F-20: an over-limit request line must produce an INVALID_REQUEST reply and
+    /// leave the helper serving, on both the socket and stdin paths.
+    func testPythonSocketRejectsOversizedRequestLine() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
+        let code = bridgeSocketFixture() + """
+
+        async def verify():
+            tmp = make_private_dir()
+            try:
+                c = bridge.DeviceConnection()
+                c._initialized = True
+                server, sock_path, rec = await start_server(c, tmp, token="tok-big")
+
+                reader, writer = await asyncio.open_unix_connection(sock_path)
+                writer.write(b"x" * (70 * 1024) + b"\\n")
+                await writer.drain()
+                line = await asyncio.wait_for(reader.readline(), 5)
+                resp = json.loads(line.decode())
+                assert resp["success"] is False and resp["code"] == "INVALID_REQUEST", resp
+                # the helper still serves: a normal ping succeeds afterwards
+                writer.write((json.dumps({"cmd": "ping", "auth_token": "tok-big",
+                                          "request_id": "p1", "session_generation": 1})
+                              + "\\n").encode())
+                await writer.drain()
+                line = await asyncio.wait_for(reader.readline(), 5)
+                resp = json.loads(line.decode())
+                assert resp["success"] is True, resp
+                writer.close()
+                await stop_server(server)
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)
+        asyncio.run(verify())
+        """
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: PythonPathResolver.managedPythonPath)
+        process.arguments = ["-B", "-c", code]
+        try process.run()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
+    }
+
+    /// F-20: two helpers sharing one socket/record path — the first to exit must
+    /// not delete the successor's live helper.json or socket.
+    func testPythonHelperCollidingStartupKeepsSuccessorArtifacts() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
+        let script = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("scripts/location_bridge.py").path
+        let code = """
+        import json, os, pathlib, shutil, subprocess, sys, tempfile, time
+
+        def verify():
+            directory = tempfile.mkdtemp(prefix="lhelper-")
+            os.chmod(directory, 0o700)
+            try:
+                socket_path = os.path.join(directory, "h.sock")
+                token_path = os.path.join(directory, "token")
+                record_path = os.path.join(directory, "helper.json")
+                token = "tok-collide"
+                pathlib.Path(token_path).write_text(token)
+                os.chmod(token_path, 0o600)
+
+                def spawn():
+                    return subprocess.Popen(
+                        [sys.executable, "-B", r"\(script)",
+                         "--socket", socket_path, "--token-file", token_path,
+                         "--record-file", record_path],
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+                a = spawn()
+                try:
+                    for _ in range(300):
+                        if os.path.exists(record_path):
+                            break
+                        time.sleep(0.02)
+                    assert os.path.exists(record_path), "helper A never wrote record"
+                    assert json.loads(pathlib.Path(record_path).read_text())["pid"] == a.pid
+
+                    b = spawn()
+                    try:
+                        # B publishes its own record before binding its socket.
+                        for _ in range(300):
+                            try:
+                                rec = json.loads(pathlib.Path(record_path).read_text())
+                                if rec["pid"] == b.pid:
+                                    break
+                            except Exception:
+                                pass
+                            time.sleep(0.02)
+                        else:
+                            raise AssertionError("helper B never published its record")
+                        assert os.path.exists(socket_path), "B's socket missing"
+
+                        # A exits gracefully; its cleanup must spare B's files.
+                        a.terminate()
+                        a.wait(timeout=10)
+                        time.sleep(0.3)
+                        assert os.path.exists(record_path), "A deleted B's helper.json"
+                        rec_now = json.loads(pathlib.Path(record_path).read_text())
+                        assert rec_now["pid"] == b.pid, rec_now
+                        assert os.path.exists(socket_path), "A deleted B's socket"
+                        assert b.poll() is None, "B died"
+
+                        # B still serves authenticated pings on its socket. The probe
+                        # script is joined, not triple-quoted: this whole block is
+                        # itself a Swift multiline literal and cannot nest one.
+                        probe_code = chr(10).join([
+                            "import asyncio, json, sys",
+                            "async def go():",
+                            "    r, w = await asyncio.open_unix_connection(sys.argv[1])",
+                            "    w.write((json.dumps({'cmd':'ping','auth_token':sys.argv[2],",
+                            "                         'request_id':'x','session_generation':1})+chr(10)).encode())",
+                            "    await w.drain()",
+                            "    print((await r.readline()).decode().strip())",
+                            "asyncio.run(go())",
+                        ])
+                        probe = subprocess.run(
+                            [sys.executable, "-B", "-c", probe_code, socket_path, token],
+                            capture_output=True, text=True, timeout=10)
+                        assert '"success":true' in probe.stdout.replace(" ", ""), \\
+                            probe.stdout + probe.stderr
+                    finally:
+                        if b.poll() is None:
+                            b.terminate()
+                            try:
+                                b.wait(timeout=10)
+                            except subprocess.TimeoutExpired:
+                                b.kill()
+                                b.wait(timeout=5)
+                finally:
+                    if a.poll() is None:
+                        a.terminate()
+                        try:
+                            a.wait(timeout=10)
+                        except subprocess.TimeoutExpired:
+                            a.kill()
+                            a.wait(timeout=5)
+            finally:
+                shutil.rmtree(directory, ignore_errors=True)
+        verify()
+        """
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: PythonPathResolver.managedPythonPath)
+        process.arguments = ["-B", "-c", code]
+        try process.run()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
+    }
+
+    /// F-20: importing the bridge must not replace the importer's signal handlers;
+    /// registration belongs to main() only.
+    func testPythonImportPreservesProcessSignalHandlers() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
+        let script = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("scripts/location_bridge.py").path
+        let code = """
+        import importlib.util, signal
+        spec = importlib.util.spec_from_file_location("bridge", r"\(script)")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        assert signal.getsignal(signal.SIGTERM) == signal.SIG_DFL
+        assert signal.getsignal(signal.SIGINT) == signal.default_int_handler
+        assert callable(module._register_signal_handlers)
+        """
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: PythonPathResolver.managedPythonPath)
+        process.arguments = ["-B", "-c", code]
+        try process.run()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
+    }
+
+    /// F-20: an explicit connection_type pins the transport on every lane that can
+    /// serve it; lanes that cannot guarantee it fail explicitly, and Wi-Fi lanes
+    /// never run for a USB request.
+    func testPythonUSBTransportIsPinnedOnUserspaceLane() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
+        let script = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("scripts/location_bridge.py").path
+        let code = """
+        import asyncio, importlib.util, types
+        spec = importlib.util.spec_from_file_location("bridge", r"\(script)")
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        seen = {"types": [], "wifi_lanes": 0}
+
+        class Lockdown:
+            def __init__(self, udid):
+                self.udid, self.closed = udid, 0
+            async def close(self):
+                self.closed += 1
+
+        async def usbmux_lockdown(serial=None, autopair=True, **kwargs):
+            seen["types"].append(kwargs.get("connection_type"))
+            return Lockdown(serial)
+
+        async def no_root_provider(serial, autopair, remotepairing_fallback=True):
+            lockdown = await usermod.create_using_usbmux(serial=serial, autopair=autopair)
+            return lockdown, lockdown
+
+        usermod = types.SimpleNamespace(
+            create_using_usbmux=usbmux_lockdown,
+            _create_no_root_tunnel_provider=no_root_provider)
+
+        class Context:
+            async def __aenter__(self): return self
+            async def __aexit__(self, *args): pass
+
+        class Location(Context):
+            async def set(self, lat, lng): pass
+            async def clear(self): pass
+
+        class Userspace:
+            def __init__(self, serial=None, autopair=True, remotepairing_fallback=True):
+                self.serial = serial
+            async def aopen(self):
+                provider, _ = await usermod._create_no_root_tunnel_provider(
+                    self.serial, True, False)
+                return object()
+            async def aclose(self): pass
+
+        class UserspaceRsdTunnel:
+            pass
+
+        class Preferred:
+            def __init__(self, serial):
+                self.serial = serial
+                self._handle = UserspaceRsdTunnel()
+            async def aopen(self): return object()
+            async def aclose(self): pass
+
+        async def verify():
+            c = bridge.DeviceConnection()
+            c._initialized = True
+            c._userspace_tunnel_factory = Userspace
+            c._preferred_tunnel_factory = Preferred
+            c._userspace_tunnel_module = usermod
+            c._dvt_module = lambda provider: Context()
+            c._location_module = lambda dvt: Location()
+            c._device_info_module = lambda dvt: Context()
+
+            async def wifi_boom(*a, **k):
+                seen["wifi_lanes"] += 1
+                raise AssertionError("wifi lane ran for USB request")
+            c._remote_pairing_services = wifi_boom
+            c._remote_pair_records = lambda: iter(())
+            c._peer_alt_irk_key = "k"
+            c._mobdev2_lockdowns = wifi_boom
+
+            # explicit USB pins connection_type on the provider
+            dvt, loc, channel, ep = await c._open_userspace_tunnel_cli_exact("dev", "k1", "USB")
+            assert seen["types"] == ["USB"], seen
+            assert channel == "userspaceRSD"
+            await c._invalidate("k1")
+
+            # explicit Network pins Network
+            seen["types"].clear()
+            await c._open_userspace_tunnel_cli_exact("dev", "k2", "Network")
+            assert seen["types"] == ["Network"], seen
+            await c._invalidate("k2")
+
+            # no explicit transport: provider called without a pin
+            seen["types"].clear()
+            await c._open_userspace_tunnel_cli_exact("dev", "k3", None)
+            assert seen["types"] == [None], seen
+            await c._invalidate("k3")
+
+            # preferred RSD refuses USB explicitly but still serves Network
+            try:
+                await c._open_preferred_rsd("dev", "k4", "USB")
+            except bridge.LaneUnsupportedError as error:
+                assert "USB" in str(error)
+            else:
+                raise AssertionError("preferred RSD served a USB request")
+            await c._open_preferred_rsd("dev", "k5", "Network")
+            await c._invalidate("k5")
+
+            # full lane walk with USB: Wi-Fi lanes never consulted
+            def fail_factory(**kw):
+                raise bridge.DeviceNotFoundError("x")
+            c._userspace_tunnel_factory = fail_factory
+            async def fail_lockdown(**kw):
+                raise bridge.DeviceNotFoundError("x")
+            c._lockdown_usb = fail_lockdown
+            c._preferred_tunnel_factory = lambda serial: (_ for _ in ()).throw(
+                bridge.DeviceNotFoundError("x"))
+            failures = []
+            try:
+                await c._open_lanes("dev", "k6", "USB", failures)
+            except bridge.DeviceLanesUnavailable:
+                pass
+            else:
+                raise AssertionError("expected DeviceLanesUnavailable")
+            assert seen["wifi_lanes"] == 0, "wifi lane ran for USB"
+        asyncio.run(verify())
+        """
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: PythonPathResolver.managedPythonPath)
+        process.arguments = ["-B", "-c", code]
+        try process.run()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
+    }
+
+    /// F-20: lanes that monkey-patch private pymobiledevice3 symbols must probe
+    /// them first — a present-but-not-callable symbol is drift, reported as
+    /// LaneUnsupportedError instead of being patched blindly.
+    func testPythonLaneCapabilityProbesRejectNonCallableSymbols() throws {
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
+        let script = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("scripts/location_bridge.py").path
+        let code = """
+        import asyncio, importlib.util, types
+        spec = importlib.util.spec_from_file_location("bridge", r"\(script)")
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+
+        async def verify():
+            # mobdev2 discovery: non-callable create_using_usbmux -> LaneUnsupportedError
+            class Mod:
+                create_using_usbmux = "not-callable"
+                _create_no_root_tunnel_provider = "also-not"
+            c = bridge.DeviceConnection()
+            c._initialized = True
+            c._userspace_tunnel_module = Mod()
+            async def mobdev2_gen(**kw):
+                return
+                yield
+            c._mobdev2_lockdowns = mobdev2_gen
+            try:
+                await c._discover_mobdev2("dev")
+            except bridge.LaneUnsupportedError:
+                pass
+            else:
+                raise AssertionError("mobdev2 discovery accepted non-callable provider")
+
+            # remote pairing lane: non-callable provider factory -> LaneUnsupportedError
+            c._remote_pairing_services = lambda **kw: iter(())
+            c._remote_pair_records = lambda: iter(())
+            c._peer_alt_irk_key = "k"
+            try:
+                await c._open_remote_pairing("dev", "k")
+            except bridge.LaneUnsupportedError:
+                pass
+            else:
+                raise AssertionError("remote pairing accepted non-callable provider")
+
+            # transport pin with a missing provider -> LaneUnsupportedError
+            class Tunnel:
+                async def aopen(self):
+                    return object()
+            class EmptyMod:
+                pass
+            c2 = bridge.DeviceConnection()
+            c2._initialized = True
+            c2._userspace_tunnel_module = EmptyMod()
+            try:
+                await c2._aopen_userspace_transport_only(Tunnel(), "dev", "USB")
+            except bridge.LaneUnsupportedError:
+                pass
+            else:
+                raise AssertionError("transport pin accepted missing provider")
+        asyncio.run(verify())
+        """
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: PythonPathResolver.managedPythonPath)
+        process.arguments = ["-B", "-c", code]
+        try process.run()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
+    }
 }
 
 /// A settable clock for rate-limit tests.
 private final class TestClock {
     var now: Date
     init(_ now: Date) { self.now = now }
+}
+
+/// G5 Risk 1 (R1-T): every route that can launch the location helper refuses it for the shared
+/// bridge under the test host (plan r3 routes L1-L4, guards G1-G3).
+@MainActor
+final class SharedHelperLaunchGuardTests: XCTestCase {
+    func testOnlyTheSharedBridgeUnderTheTestHostRefusesALaunch() {
+        XCTAssertTrue(PersistentLocationBridge.refusesSharedHelperLaunch(isShared: true, isHostingTests: true))
+        XCTAssertFalse(PersistentLocationBridge.refusesSharedHelperLaunch(isShared: true, isHostingTests: false))
+        XCTAssertFalse(PersistentLocationBridge.refusesSharedHelperLaunch(isShared: false, isHostingTests: true))
+        XCTAssertFalse(PersistentLocationBridge.refusesSharedHelperLaunch(isShared: false, isHostingTests: false))
+    }
+
+    func testEveryHelperLaunchRouteChecksTheGuardFirst() throws {
+        let sourceURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("PathChanger/Device/PersistentLocationBridge.swift")
+        let source = try String(contentsOf: sourceURL, encoding: .utf8)
+        let lines = source.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        func firstStatements(after signature: String) -> [String] {
+            guard let index = lines.firstIndex(of: signature) else { return [] }
+            return Array(lines[(index + 1)...].filter { !$0.isEmpty && !$0.hasPrefix("//") }.prefix(2))
+        }
+        let routes = [
+            ("func start(replacingHelperFromAnotherBuild: Bool) async throws {",
+             "if Self.refusesSharedHelperLaunch(isShared: self === Self.shared"),
+            ("private func replaceForeignHelper(because reason: String) async throws {",
+             "if Self.refusesSharedHelperLaunch(isShared: self === Self.shared"),
+            ("func replaceForeignHelper() async throws -> ManagedLocationHelperConnection {",
+             "if refusesLaunchUnderTestHost {"),
+            ("func connectOrLaunch(replacingHelperFromAnotherBuild: Bool = true) async throws -> ManagedLocationHelperConnection {",
+             "if refusesLaunchUnderTestHost {"),
+        ]
+        for (signature, check) in routes {
+            let first = firstStatements(after: signature)
+            XCTAssertEqual(first.first, "#if DEBUG", "no DEBUG guard first in: \(signature)")
+            XCTAssertTrue(first.dropFirst().first?.hasPrefix(check) == true, "the guard is not the first statement of: \(signature)")
+        }
+        XCTAssertTrue(
+            source.contains("controller.refusesLaunchUnderTestHost = Self.refusesSharedHelperLaunch("),
+            "the shared bridge's controller is never marked for the test host"
+        )
+    }
+
+    // Runs only with the guard in place (added with the fix): without it this would launch the real helper.
+    func testTheSharedBridgeRefusesToLaunchTheHelperUnderTheTestHost() async {
+        do {
+            try await PersistentLocationBridge.shared.start()
+            XCTFail("the test host launched the shared location helper")
+        } catch {
+            XCTAssertEqual(error as? PersistentLocationBridge.PersistentBridgeError, .sharedHelperLaunchRefusedUnderTestHost)
+        }
+        XCTAssertFalse(PersistentLocationBridge.shared.isRunning)
+    }
+}
+
+/// A minimal Unix-domain socket server for `ManagedLocationHelperClient` tests:
+/// binds an owner-only socket under `directory`, accepts one connection at a time
+/// with a bounded wait, and hands the connected descriptor to the test. No helper,
+/// no device, no tunnel — only the kernel socket the client talks to.
+private final class UnixSocketTestServer: @unchecked Sendable {
+    private var listener: Int32 = -1
+    let path: String
+
+    init(directory: URL) throws {
+        path = directory.appendingPathComponent("test-\(UUID().uuidString.prefix(8)).sock").path
+        listener = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        guard listener >= 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        var flags = fcntl(listener, F_GETFL)
+        _ = fcntl(listener, F_SETFL, flags | O_NONBLOCK)
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        let bytes = Array(path.utf8CString).map { UInt8(bitPattern: $0) }
+        guard bytes.count <= MemoryLayout.size(ofValue: address.sun_path) else {
+            Darwin.close(listener)
+            throw POSIXError(.ENAMETOOLONG)
+        }
+        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: bytes) }
+        let bound = withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.bind(listener, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        guard bound == 0, Darwin.listen(listener, 4) == 0 else {
+            let code = errno
+            Darwin.close(listener)
+            throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+        }
+        try? FileManager.default.setAttributes(
+            [.posixPermissions: NSNumber(value: 0o600)], ofItemAtPath: path
+        )
+    }
+
+    /// Wait for one client (bounded), then accept it. Returns the connected fd,
+    /// which the caller owns and must close.
+    func accept(timeoutSeconds: Int = 5) async throws -> Int32 {
+        try await Task.detached(priority: .userInitiated) { [listener] in
+            var pollDescriptor = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
+            let ready = poll(&pollDescriptor, 1, Int32(timeoutSeconds) * 1000)
+            guard ready > 0 else {
+                throw POSIXError(.ETIMEDOUT)
+            }
+            var peer = sockaddr()
+            var length = socklen_t(MemoryLayout<sockaddr>.size)
+            let descriptor = withUnsafeMutablePointer(to: &peer) { pointer in
+                pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    Darwin.accept(listener, $0, &length)
+                }
+            }
+            guard descriptor >= 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            return descriptor
+        }.value
+    }
+
+    func close() {
+        if listener >= 0 {
+            Darwin.close(listener)
+            listener = -1
+        }
+        try? FileManager.default.removeItem(atPath: path)
+    }
+
+    deinit { close() }
+}
+
+// MARK: - P0-1 measured transport through the wire reply and helper record
+
+final class MeasuredTransportRecordTests: XCTestCase {
+    private func reply(_ physicalTransport: String?) throws -> PersistentBridgeWireResponse {
+        var object: [String: Any] = [
+            "success": true,
+            "request_id": "11111111-2222-3333-4444-555555555555",
+            "session_generation": 4,
+            "actual_channel": "userspaceRSD",
+            "endpoint_class": "remoteServiceDiscovery",
+        ]
+        if let physicalTransport { object["physical_transport"] = physicalTransport }
+        let data = try JSONSerialization.data(withJSONObject: object)
+        return try JSONDecoder().decode(PersistentBridgeWireResponse.self, from: data)
+    }
+
+    private func session(physical: String, requested: String?) -> ManagedLocationHelperSession {
+        ManagedLocationHelperSession(
+            deviceIDSHA256: ManagedLocationHelperSession.deviceIDHash("device-M"),
+            requestID: UUID().uuidString,
+            sessionGeneration: 5,
+            physicalTransport: physical,
+            requestedTransport: requested,
+            actualChannel: "userspaceRSD",
+            endpointClass: "remoteServiceDiscovery",
+            coordinate: ManagedLocationHelperCoordinate(latitude: 10, longitude: 20),
+            acknowledgedAt: 1_725_000_000
+        )
+    }
+
+    func testUSBRequestMeasuredOverNetworkKeepsKeyAndReportsNetwork() throws {
+        let ack = try reply("Network").acknowledgement(physicalTransport: .usb)
+        XCTAssertEqual(ack.physicalTransport, .usb, "key matching is unchanged")
+        XCTAssertEqual(ack.measuredTransport, .network, "truth comes from the reply, not the request")
+    }
+
+    func testWiFiRequestMeasuredOverUSBReportsUSB() throws {
+        let ack = try reply("USB").acknowledgement(physicalTransport: .wifi)
+        XCTAssertEqual(ack.physicalTransport, .wifi)
+        XCTAssertEqual(ack.measuredTransport, .usb)
+    }
+
+    func testReplyWithoutMeasurementIsUnknownWhateverWasRequested() throws {
+        XCTAssertEqual(try reply(nil).acknowledgement(physicalTransport: .usb).measuredTransport, .unknown)
+        XCTAssertEqual(try reply(nil).acknowledgement(physicalTransport: .wifi).measuredTransport, .unknown)
+        XCTAssertEqual(try reply("unknown").acknowledgement(physicalTransport: .wifi).measuredTransport, .unknown)
+    }
+
+    func testHelperRecordMeasuredUnknownDoesNotDropTheSession() throws {
+        let receipt = try XCTUnwrap(session(physical: "unknown", requested: "USB").locationReceipt(helperID: UUID()))
+        XCTAssertEqual(receipt.transport, .usb)
+        XCTAssertEqual(receipt.measuredTransport, .unknown)
+    }
+
+    func testHelperRecordSeparatesRequestedKeyFromMeasurement() throws {
+        let receipt = try XCTUnwrap(session(physical: "USB", requested: "Network").locationReceipt(helperID: UUID()))
+        XCTAssertEqual(receipt.transport, .wifi)
+        XCTAssertEqual(receipt.measuredTransport, .usb)
+    }
+
+    func testOlderRecordEchoIsAKeyButNotAMeasurement() throws {
+        let receipt = try XCTUnwrap(session(physical: "Network", requested: nil).locationReceipt(helperID: UUID()))
+        XCTAssertEqual(receipt.transport, .wifi, "older records stay readable")
+        XCTAssertEqual(receipt.measuredTransport, .unknown, "an echo of the request proves nothing")
+    }
+
+    func testHelperRecordDecodesRequestedTransportFromJSON() throws {
+        let json = """
+        {"device_id_sha256":"abc","request_id":"11111111-2222-3333-4444-555555555555",
+         "session_generation":2,"physical_transport":"Network","requested_transport":"USB",
+         "actual_channel":"userspaceRSD","endpoint_class":"remoteServiceDiscovery",
+         "coordinate":{"latitude":1,"longitude":2},"acknowledged_at":1}
+        """
+        let decoded = try JSONDecoder().decode(ManagedLocationHelperSession.self, from: Data(json.utf8))
+        let receipt = try XCTUnwrap(decoded.locationReceipt(helperID: UUID()))
+        XCTAssertEqual(receipt.transport, .usb)
+        XCTAssertEqual(receipt.measuredTransport, .network)
+    }
+
+    func testJournalResultCarriesMeasurementOnlyForNewRecords() throws {
+        func result(_ physical: String, _ requested: String?) -> ManagedLocationHelperResult {
+            ManagedLocationHelperResult(
+                command: "set_location", deviceIDSHA256: "abc",
+                requestID: "11111111-2222-3333-4444-555555555555", sessionGeneration: 1,
+                success: true, error: nil, code: nil,
+                physicalTransport: physical, requestedTransport: requested,
+                actualChannel: "userspaceRSD", endpointClass: "remoteServiceDiscovery",
+                coordinate: nil, completedAt: 1
+            )
+        }
+        XCTAssertEqual(try result("USB", "Network").wireResponse()
+            .acknowledgement(physicalTransport: .wifi).measuredTransport, .usb)
+        XCTAssertEqual(try result("Network", nil).wireResponse()
+            .acknowledgement(physicalTransport: .wifi).measuredTransport, .unknown)
+    }
 }

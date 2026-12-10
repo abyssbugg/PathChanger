@@ -26,10 +26,10 @@ enum ToastType {
 
     var color: Color {
         switch self {
-        case .success: return .green
-        case .error: return .red
-        case .warning: return .orange
-        case .info: return .blue
+        case .success: return Organic.statusGreen
+        case .error: return Organic.statusRed
+        case .warning: return Organic.statusOrange
+        case .info: return Organic.statusBlue
         }
     }
 }
@@ -64,6 +64,9 @@ class ToastManager: ObservableObject {
     private var dismissTasks: [UUID: Task<Void, Never>] = [:]
     private let maxVisibleToasts = 3
 
+    /// Announces each toast to VoiceOver; replaceable in tests (stub: not yet wired).
+    var announceToast: (Toast) -> Void = { _ in }
+
     private init() {}
 
     /// Show a toast notification
@@ -72,6 +75,8 @@ class ToastManager: ObservableObject {
         guard !toasts.contains(where: { $0.message == toast.message }) else {
             return
         }
+
+        announceToast(toast)
 
         withAnimation(.spring(response: 0.4)) {
             toasts.append(toast)
@@ -262,5 +267,53 @@ struct ToastView_Previews: PreviewProvider {
         }
         .frame(width: 600, height: 400)
         .withToasts()
+    }
+}
+
+// Moved unchanged from ContentView.swift so that file stays under its size limit.
+/// Why the tunnel is not live, in words, as a strip right under the title bar (the tunnel
+/// pill's own row): the first line says what is happening, a reconnect's "Last attempt"
+/// line carries its label, and nothing hides behind a hover.
+struct TunnelNoticeView: View {
+    let text: String
+    let isError: Bool
+
+    var body: some View {
+        let lines = TunnelNotice(text: text, isError: isError).lines
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: isError ? "exclamationmark.triangle.fill" : "antenna.radiowaves.left.and.right")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(isError ? Organic.danger : Organic.neutral700)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
+                    lineText(line, isFirst: index == 0)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .textSelection(.enabled)
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: 760, alignment: .leading)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity)
+        .background(isError ? Organic.accent100 : Organic.neutral200)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(isError ? Organic.accent300 : Organic.neutral300).frame(height: 1)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("tunnel.notice")
+    }
+
+    private func lineText(_ line: TunnelNotice.Line, isFirst: Bool) -> Text {
+        let body = Text(line.text)
+            .font(isFirst ? Organic.body(12, weight: .medium) : Organic.body(11.5))
+            .foregroundColor(isFirst ? Organic.text : Organic.neutral700)
+        guard let label = line.label else { return body }
+        return Text("\(label)  ")
+            .font(Organic.body(11.5, weight: .bold))
+            .foregroundColor(isError ? Organic.accent800 : Organic.neutral800)
+            + body
     }
 }

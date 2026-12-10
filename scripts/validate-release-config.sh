@@ -13,6 +13,11 @@
 #      '=' pad. No decoding or signature verification happens here — Sparkle checks
 #      signatures at update time, and this script must not fake that assurance.
 #   5. Resources/PathChanger.entitlements parses (plutil -lint).
+#   6. The entitlements file keeps the F-21 unsandboxed contract: no
+#      com.apple.security.app-sandbox master key and no App Sandbox category
+#      keys (they are inert without it), and no apple-events automation
+#      entitlement (no AppleEvents code path exists — PrivilegedTunnelCommand's
+#      production allowlist is empty).
 #
 # Invoked by .github/workflows/release-validation.yml ("Validate Release
 # Configuration"), which chmods +x before running it. Every check prints one PASS
@@ -80,4 +85,21 @@ else
     fail "Resources/PathChanger.entitlements does not parse (plutil -lint failed): $ENTITLEMENTS"
 fi
 
-printf 'Release configuration validation passed: 5/5 checks\n'
+# 6. F-21 unsandboxed contract. The app is deliberately unsandboxed; sandbox
+#    category keys without the app-sandbox master key are inert and were
+#    removed. cs.* keys (e.g. com.apple.security.cs.allow-jit) are hardened-
+#    runtime code-signing controls, not sandbox keys, and remain allowed.
+# Checks anchor on <key> elements so XML comments documenting removed keys
+# cannot false-positive.
+if grep -q '<key>com\.apple\.security\.app-sandbox' "$ENTITLEMENTS"; then
+    fail "Resources/PathChanger.entitlements declares com.apple.security.app-sandbox; the app is deliberately unsandboxed (F-21)"
+fi
+if grep -qE '<key>com\.apple\.security\.(network|device|files|personal-information|automation|temporary-exception)\.' "$ENTITLEMENTS"; then
+    fail "Resources/PathChanger.entitlements contains App Sandbox category keys without the app-sandbox master key (inert/misleading, removed by F-21)"
+fi
+if grep -q '<key>com\.apple\.security\.automation\.apple-events' "$ENTITLEMENTS"; then
+    fail "Resources/PathChanger.entitlements declares apple-events automation but no AppleEvents code path exists (F-21)"
+fi
+pass "Resources/PathChanger.entitlements keeps the unsandboxed contract (no app-sandbox, no inert sandbox keys, no apple-events)"
+
+printf 'Release configuration validation passed: 6/6 checks\n'

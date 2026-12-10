@@ -2,7 +2,7 @@
 //  ReliabilityManagerTests.swift
 //  PathChangerTests
 //
-//  Tests for ReliabilityManager (REL-001)
+//  Tests for ReconnectionStrategy and ErrorClassifier (REL-001)
 //
 
 import XCTest
@@ -116,118 +116,6 @@ final class ReconnectionStrategyTests: XCTestCase {
     }
 }
 
-// MARK: - Circuit Breaker Tests
-
-final class CircuitBreakerTests: XCTestCase {
-
-    func testInitialStateIsClosed() async {
-        let breaker = CircuitBreaker()
-        let stats = await breaker.getStats()
-
-        XCTAssertEqual(stats.state, .closed)
-    }
-
-    func testAllowsRequestsWhenClosed() async {
-        let breaker = CircuitBreaker()
-
-        let allowed = await breaker.shouldAllowRequest()
-
-        XCTAssertTrue(allowed)
-    }
-
-    func testOpensAfterFailureThreshold() async {
-        let config = CircuitBreaker.Config(
-            failureThreshold: 3,
-            successThreshold: 2,
-            resetTimeout: 30.0,
-            monitoringWindow: 60.0
-        )
-        let breaker = CircuitBreaker(config: config)
-
-        // Record failures
-        await breaker.recordFailure()
-        await breaker.recordFailure()
-
-        var stats = await breaker.getStats()
-        XCTAssertEqual(stats.state, .closed, "Should still be closed with 2 failures")
-
-        await breaker.recordFailure() // 3rd failure
-
-        stats = await breaker.getStats()
-        XCTAssertEqual(stats.state, .open, "Should be open after 3 failures")
-    }
-
-    func testBlocksRequestsWhenOpen() async {
-        let config = CircuitBreaker.Config(
-            failureThreshold: 1,
-            successThreshold: 1,
-            resetTimeout: 30.0,
-            monitoringWindow: 60.0
-        )
-        let breaker = CircuitBreaker(config: config)
-
-        await breaker.recordFailure() // Opens the circuit
-
-        let allowed = await breaker.shouldAllowRequest()
-
-        XCTAssertFalse(allowed, "Should block requests when open")
-    }
-
-    func testResetClearsState() async {
-        let config = CircuitBreaker.Config(
-            failureThreshold: 2,
-            successThreshold: 1,
-            resetTimeout: 30.0,
-            monitoringWindow: 60.0
-        )
-        let breaker = CircuitBreaker(config: config)
-
-        // Open the circuit
-        await breaker.recordFailure()
-        await breaker.recordFailure()
-
-        var stats = await breaker.getStats()
-        XCTAssertEqual(stats.state, .open)
-
-        // Reset
-        await breaker.reset()
-
-        stats = await breaker.getStats()
-        XCTAssertEqual(stats.state, .closed, "Should be closed after reset")
-        XCTAssertEqual(stats.failureCount, 0)
-    }
-
-    func testSuccessResetsFailureCount() async {
-        let config = CircuitBreaker.Config(
-            failureThreshold: 3,
-            successThreshold: 1,
-            resetTimeout: 30.0,
-            monitoringWindow: 60.0
-        )
-        let breaker = CircuitBreaker(config: config)
-
-        await breaker.recordFailure()
-        await breaker.recordFailure()
-
-        var stats = await breaker.getStats()
-        XCTAssertEqual(stats.failureCount, 2)
-
-        await breaker.recordSuccess()
-
-        stats = await breaker.getStats()
-        XCTAssertEqual(stats.failureCount, 0, "Success should reset failure count")
-    }
-
-    func testDefaultConfigValues() {
-        let config = CircuitBreaker.Config.default
-
-        XCTAssertEqual(config.failureThreshold, 5)
-        XCTAssertEqual(config.successThreshold, 2)
-        XCTAssertEqual(config.resetTimeout, 30.0)
-        XCTAssertEqual(config.monitoringWindow, 60.0)
-    }
-}
-
 // MARK: - Error Classification Tests
 
 final class ErrorClassificationTests: XCTestCase {
@@ -271,10 +159,6 @@ final class ErrorClassificationTests: XCTestCase {
     }
 
     func testLocationInjectionErrorClassification() {
-        // Timeout should be transient
-        let timeoutClass = ErrorClassifier.classify(LocationInjectionError.timeout)
-        XCTAssertEqual(timeoutClass, .transient)
-
         // Rate limited should be retryable
         let rateLimitClass = ErrorClassifier.classify(LocationInjectionError.rateLimited)
         XCTAssertEqual(rateLimitClass, .retryable)
@@ -286,139 +170,5 @@ final class ErrorClassificationTests: XCTestCase {
         // Developer mode required should be fatal
         let devModeClass = ErrorClassifier.classify(LocationInjectionError.developerModeRequired)
         XCTAssertEqual(devModeClass, .fatal)
-    }
-}
-
-// MARK: - Connection Recovery State Tests
-
-final class ConnectionRecoveryStateTests: XCTestCase {
-
-    func testConnectedState() {
-        let state = ConnectionRecoveryState.connected
-
-        XCTAssertTrue(state.isConnected)
-        XCTAssertEqual(state.displayText, "Connected")
-    }
-
-    func testDisconnectedState() {
-        let state = ConnectionRecoveryState.disconnected
-
-        XCTAssertFalse(state.isConnected)
-        XCTAssertEqual(state.displayText, "Disconnected")
-    }
-
-    func testReconnectingState() {
-        let state = ConnectionRecoveryState.reconnecting(attempt: 2, maxAttempts: 5)
-
-        XCTAssertFalse(state.isConnected)
-        XCTAssertEqual(state.displayText, "Reconnecting (2/5)...")
-    }
-
-    func testFailedState() {
-        let state = ConnectionRecoveryState.failed(reason: "Network error")
-
-        XCTAssertFalse(state.isConnected)
-        XCTAssertEqual(state.displayText, "Failed: Network error")
-    }
-
-    func testSuspendedState() {
-        let state = ConnectionRecoveryState.suspended
-
-        XCTAssertFalse(state.isConnected)
-        XCTAssertEqual(state.displayText, "Suspended")
-    }
-
-    func testStateEquality() {
-        XCTAssertEqual(ConnectionRecoveryState.connected, ConnectionRecoveryState.connected)
-        XCTAssertNotEqual(ConnectionRecoveryState.connected, ConnectionRecoveryState.disconnected)
-        XCTAssertEqual(
-            ConnectionRecoveryState.reconnecting(attempt: 1, maxAttempts: 3),
-            ConnectionRecoveryState.reconnecting(attempt: 1, maxAttempts: 3)
-        )
-    }
-}
-
-// MARK: - Reliability Stats Tests
-
-final class ReliabilityStatsTests: XCTestCase {
-
-    func testStatsSummaryFormat() {
-        let stats = ReliabilityStats(
-            circuitBreakerState: .closed,
-            consecutiveFailures: 2,
-            failuresInWindow: 5,
-            persistentFailureDetected: false,
-            connectionUptime: 120.5,
-            reconnectionAttempts: 3
-        )
-
-        let summary = stats.summary
-
-        XCTAssertTrue(summary.contains("Circuit Breaker: closed"))
-        XCTAssertTrue(summary.contains("Consecutive Failures: 2"))
-        XCTAssertTrue(summary.contains("Failures (5 min window): 5"))
-        XCTAssertTrue(summary.contains("Persistent Failure: false"))
-        XCTAssertTrue(summary.contains("Connection Uptime:"))
-        XCTAssertTrue(summary.contains("Reconnection Attempts: 3"))
-    }
-}
-
-// MARK: - ReliabilityManager Integration Tests
-
-final class ReliabilityManagerIntegrationTests: XCTestCase {
-
-    @MainActor
-    func testInitialState() async {
-        let manager = ReliabilityManager()
-
-        XCTAssertEqual(manager.recoveryState, .disconnected)
-        XCTAssertTrue(manager.isAutoReconnectEnabled)
-        XCTAssertFalse(manager.circuitBreakerOpen)
-        XCTAssertFalse(manager.persistentFailureDetected)
-    }
-
-    @MainActor
-    func testConnectionEstablished() async {
-        let manager = ReliabilityManager()
-
-        manager.connectionEstablished()
-
-        XCTAssertEqual(manager.recoveryState, .connected)
-        XCTAssertNotNil(manager.lastConnectionTime)
-        XCTAssertEqual(manager.reconnectionAttempts, 0)
-    }
-
-    @MainActor
-    func testSuspendAndResume() async {
-        let manager = ReliabilityManager()
-        manager.connectionEstablished()
-
-        manager.suspend()
-        XCTAssertEqual(manager.recoveryState, .suspended)
-
-        manager.isAutoReconnectEnabled = false // Prevent actual reconnection
-        manager.resume()
-        XCTAssertEqual(manager.recoveryState, .disconnected)
-    }
-
-    @MainActor
-    func testResetReliabilityState() async {
-        let manager = ReliabilityManager()
-
-        await manager.resetReliabilityState()
-
-        XCTAssertFalse(manager.circuitBreakerOpen)
-        XCTAssertFalse(manager.persistentFailureDetected)
-    }
-
-    @MainActor
-    func testGetReliabilityStats() async {
-        let manager = ReliabilityManager()
-
-        let stats = await manager.getReliabilityStats()
-
-        XCTAssertEqual(stats.circuitBreakerState, .closed)
-        XCTAssertEqual(stats.consecutiveFailures, 0)
-        XCTAssertFalse(stats.persistentFailureDetected)
     }
 }

@@ -1,5 +1,17 @@
 # PathChanger Code Signing & Notarization Procedures
 
+> **Status note (2026-11, production remediation F-21/F-22):** the supported
+> production signing path is `.github/workflows/release.yml` — it fails closed on
+> missing secrets, imports the Developer ID certificate into a hardened temporary
+> keychain, builds via `build-app-bundle.sh` under `REQUIRE_PRODUCTION_SIGNING=1`,
+> notarizes and staples the DMG, verifies Gatekeeper/spctl, and Sparkle-signs the
+> artifact. The manual steps below are reference material for the owner; they are
+> not the release path and ad-hoc (`codesign -s -`) output is never a release
+> artifact. PathChanger is **deliberately unsandboxed** (owner decision): the only
+> entitlement in `Resources/PathChanger.entitlements` is
+> `com.apple.security.cs.allow-jit = false`, and `ENABLE_HARDENED_RUNTIME=YES`
+> applies to the Release configuration only.
+
 ## Table of Contents
 1. [Development Signing](#development-signing)
 2. [Distribution Signing](#distribution-signing)
@@ -65,57 +77,50 @@ security find-identity -v -p codesigning | grep "Developer ID Application"
 # A1B2C3D4E5F6G7H8I9J0 "Developer ID Application: Your Name (XXXXXXXXXX)"
 ```
 
-### Step 3: Update Entitlements for Distribution
+### Step 3: Entitlements for Distribution
 
-Edit `Resources/PathChanger.entitlements`:
+The authoritative file is `Resources/PathChanger.entitlements` (referenced by
+`CODE_SIGN_ENTITLEMENTS` in `project.yml`; it is **not** copied into the bundle's
+resource payload). Its current, deliberate contents are:
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" 
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
   "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <!-- Hardened Runtime (REQUIRED for notarization) -->
-    <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
-    <false/>
-    
-    <!-- Allow JIT if using Python/runtime compilation -->
+    <!-- JIT Compilation: DISABLED (hardened-runtime entitlement; the app is
+         deliberately UNSANDBOXED — see the file's own comments and F-21) -->
     <key>com.apple.security.cs.allow-jit</key>
-    <true/>
-    
-    <!-- Disable library validation if loading third-party libraries -->
-    <key>com.apple.security.cs.disable-library-validation</key>
     <false/>
-    
-    <!-- DO NOT include get-task-allow (breaks notarization) -->
-    <!-- <key>com.apple.security.get-task-allow</key> -->
-    
-    <!-- Required for device communication -->
-    <key>com.apple.security.device.usb</key>
-    <true/>
 </dict>
 </plist>
 ```
 
+Do **not** add App Sandbox category keys (`com.apple.security.network.*`,
+`device.*`, `files.*`, `personal-information.*`): they are inert without the
+`com.apple.security.app-sandbox` master key and the CI entitlements gate
+(`ci.yml` → Check Entitlements) fails the build if they appear. Likewise do not
+add `com.apple.security.get-task-allow` (breaks notarization) or
+`com.apple.security.automation.apple-events` (no AppleEvents usage exists;
+`NSAppleEventsUsageDescription` was removed from `Resources/Info.plist`).
+
 ### Step 4: Build for Distribution
 
+The release workflow's build is `swift build -c release` followed by
+`build-app-bundle.sh` under `REQUIRE_PRODUCTION_SIGNING=1`. Manual equivalents for
+owner reference (agent-driven work must use FlowDeck, never raw Apple CLIs):
+
 ```bash
-# Create archive
-xcode-select --install  # If needed
-
-# Navigate to project
-cd /Users/shigeo/Desktop/PathChanger
-
-# Build release version
+# From the repository root
 swift build -c release
 
-# Create app bundle (if using Xcode project)
+# Or archive via the XcodeGen-generated project
 xcodebuild archive \
   -scheme PathChanger \
   -configuration Release \
   -archivePath ./PathChanger.xcarchive \
   -derivedDataPath ./build \
-  -signingStyle automatic \
   -destination 'platform=macOS'
 ```
 
@@ -132,10 +137,15 @@ codesign --deep \
   ./build/PathChanger.app
 
 # Option B: Using notarytool with code-sign option
-notarytool submit \
+# Credentials come from a keychain profile — never pass secrets on argv
+# (they are visible to every local process via `ps`).
+notarytool store-credentials "pathchanger-notary" \
   --apple-id your-apple-id@example.com \
   --team-id XXXXXXXXXX \
-  --password app-specific-password \
+  --password <app-specific-password-entered-interactively>
+
+notarytool submit \
+  --keychain-profile pathchanger-notary \
   ./PathChanger.app
 ```
 
@@ -188,10 +198,10 @@ ditto -c -k --keepParent \
 
 ```bash
 # Using notarytool (newer, recommended - Xcode 13.1+)
+# --keychain-profile reads the stored credentials; --password on argv is
+# prohibited because argv is world-readable via `ps`.
 notarytool submit PathChanger.dmg \
-  --apple-id your-email@example.com \
-  --team-id XXXXXXXXXX \
-  --password app-specific-password \
+  --keychain-profile pathchanger-notary \
   --wait
 
 # Output example:
@@ -206,15 +216,11 @@ notarytool submit PathChanger.dmg \
 ```bash
 # Get submission info
 notarytool info 12345678-1234-1234-1234-123456789012 \
-  --apple-id your-email@example.com \
-  --team-id XXXXXXXXXX \
-  --password app-specific-password
+  --keychain-profile pathchanger-notary
 
 # Download detailed log
 notarytool log 12345678-1234-1234-1234-123456789012 \
-  --apple-id your-email@example.com \
-  --team-id XXXXXXXXXX \
-  --password app-specific-password \
+  --keychain-profile pathchanger-notary \
   > notarization-log.json
 
 # Review for any issues
@@ -254,13 +260,15 @@ For CI/CD environments, use this script:
 ```bash
 #!/bin/zsh
 # notarize.sh - Automated notarization script
+# Credentials come from a keychain profile created once via:
+#   notarytool store-credentials "pathchanger-notary" \
+#     --apple-id <id> --team-id <team> --password <app-specific-password>
+# The password is NEVER a script argument — argv is world-readable via `ps`.
 
 set -e
 
 APP_PATH="${1:?Error: App path required}"
-APPLE_ID="${2:?Error: Apple ID required}"
-TEAM_ID="${3:?Error: Team ID required}"
-PASSWORD="${4:?Error: App-specific password required}"
+PROFILE="${2:-pathchanger-notary}"
 
 # Create DMG
 echo "Creating DMG..."
@@ -272,9 +280,7 @@ hdiutil create -volname PathChanger \
 # Submit for notarization with --wait flag (blocks until complete)
 echo "Submitting for notarization..."
 SUBMISSION=$(notarytool submit PathChanger.dmg \
-  --apple-id "$APPLE_ID" \
-  --team-id "$TEAM_ID" \
-  --password "$PASSWORD" \
+  --keychain-profile "$PROFILE" \
   --wait 2>&1)
 
 echo "$SUBMISSION"
@@ -296,9 +302,7 @@ if [ "$STATUS" = "Accepted" ]; then
     # Get log
     echo "Downloading log..."
     notarytool log "$REQUEST_ID" \
-      --apple-id "$APPLE_ID" \
-      --team-id "$TEAM_ID" \
-      --password "$PASSWORD" \
+      --keychain-profile "$PROFILE" \
       > notarization-log.json
     
     # Staple ticket
@@ -316,7 +320,8 @@ fi
 Usage:
 ```bash
 chmod +x notarize.sh
-./notarize.sh ./build/PathChanger.app user@example.com XXXXXXXXXX "app-specific-password"
+./notarytool-store-credentials-first   # one-time: store the keychain profile
+./notarize.sh ./build/PathChanger.app pathchanger-notary
 ```
 
 ---
@@ -335,7 +340,7 @@ security find-identity -v -p codesigning
 ### Issue: "Code object is not signed at all"
 **Solution:**
 ```bash
-# Re-sign the app
+# Re-sign for LOCAL development only — ad-hoc output is never a release artifact
 codesign -s - --force PathChanger.app
 ```
 
@@ -349,19 +354,19 @@ codesign -s - --force PathChanger.app
 
 ### Issue: "Hardened Runtime required"
 **Solution:**
-Ensure entitlements include:
-```xml
-<key>com.apple.security.cs.allow-jit</key>
-<true/>
+Hardened Runtime is a build setting, not an entitlement: `ENABLE_HARDENED_RUNTIME=YES`
+is set for the **Release** configuration in `project.yml` (Debug and ReleaseTesting
+stay ad-hoc/dev-signed). Verify the shipped signature carries the runtime flag:
+
+```bash
+codesign -dv --verbose=4 PathChanger.app 2>&1 | grep -i runtime
 ```
 
 ### Issue: "Notarization takes too long"
 **Status check:**
 ```bash
 notarytool info REQUEST_ID \
-  --apple-id your-email@example.com \
-  --team-id XXXXXXXXXX \
-  --password password
+  --keychain-profile pathchanger-notary
 ```
 
 ---

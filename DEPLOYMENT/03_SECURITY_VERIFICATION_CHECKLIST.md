@@ -1,5 +1,15 @@
 # PathChanger Security Verification Checklist
 
+> **Status note (2026-11, production remediation):** several items below were
+> verified or corrected during the F-01–F-26 remediation lanes — entitlements are
+> now deliberately unsandboxed (`allow-jit=false` only), the dormant
+> `HealthCheckServer` and the iOS companion host were removed, subprocess
+> execution goes through `BoundedProcessRunner`/`ProcessEnvironment` allowlists,
+> and CI gained real gates (`check-sensitive-data.py`, entitlements lint,
+> lockfile/wrapper validators). Items marked "verify" still need owner sign-off
+> on the release candidate; historical coverage percentages are not current
+> evidence.
+
 ## Pre-Release Security Audit
 
 ### 1. Code Security Review
@@ -7,15 +17,13 @@
   - File: `Core/ArgumentSanitizer.swift`
   - Status: All command arguments sanitized
   - Test: Run `ArgumentSanitizerTests` suite
-  - Command: `swift test --filter ArgumentSanitizerTests`
+  - Command: `./scripts/test.sh --filter ArgumentSanitizerTests` (or FlowDeck `flowdeck test --only PathChangerTests/ArgumentSanitizerTests` for agent-driven runs)
 
-- [ ] **File Descriptor Leak Prevention**
-  - File: `Device/DevLocationBridge.swift`
-  - File: `Device/TunneldManager.swift`
-  - File: `Core/PythonPathResolver.swift`
-  - Status: Defer blocks added to all subprocess calls
+- [ ] **Subprocess Resource Safety**
+  - File: `Device/DevLocationBridge.swift`, `Device/TunneldManager.swift`, `Core/PythonPathResolver.swift`, `Core/BoundedProcessRunner.swift`
+  - Status: all raw `Process` runners go through `BoundedProcessRunner` — separated stdout/stderr pipes drained and closed, output capped, SIGTERM→SIGKILL escalation, cancellation-aware
   - Test: Run `FileDescriptorLeakTests`
-  - Command: `swift test --filter FileDescriptorLeakTests`
+  - Command: `./scripts/test.sh --filter FileDescriptorLeakTests`
 
 - [ ] **Process Timeout Protection**
   - File: `Device/DevLocationBridge.swift`
@@ -33,11 +41,11 @@
   - Status: No hardcoded secrets found
 
 - [ ] **Entitlements Review** (`Resources/PathChanger.entitlements`)
-  - [ ] NO `com.apple.security.get-task-allow` (debug only)
-  - [ ] HAS `com.apple.security.cs.allow-jit` (for Python)
-  - [ ] HAS USB device access: `com.apple.security.device.usb`
-  - [ ] NO excessive private data access
-  - Status: Verified safe for distribution
+  - [x] NO `com.apple.security.get-task-allow` (debug only)
+  - [x] `com.apple.security.cs.allow-jit` = **false** (deliberate; app is unsandboxed)
+  - [x] NO App Sandbox keys at all — app is deliberately UNSANDBOXED (owner decision F-21); sandbox category keys are inert and CI-gated out
+  - [x] NO `com.apple.security.automation.apple-events` (no AppleEvents usage; `NSAppleEventsUsageDescription` removed)
+  - Status: Verified safe for distribution — re-verify on the release candidate
 
 - [ ] **Code Signing**
   - [ ] Uses Developer ID Application certificate
@@ -57,18 +65,15 @@
   - [ ] Error handling: Comprehensive
 
 - [ ] MultipeerConnectivity (Apple framework)
-  - [ ] Status: Secure by default
-  - [ ] TLS enabled: YES
-  - [ ] Encryption required: YES
+  - [ ] Status: N/A for the shipping macOS app — the iOS companion package is UNSUPPORTED/not distributed and its macOS host service was removed (F-05). Do not reintroduce without owner decision + pairing/auth + device acceptance.
 
 ### 4. Network Security
 - [ ] **No Hardcoded Network Endpoints**
-  - Status: All device communication via local tunnel
+  - Status: All device communication via local tunnel/helper channels
 
 - [ ] **TLS/Encryption**
-  - [ ] MultipeerConnectivity.encryptionPreference: `.required`
-  - [ ] All peer communication encrypted
-  - Status: Verified in `Device/CompanionHostService.swift`
+  - [ ] Device channels: lockdown/RSD/RemotePairing per pymobiledevice3
+  - [ ] Status: Verified — no app-layer listener remains (dormant `HealthCheckServer` on 127.0.0.1:7331 was removed, F-19)
 
 - [ ] **Network Isolation**
   - [ ] No remote API calls
@@ -84,9 +89,9 @@
 
 - [ ] **GPX File Parsing**
   - File: `GPX/GPXParser.swift`
-  - [ ] XML injection prevention: XMLParser safe
+  - [ ] XML injection prevention: XMLParser safe, regular files only
   - [ ] Path traversal prevention: NO path concatenation
-  - [ ] Size limits enforced: YES (1000 waypoints max per route)
+  - [ ] Size/depth caps enforced: 20 MB file limit, 200,000-point cap (`GPXParser.maximumFileBytes`/`maximumPointCount`); import runs off-main via `RouteLibraryManager`
 
 ### 6. Process Security
 - [ ] **Subprocess Hardening**
@@ -137,7 +142,7 @@
 - [ ] **Symbols Stripped (Optional)**
   - [ ] Debug symbols removed in release build
   - [ ] Binary size optimized
-  - [ ] Command: `strip -u -r PathChanger`
+  - [ ] Note: stripping must happen before/with signing — stripping a signed bundle invalidates the signature; verify with `codesign --verify` afterward
 
 ### 10. Threat Modeling Review
 
@@ -167,8 +172,7 @@
 
 ### 11. Compliance Review
 - [ ] **macOS Compatibility**
-  - Minimum deployment target: macOS 11.0
-  - SDK compatibility: macOS 13.0
+  - Minimum deployment target: macOS 14.0 (`project.yml` / `Package.swift` platforms)
   - Status: Modern, supported versions
 
 - [ ] **Privacy Compliance**
@@ -184,10 +188,10 @@
 
 ### 12. Performance Security
 - [ ] **DoS Prevention**
-  - [ ] Rate limiting: 5 req/s enforced
-  - [ ] Timeout: 30s per operation
+  - [ ] Rate limiting: per-priority sliding-window caps — high 2/s, normal 5/s, low 10/s (`AppConstants.PriorityLimits`, `Core/Constants.swift`); the dev bridge's `RateLimiter` admits 12 tokens/s refill with capacity 10 and a 50 ms floor (`DevLocationBridge.makeRateLimiter`)
+  - [ ] Timeout: bounded subprocess execution via `BoundedProcessRunner` (stream caps, SIGTERM→SIGKILL escalation)
   - [ ] Memory limits: <150MB sustained
-  - File: `Core/RateLimiter.swift`
+  - File: `Core/RateLimiter.swift`, `Core/BoundedProcessRunner.swift`
 
 - [ ] **Resource Exhaustion**
   - [ ] CPU: <20% during single injection
@@ -207,14 +211,20 @@
 
 ### 14. Test Coverage Review
 
+Historical percentages below predate the remediation suite (~2000 tests); treat as
+stale until re-measured on the release candidate. Canonical local run:
+`./scripts/test.sh` (wraps `swift test` with scratch-path/framework-linking
+workarounds); agent-driven runs use FlowDeck. `PATHCHANGER_RUN_DEVICE_TESTS=1`
+stays unset — device tests remain skipped.
+
 | Test Suite | Coverage | Critical | Status |
 |-----------|----------|----------|--------|
-| ArgumentSanitizerTests | 100% | YES | ✓ PASS |
-| GPXParserTests | 95% | YES | ✓ PASS |
-| LocationCoordinateTests | 100% | YES | ✓ PASS |
-| RateLimiterTests | 90% | MEDIUM | ✓ PASS |
-| PerformanceTests | 80% | MEDIUM | ✓ PASS |
-| FileDescriptorLeakTests | 100% | CRITICAL | ✓ PASS |
+| ArgumentSanitizerTests | historical | YES | re-verify |
+| GPXParserTests | historical | YES | re-verify |
+| LocationCoordinateTests | historical | YES | re-verify |
+| RateLimiterTests | historical | MEDIUM | re-verify |
+| PerformanceTests | historical | MEDIUM | re-verify |
+| FileDescriptorLeakTests | historical | CRITICAL | re-verify |
 
 ### 15. Release Build Verification
 
@@ -253,7 +263,7 @@ Run before release:
 
 After release, monitor:
 1. User crash reports (if crash reporting enabled)
-2. Performance metrics (if telemetry enabled)
+2. macOS unified log / `~/Library/Logs/PathChanger/` for security-category `[SECURITY]` audit lines
 3. Security advisories (Apple security updates)
 4. Notarization failures (if resubmitting)
 

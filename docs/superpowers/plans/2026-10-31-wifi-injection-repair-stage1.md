@@ -8,7 +8,7 @@
 
 **Tech Stack:** Swift 5.9 / SwiftUI (macOS 14+), XCTest via FlowDeck (ReleaseTesting config), Python 3.13 managed venv with pymobiledevice3 11.49.1 (`~/Library/Application Support/PathChanger/runtime/location`).
 
-**Working tree:** `/Users/datamatics/.config/superpowers/worktrees/PathChanger/wifi-injection-repair` (branch `fix/wifi-injection-repair` off `main` @ `f631141`). All paths below are relative to that worktree root.
+**Working tree:** `/Users/example/.config/superpowers/worktrees/PathChanger/wifi-injection-repair` (branch `fix/wifi-injection-repair` off `main` @ `f631141`). All paths below are relative to that worktree root.
 
 **Spec:** `docs/superpowers/plans/` companion spec `docs/superpowers/specs/2026-10-31-wifi-injection-repair-design.md`.
 
@@ -250,7 +250,7 @@ Implementer notes: `_open_usbmux_with_cli_fallback` is a NEW method wrapping the
 ```bash
 python3_bin="$HOME/Library/Application Support/PathChanger/runtime/location/bin/python3"
 timeout 60 "$python3_bin" scripts/verify_bridge_lane.py \
-  --udid 00008130-000C5144019A001C --lat 37.7665 --lng -122.4281 --hold 40
+  --udid 00000000-0000000000000002 --lat 37.7665 --lng -122.4281 --hold 40
 ```
 Expected: `APPLIED …` lines with no exceptions; owner confirms the map moves and holds. Then inspect the journal channel:
 ```bash

@@ -1,4 +1,8 @@
 // swift-tools-version: 5.9
+//
+//  UNSUPPORTED — not distributed. Experimental reference code only; see
+//  PathChangerCompanion/README.md. Not referenced by the macOS app build.
+//
 
 import PackageDescription
 

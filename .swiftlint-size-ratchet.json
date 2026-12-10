@@ -1,0 +1,521 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "rule": "cyclomatic_complexity",
+      "file": "PathChanger/Core/BoundedProcessRunner.swift",
+      "symbol": "private static func execute(",
+      "max": 14
+    },
+    {
+      "rule": "cyclomatic_complexity",
+      "file": "PathChanger/Core/BoundedProcessRunner.swift",
+      "symbol": "private static func executeSeparated(",
+      "max": 22
+    },
+    {
+      "rule": "cyclomatic_complexity",
+      "file": "PathChanger/Core/DependencyValidator.swift",
+      "symbol": "static func stagedManagedRuntimeRebuild(",
+      "max": 12
+    },
+    {
+      "rule": "cyclomatic_complexity",
+      "file": "PathChanger/Core/PlaceNameResolver.swift",
+      "symbol": "private func lookUp(_ coordinate: LocationCoordinate, after wait: TimeInterval) async {",
+      "max": 18
+    },
+    {
+      "rule": "cyclomatic_complexity",
+      "file": "PathChanger/Core/PythonPathResolver.swift",
+      "symbol": "init?(_ string: String) {",
+      "max": 13
+    },
+    {
+      "rule": "cyclomatic_complexity",
+      "file": "PathChanger/Core/ReliabilityManager.swift",
+      "symbol": "static func classify(_ error: Error) -> ErrorClassification {",
+      "max": 17
+    },
+    {
+      "rule": "cyclomatic_complexity",
+      "file": "PathChanger/Core/StateManagers/LocationSessionCoordinator.swift",
+      "symbol": "func recover(",
+      "max": 23
+    },
+    {
+      "rule": "cyclomatic_complexity",
+      "file": "PathChanger/Core/StateManagers/LocationSessionCoordinator.swift",
+      "symbol": "func reject(requestID: UUID, error: Error) -> LocationSessionTransitionError? {",
+      "max": 11
+    },
+    {
+      "rule": "cyclomatic_complexity",
+      "file": "PathChanger/Core/StateManagers/LocationSessionCoordinator.swift",
+      "symbol": "private func accept(",
+      "max": 14
+    },
+    {
+      "rule": "type_body_length",
+      "file": "PathChanger/Core/StateManagers/LocationSessionCoordinator.swift",
+      "symbol": "final class LocationSessionCoordinator: ObservableObject {",
+      "max": 486
+    },
+    {
+      "rule": "cyclomatic_complexity",
+      "file": "PathChanger/Device/DevLocationBridge.swift",
+      "symbol": "func clear(target: LocationInjectionTarget, session: LocationSessionIdentity?) async throws {",
+      "max": 14
+    },
+    {
+      "rule": "file_length",
+      "file": "PathChanger/Device/DevLocationBridge.swift",
+      "symbol": null,
+      "max": 1128
+    },
+    {
+      "rule": "cyclomatic_complexity",
+      "file": "PathChanger/Device/DeviceManager.swift",
+      "symbol": "private static func parseJSONObjectArray(from output: String) -> [[String: Any]]? {",
+      "max": 11
+    },
+    {
+      "rule": "file_length",
+      "file": "PathChanger/Device/DeviceManager.swift",
+      "symbol": null,
+      "max": 1559
+    },
+    {
+      "rule": "type_body_length",
+      "file": "PathChanger/Device/DeviceManager.swift",
+      "symbol": "class DeviceManager: ObservableObject {",
+      "max": 840
+    },
+    {
+      "rule": "cyclomatic_complexity",
+      "file": "PathChanger/Device/PersistentLocationBridge.swift",
+      "symbol": "func connectOrLaunch(replacingHelperFromAnotherBuild: Bool = true) async throws -> ManagedLocationHelperConnection {",
+      "max": 20
+    },
+    {
+      "rule": "cyclomatic_complexity",
+      "file": "PathChanger/Device/PersistentLocationBridge.swift",
+      "symbol": "func send<Request: Encodable & Sendable, Response: Decodable & Sendable>(",
+      "max": 21
+    },
+    {
+      "rule": "file_length",
+      "file": "PathChanger/Device/PersistentLocationBridge.swift",
+      "symbol": null,
+      "max": 3472
+    },
+    {
+      "rule": "type_body_length",
+      "file": "PathChanger/Device/PersistentLocationBridge.swift",
+      "symbol": "final class ManagedLocationHelperController {",
+      "max": 692
+    },
+    {
+      "rule": "type_body_length",
+      "file": "PathChanger/Device/PersistentLocationBridge.swift",
+      "symbol": "final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSource, DeviceConnectionOpening {",
+      "max": 1145
+    },
+    {
+      "rule": "cyclomatic_complexity",
+      "file": "PathChanger/Device/TunnelHealthMonitor.swift",
+      "symbol": "private func checkTunnelConnectivity() async -> Bool {",
+      "max": 11
+    },
+    {
+      "rule": "cyclomatic_complexity",
+      "file": "PathChanger/Device/TunnelStateMachine.swift",
+      "symbol": "private func transition(from currentState: TunnelState, event: TunnelEvent) -> TransitionResult {",
+      "max": 23
+    },
+    {
+      "rule": "cyclomatic_complexity",
+      "file": "PathChanger/Device/TunnelStateMachine.swift",
+      "symbol": "static func == (lhs: TunnelEvent, rhs: TunnelEvent) -> Bool {",
+      "max": 11
+    },
+    {
+      "rule": "function_body_length",
+      "file": "PathChanger/Device/TunnelStateMachine.swift",
+      "symbol": "private func transition(from currentState: TunnelState, event: TunnelEvent) -> TransitionResult {",
+      "max": 208
+    },
+    {
+      "rule": "cyclomatic_complexity",
+      "file": "PathChanger/Device/TunneldManager.swift",
+      "symbol": "private func applicationShouldTerminateOnMainActor(",
+      "max": 15
+    },
+    {
+      "rule": "cyclomatic_complexity",
+      "file": "PathChanger/Device/TunneldManager.swift",
+      "symbol": "private func connectHelper(mode: TunnelMode, deviceId: String?, wait: DeviceVisibilityWait) async -> Bool {",
+      "max": 21
+    },
+    {
+      "rule": "file_length",
+      "file": "PathChanger/Device/TunneldManager.swift",
+      "symbol": null,
+      "max": 1993
+    },
+    {
+      "rule": "type_body_length",
+      "file": "PathChanger/Device/TunneldManager.swift",
+      "symbol": "class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectControlling {",
+      "max": 882
+    },
+    {
+      "rule": "cyclomatic_complexity",
+      "file": "PathChanger/GPX/GPXParser.swift",
+      "symbol": "func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {",
+      "max": 44
+    },
+    {
+      "rule": "cyclomatic_complexity",
+      "file": "PathChanger/GPX/GPXParser.swift",
+      "symbol": "func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,",
+      "max": 12
+    },
+    {
+      "rule": "cyclomatic_complexity",
+      "file": "PathChanger/GPX/GPXParser.swift",
+      "symbol": "static func createGPX(from gpxFile: GPXFile) -> String {",
+      "max": 14
+    },
+    {
+      "rule": "cyclomatic_complexity",
+      "file": "PathChanger/PathChangerApp.swift",
+      "symbol": "func apply(_ coordinate: LocationCoordinate, arrivalAt arrivalLeg: StopTravelLeg?) async -> Bool {",
+      "max": 11
+    },
+    {
+      "rule": "cyclomatic_complexity",
+      "file": "PathChanger/PathChangerApp.swift",
+      "symbol": "func clearLocation(reconcilingConnection: Bool = true) async {",
+      "max": 25
+    },
+    {
+      "rule": "cyclomatic_complexity",
+      "file": "PathChanger/PathChangerApp.swift",
+      "symbol": "func prepareForQuit(_ choice: LocationQuitChoice) async -> LocationQuitPreparationResult {",
+      "max": 13
+    },
+    {
+      "rule": "cyclomatic_complexity",
+      "file": "PathChanger/PathChangerApp.swift",
+      "symbol": "func stageLocation(_ coordinate: LocationCoordinate, for mode: AppMode) {",
+      "max": 21
+    },
+    {
+      "rule": "cyclomatic_complexity",
+      "file": "PathChanger/PathChangerApp.swift",
+      "symbol": "func startSimulation() async {",
+      "max": 22
+    },
+    {
+      "rule": "cyclomatic_complexity",
+      "file": "PathChanger/PathChangerApp.swift",
+      "symbol": "init(",
+      "max": 32
+    },
+    {
+      "rule": "cyclomatic_complexity",
+      "file": "PathChanger/PathChangerApp.swift",
+      "symbol": "init(",
+      "max": 28
+    },
+    {
+      "rule": "cyclomatic_complexity",
+      "file": "PathChanger/PathChangerApp.swift",
+      "symbol": "private func applyPlannedLocation(",
+      "max": 22
+    },
+    {
+      "rule": "cyclomatic_complexity",
+      "file": "PathChanger/PathChangerApp.swift",
+      "symbol": "private func driveStopRun(",
+      "max": 25
+    },
+    {
+      "rule": "cyclomatic_complexity",
+      "file": "PathChanger/PathChangerApp.swift",
+      "symbol": "private func handleLocationSessionLoss(",
+      "max": 12
+    },
+    {
+      "rule": "cyclomatic_complexity",
+      "file": "PathChanger/PathChangerApp.swift",
+      "symbol": "private func runAutomaticReconnect(",
+      "max": 16
+    },
+    {
+      "rule": "cyclomatic_complexity",
+      "file": "PathChanger/PathChangerApp.swift",
+      "symbol": "private func startJoystick(at start: LocationCoordinate) async {",
+      "max": 14
+    },
+    {
+      "rule": "file_length",
+      "file": "PathChanger/PathChangerApp.swift",
+      "symbol": null,
+      "max": 4294
+    },
+    {
+      "rule": "function_body_length",
+      "file": "PathChanger/PathChangerApp.swift",
+      "symbol": "func clearLocation(reconcilingConnection: Bool = true) async {",
+      "max": 161
+    },
+    {
+      "rule": "function_body_length",
+      "file": "PathChanger/PathChangerApp.swift",
+      "symbol": "init(",
+      "max": 219
+    },
+    {
+      "rule": "function_body_length",
+      "file": "PathChanger/PathChangerApp.swift",
+      "symbol": "private func driveStopRun(",
+      "max": 215
+    },
+    {
+      "rule": "type_body_length",
+      "file": "PathChanger/PathChangerApp.swift",
+      "symbol": "class AppState: ObservableObject, LocationTerminationHandling {",
+      "max": 2932
+    },
+    {
+      "rule": "function_parameter_count",
+      "file": "PathChanger/Simulation/StopTravelPlan.swift",
+      "symbol": "static func legStart(",
+      "max": 6
+    },
+    {
+      "rule": "function_parameter_count",
+      "file": "PathChanger/Simulation/StopTravelPlan.swift",
+      "symbol": "static func plan(",
+      "max": 7
+    },
+    {
+      "rule": "function_parameter_count",
+      "file": "PathChanger/Simulation/StopTravelPlan.swift",
+      "symbol": "static func straightLineRefusal(",
+      "max": 6
+    },
+    {
+      "rule": "file_length",
+      "file": "PathChanger/UI/ContentView.swift",
+      "symbol": null,
+      "max": 1225
+    },
+    {
+      "rule": "function_parameter_count",
+      "file": "PathChanger/UI/ContentView.swift",
+      "symbol": "private func statusChip(",
+      "max": 6
+    },
+    {
+      "rule": "function_parameter_count",
+      "file": "PathChanger/UI/ContentView.swift",
+      "symbol": "static func resolve(",
+      "max": 7
+    },
+    {
+      "rule": "type_body_length",
+      "file": "PathChanger/UI/ContentView.swift",
+      "symbol": "struct ContentView: View {",
+      "max": 627
+    },
+    {
+      "rule": "file_length",
+      "file": "PathChanger/UI/ModeContextCard.swift",
+      "symbol": null,
+      "max": 1451
+    },
+    {
+      "rule": "type_body_length",
+      "file": "PathChanger/UI/ModeContextCard.swift",
+      "symbol": "struct ModeContextCard: View {",
+      "max": 662
+    },
+    {
+      "rule": "function_parameter_count",
+      "file": "PathChanger/UI/StopTravelCardText.swift",
+      "symbol": "static func nextMoveSummary(",
+      "max": 6
+    },
+    {
+      "rule": "file_length",
+      "file": "Tests/PathChangerTests/AppStateSimulationTests.swift",
+      "symbol": null,
+      "max": 2922
+    },
+    {
+      "rule": "type_body_length",
+      "file": "Tests/PathChangerTests/AppStateSimulationTests.swift",
+      "symbol": "final class AppStateSimulationTests: XCTestCase {",
+      "max": 2347
+    },
+    {
+      "rule": "file_length",
+      "file": "Tests/PathChangerTests/AutomaticReconnectTests.swift",
+      "symbol": null,
+      "max": 2862
+    },
+    {
+      "rule": "type_body_length",
+      "file": "Tests/PathChangerTests/AutomaticReconnectTests.swift",
+      "symbol": "final class AutomaticReconnectTests: XCTestCase {",
+      "max": 1398
+    },
+    {
+      "rule": "type_body_length",
+      "file": "Tests/PathChangerTests/DevLocationBridgeReceiptTests.swift",
+      "symbol": "final class DevLocationBridgeReceiptTests: XCTestCase {",
+      "max": 597
+    },
+    {
+      "rule": "type_body_length",
+      "file": "Tests/PathChangerTests/DeveloperDiskImagePreparerTests.swift",
+      "symbol": "final class DeveloperDiskImagePreparerTests: XCTestCase {",
+      "max": 548
+    },
+    {
+      "rule": "cyclomatic_complexity",
+      "file": "Tests/PathChangerTests/DeviceCacheTests.swift",
+      "symbol": "static func offenders(in root: URL) throws -> [String] {",
+      "max": 13
+    },
+    {
+      "rule": "type_body_length",
+      "file": "Tests/PathChangerTests/DeviceManagerIntegrationTests.swift",
+      "symbol": "final class DeviceDiscoveryReconciliationTests: XCTestCase {",
+      "max": 455
+    },
+    {
+      "rule": "file_length",
+      "file": "Tests/PathChangerTests/LocationSessionCoordinatorTests.swift",
+      "symbol": null,
+      "max": 1157
+    },
+    {
+      "rule": "type_body_length",
+      "file": "Tests/PathChangerTests/LocationSessionCoordinatorTests.swift",
+      "symbol": "final class LocationSessionCoordinatorTests: XCTestCase {",
+      "max": 938
+    },
+    {
+      "rule": "file_length",
+      "file": "Tests/PathChangerTests/ModePersistenceTests.swift",
+      "symbol": null,
+      "max": 1596
+    },
+    {
+      "rule": "type_body_length",
+      "file": "Tests/PathChangerTests/ModePersistenceTests.swift",
+      "symbol": "final class ModePersistenceTests: XCTestCase {",
+      "max": 1037
+    },
+    {
+      "rule": "file_length",
+      "file": "Tests/PathChangerTests/PersistentLocationBridgeTests.swift",
+      "symbol": null,
+      "max": 6549
+    },
+    {
+      "rule": "function_body_length",
+      "file": "Tests/PathChangerTests/PersistentLocationBridgeTests.swift",
+      "symbol": "func testPythonHelperDiskImageCommandsUseTheHeldConnection() throws {",
+      "max": 195
+    },
+    {
+      "rule": "function_body_length",
+      "file": "Tests/PathChangerTests/PersistentLocationBridgeTests.swift",
+      "symbol": "func testPythonHelperMobdev2LaneVerdictKeepsWaitingOnlyOnTransportFailures() throws {",
+      "max": 177
+    },
+    {
+      "rule": "function_body_length",
+      "file": "Tests/PathChangerTests/PersistentLocationBridgeTests.swift",
+      "symbol": "func testPythonHelperOpensRemotePairingLaneWhenUsbmuxSeesNoDevice() throws {",
+      "max": 220
+    },
+    {
+      "rule": "function_body_length",
+      "file": "Tests/PathChangerTests/PersistentLocationBridgeTests.swift",
+      "symbol": "func testPythonHelperRemotePairingLaneVerdicts() throws {",
+      "max": 183
+    },
+    {
+      "rule": "function_body_length",
+      "file": "Tests/PathChangerTests/PersistentLocationBridgeTests.swift",
+      "symbol": "func testPythonHelperWiFiLanesRetryNewAdvertsAndDiscoverConcurrently() throws {",
+      "max": 189
+    },
+    {
+      "rule": "function_body_length",
+      "file": "Tests/PathChangerTests/PersistentLocationBridgeTests.swift",
+      "symbol": "private func mobdev2LaneFixture() -> String {",
+      "max": 175
+    },
+    {
+      "rule": "type_body_length",
+      "file": "Tests/PathChangerTests/PersistentLocationBridgeTests.swift",
+      "symbol": "final class LocationBridgeScriptTests: XCTestCase {",
+      "max": 3225
+    },
+    {
+      "rule": "type_body_length",
+      "file": "Tests/PathChangerTests/PersistentLocationBridgeTests.swift",
+      "symbol": "final class ManagedLocationHelperRecordTests: XCTestCase {",
+      "max": 1756
+    },
+    {
+      "rule": "file_length",
+      "file": "Tests/PathChangerTests/StateManagerTests.swift",
+      "symbol": null,
+      "max": 1059
+    },
+    {
+      "rule": "file_length",
+      "file": "Tests/PathChangerTests/StopTravelEngineTests.swift",
+      "symbol": null,
+      "max": 1637
+    },
+    {
+      "rule": "type_body_length",
+      "file": "Tests/PathChangerTests/StopTravelEngineTests.swift",
+      "symbol": "final class StopTravelEngineTests: XCTestCase {",
+      "max": 764
+    },
+    {
+      "rule": "type_body_length",
+      "file": "Tests/PathChangerTests/TunnelStateMachineTests.swift",
+      "symbol": "final class TunnelStateMachineTests: XCTestCase {",
+      "max": 493
+    },
+    {
+      "rule": "file_length",
+      "file": "Tests/PathChangerTests/TunneldManagerTests.swift",
+      "symbol": null,
+      "max": 2872
+    },
+    {
+      "rule": "type_body_length",
+      "file": "Tests/PathChangerTests/TunneldManagerTests.swift",
+      "symbol": "final class TunneldManagerTests: XCTestCase {",
+      "max": 2035
+    },
+    {
+      "rule": "file_length",
+      "file": "Tests/PathChangerTests/UIComponentTests.swift",
+      "symbol": null,
+      "max": 1445
+    }
+  ]
+}

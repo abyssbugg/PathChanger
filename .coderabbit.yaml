@@ -1,0 +1,67 @@
+# CodeRabbit — change review for pull requests into main.
+# Division of labour: Codacy = static analysis/security; CodeRabbit = reviewing the change
+# for bugs, state truth, security, maintainability, performance, architecture;
+# Sourcery = Python refactoring suggestions; CI (GitHub Actions / CircleCI) = gates.
+# Linters that Codacy or CI already run are disabled here to avoid duplicate noise.
+language: en-US
+reviews:
+  profile: chill
+  request_changes_workflow: false
+  high_level_summary: true
+  review_status: true
+  collapse_walkthrough: true
+  poem: false
+  auto_review:
+    enabled: true
+    drafts: false
+    base_branches:
+      - main
+  path_filters:
+    - "!PathChanger.xcodeproj/**"
+    - "!docs/archive/**"
+    - "!**/Package.resolved"
+    - "!scripts/requirements-location.lock"
+    - "!.swiftlint-baseline.json"
+    - "!.swiftlint-size-ratchet.json"
+  path_instructions:
+    - path: "PathChanger/Device/**"
+      instructions: >-
+        Device/bridge code. Flag any path that reports a location as applied without a provider
+        acknowledgement, labels a transport from a request or lane name instead of the measured
+        value (unknown is allowed), reuses a connection across a transport change, or drops
+        "possibly applied" uncertainty. Never accept logging of device identifiers, coordinates
+        or tokens.
+    - path: "PathChanger/Core/StateManagers/**"
+      instructions: >-
+        Session/recovery state. Check the Stop latch and recovery latch are not bypassed, recovery
+        stays bounded (10 bursts / 30 minutes) with one owner, and the GUI never shows Ready or
+        Idle when the state is unknown.
+    - path: "PathChanger/PathChangerApp.swift"
+      instructions: >-
+        Composition root. Watch for main-actor blocking, cancellation leaks, and Clear/Quit
+        paths that skip confirmation or eligibility.
+    - path: "scripts/location_bridge.py"
+      instructions: >-
+        Python helper. Check helper.json writes hold helper.json.lock, the socket/record window
+        stays locked, no lock is held across a device command, and measured transport is reported.
+    - path: ".github/workflows/**"
+      instructions: >-
+        Workflows. No untrusted event text in run: source, no secrets in logs, pinned runner
+        and Xcode, fail-closed release checks. CI must validate only; no deployment from CI.
+    - path: "**/*.swift"
+      instructions: >-
+        Locally, raw xcodebuild/xcrun/simctl/devicectl are forbidden (FlowDeck only). Prefer
+        small focused changes; ask for a failing test first for every behaviour change.
+  tools:
+    swiftlint:
+      enabled: false
+    shellcheck:
+      enabled: false
+    ruff:
+      enabled: false
+    markdownlint:
+      enabled: false
+    gitleaks:
+      enabled: false
+chat:
+  auto_reply: true

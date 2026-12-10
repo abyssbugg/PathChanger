@@ -104,9 +104,9 @@ final class StopPanelLayoutTests: XCTestCase {
     private static let snapshotPhase = "after"
     /// ContentView's placement of the card in the map area.
     private static let insets = ModeContextCard.placementInsets
-    /// The map area of the smallest window (760 pt minus the 56 pt title bar), a smaller
+    /// The map area of the smallest window (760 pt minus the title-bar row), a smaller
     /// one, and a tall one.
-    private static let minimumMapHeight: CGFloat = 704
+    private static let minimumMapHeight = WindowLayout.minimumContentSize.height - WindowChrome.titleBarHeight
     private static let smallMapHeight: CGFloat = 506
     private static let tallMapHeight: CGFloat = 986
     private static let mapWidth: CGFloat = 368
@@ -267,10 +267,15 @@ final class StopPanelLayoutTests: XCTestCase {
 
     func testActiveJumpCardKeepsItsFooterInsideASmallerWindow() async {
         let state = await makeActiveJump()
+        MapOverlayFrames.frames = [:]
         let layout = await layOut(state, mode: .jump, mapHeight: Self.smallMapHeight)
         snapshot(layout, name: "jump-active")
-        assertCardFits(layout, "Jump running, small window")
-        XCTAssertEqual(layout.card.height, layout.availableHeight, accuracy: 1, "content taller than the window fills the area and scrolls")
+        // Below the minimum window the full inset is not guaranteed (owner, UX-3 option A, 2026-12-04):
+        // the card stays inside the map edge, scrolls, and its footer (Move, Pause, Reset Route) stays on screen.
+        XCTAssertLessThanOrEqual(layout.card.maxY, layout.mapSize.height + 0.5, "the card \(layout.card) ends inside the map edge")
+        let footer = MapOverlayFrames.frames["cardFooter"] ?? .null
+        XCTAssertTrue(layout.card.insetBy(dx: -0.5, dy: -0.5).contains(footer) && footer.height > 20 && footer.maxY <= layout.mapSize.height + 0.5,
+                      "Move and Reset stay reachable: footer \(footer) inside the card \(layout.card) and the map")
     }
 
     func testPausedJumpCardKeepsItsFooterInside() async {
@@ -315,7 +320,10 @@ final class StopPanelLayoutTests: XCTestCase {
         let layout = await layOut(state, mode: .teleport, mapHeight: Self.minimumMapHeight)
         snapshot(layout, name: "teleport-idle")
         assertCardFits(layout, "Teleport idle")
-        XCTAssertLessThan(layout.card.height, layout.availableHeight - 150, "a short card must not stretch to the window (the old maxHeight regression)")
+        // A card that hugs its content is the same height in the smallest and a tall window
+        // (owner, UX-3 option A, 2026-12-04); the old maxHeight regression stretched it.
+        let tall = await layOut(state, mode: .teleport, mapHeight: Self.tallMapHeight)
+        XCTAssertEqual(layout.card.height, tall.card.height, accuracy: 1, "a short card must not stretch to the window")
     }
 }
 
@@ -334,8 +342,10 @@ final class GUIArrangementSnapshotTests: XCTestCase {
     private let s0 = LocationCoordinate(latitude: 35.68000, longitude: 139.76000)
     private let s1 = LocationCoordinate(latitude: 35.68090, longitude: 139.76000)
     private let s2 = LocationCoordinate(latitude: 35.68090, longitude: 139.76110)
+    /// The three stops for the tests in ScrollCueLayoutTests.swift.
+    var stops: [LocationCoordinate] { [s0, s1, s2] }
     /// About 200 m north of `s0`: a Realistic jump at walking speed waits about 2:20.
-    private let far = LocationCoordinate(latitude: 35.68180, longitude: 139.76000)
+    let far = LocationCoordinate(latitude: 35.68180, longitude: 139.76000)
 
     private var gates: [DelayGate] = []
     private var runs: [Task<Void, Never>] = []
@@ -347,7 +357,7 @@ final class GUIArrangementSnapshotTests: XCTestCase {
         for state in states { await state.stopSimulation() }
         gates.forEach { $0.releaseAll() }
         for run in runs { await run.value }
-        windows.forEach { $0.close() }
+        closeWindows()
         for suite in Set(suites) {
             UserDefaults.standard.removePersistentDomain(forName: suite)
             // removePersistentDomain empties the domain but leaves its plist behind.
@@ -370,12 +380,14 @@ final class GUIArrangementSnapshotTests: XCTestCase {
         productType: "iPhone14,2", productVersion: "17.4", deviceName: "Test iPhone"
     )
 
-    private func makeState(mode: AppMode, stops: [LocationCoordinate] = [], settings: StopTravelSettings? = nil) -> AppState {
+    func makeState(mode: AppMode, stops: [LocationCoordinate] = [], settings: StopTravelSettings? = nil,
+                   placeNameResolver: PlaceNameResolver? = nil) -> AppState {
         let gate = DelayGate()
         gates.append(gate)
         let state = AppState(
             startBackgroundServices: false,
             locationInjector: PanelAckInjector(),
+            placeNameResolver: placeNameResolver,
             routeDelay: { _ in await gate.wait() }
         )
         states.append(state)
@@ -396,7 +408,7 @@ final class GUIArrangementSnapshotTests: XCTestCase {
     }
 
     /// Applies `coordinate` through Teleport (acknowledged at once), then switches to `mode`.
-    private func hold(_ coordinate: LocationCoordinate, on state: AppState, thenMode mode: AppMode) async {
+    func hold(_ coordinate: LocationCoordinate, on state: AppState, thenMode mode: AppMode) async {
         state.activeMode = .teleport
         state.stageLocation(coordinate, for: .teleport)
         await state.startSimulation()
@@ -404,7 +416,7 @@ final class GUIArrangementSnapshotTests: XCTestCase {
         state.activeMode = mode
     }
 
-    private func start(_ state: AppState, until condition: @escaping () -> Bool) async {
+    func start(_ state: AppState, until condition: @escaping () -> Bool) async {
         let run = Task { await state.startSimulation() }
         runs.append(run)
         await waitUntil(condition)
@@ -418,7 +430,7 @@ final class GUIArrangementSnapshotTests: XCTestCase {
         XCTFail("condition not reached", file: file, line: line)
     }
 
-    private func settings(_ mode: AppMode, _ change: (inout StopTravelSettings) -> Void) -> StopTravelSettings {
+    func settings(_ mode: AppMode, _ change: (inout StopTravelSettings) -> Void) -> StopTravelSettings {
         var settings = StopTravelSettings.defaults(for: mode)
         change(&settings)
         return settings
@@ -447,13 +459,24 @@ final class GUIArrangementSnapshotTests: XCTestCase {
         return defaults
     }
 
+    func near(_ lhs: CGFloat, _ rhs: CGFloat) -> Bool { abs(lhs - rhs) <= 0.5 }
+
+    /// Closes every window and drops its content, so no view of an earlier render lays out again.
+    func closeWindows() {
+        for window in windows {
+            window.contentView = nil
+            window.close()
+        }
+        windows = []
+    }
+
     @discardableResult
-    private func render<V: View>(_ view: V, size: CGSize, dark: Bool, name: String) async -> NSView {
+    func render<V: View>(_ view: V, size: CGSize, dark: Bool, name: String, titled: Bool = false) async -> NSView {
         let hosting = NSHostingView(rootView: view
             .defaultAppStorage(storage(dark: dark))
             .environment(\.colorScheme, dark ? .dark : .light))
         hosting.sizingOptions = []
-        let window = NSWindow(
+        let window = titled ? TestAppWindow.make(size: size) : NSWindow(
             contentRect: NSRect(origin: NSPoint(x: -20_000, y: -20_000), size: size),
             styleMask: [.borderless],
             backing: .buffered,
@@ -472,6 +495,7 @@ final class GUIArrangementSnapshotTests: XCTestCase {
             RunLoop.main.run(until: Date().addingTimeInterval(0.04))
             await Task.yield()
         }
+        if titled { await TestAppWindow.settle(window, hosting, size: size) }
         XCTAssertEqual(hosting.bounds.size, size, "harness: the host keeps its size (\(name))")
         write(container, name: "\(name)-\(dark ? "dark" : "light")")
         return container
@@ -488,7 +512,7 @@ final class GUIArrangementSnapshotTests: XCTestCase {
         XCTAssertNoThrow(try png.write(to: file))
     }
 
-    private func window(_ state: AppState, _ initial: ContentViewInitialState) -> some View {
+    func window(_ state: AppState, _ initial: ContentViewInitialState) -> some View {
         ContentView(initialState: initial)
             .environmentObject(state)
             .environmentObject(TunneldManager.shared)
@@ -496,7 +520,7 @@ final class GUIArrangementSnapshotTests: XCTestCase {
 
     private func renderWindow(_ state: AppState, _ initial: ContentViewInitialState, name: String) async {
         for dark in [false, true] {
-            await render(window(state, initial), size: Self.windowSize, dark: dark, name: "window-\(name)")
+            await render(window(state, initial), size: Self.windowSize, dark: dark, name: "window-\(name)", titled: true)
         }
     }
 
@@ -646,7 +670,7 @@ final class GUIArrangementSnapshotTests: XCTestCase {
                 TunnelPillFace(model: fixture.model)
                 Spacer()
             }
-            .frame(height: 56)
+            .frame(height: WindowChrome.titleBarHeight)
             .background(Organic.surface)
             .overlay(alignment: .bottom) { Rectangle().fill(Organic.neutral400).frame(height: 1) }
             if let notice = fixture.notice {
@@ -656,5 +680,258 @@ final class GUIArrangementSnapshotTests: XCTestCase {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Organic.bg)
+    }
+}
+
+/// UI-001 / D8: the main window and its content share one minimum size, so the
+/// window can never be resized below what the panels ask for. The audit saw the
+/// panels clip when the window allowed 1100 points while the content asked for 1180.
+@MainActor
+final class WindowMinimumSizeTests: XCTestCase {
+    private static let sharedFrame =
+        ".frame(minWidth: WindowLayout.minimumContentSize.width, minHeight: WindowLayout.minimumContentSize.height)"
+
+    func testTheWindowAndTheContentDeclareTheSameMinimum() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        // Both root branches of the window group: the main content and the dependency error.
+        let roots = [
+            "PathChanger/PathChangerApp.swift",
+            "PathChanger/UI/ContentView.swift",
+            "PathChanger/UI/DependencyErrorView.swift"
+        ]
+        for file in roots {
+            let source = try String(contentsOf: root.appendingPathComponent(file), encoding: .utf8)
+            XCTAssertEqual(
+                source.components(separatedBy: Self.sharedFrame).count - 1, 1,
+                "\(file) must size its root with WindowLayout.minimumContentSize"
+            )
+            // A window-scale numeric minimum (four or more digits, like the old 1100 or
+            // 1180); small control frames such as `minWidth: 44` are not the root size.
+            XCTAssertNil(
+                source.range(of: #"\.frame\(minWidth: *[0-9]{4,}"#, options: .regularExpression),
+                "\(file) must not declare a numeric window minimum of its own"
+            )
+        }
+    }
+
+    func testTheMinimumIsAtLeastWhatThePanelsNeed() {
+        // WIN-2 (owner queue v2, 2026-12-08; was D8's 1150 x 740 floor, then WIN-1's 960 x 640): the minimum is
+        // 800 x 560 and the location panel stays one row (LocationRowPlan compacts it); the layout tests check
+        // every overlay from the minimum to full screen.
+        XCTAssertEqual(WindowLayout.minimumContentSize, CGSize(width: 800, height: 560))
+        XCTAssertEqual(WindowLayout.oneRowDesignSize, CGSize(width: 1180, height: 760))
+    }
+
+    func testTheContentAsksForExactlyTheSharedMinimum() throws {
+        try PathChangerTestEnvironment.skipUnlessAppHosted("Measures the app's window, MapKit or sheet layout with its localized strings, which needs the app host.")
+        let state = AppState(startBackgroundServices: false, locationInjector: FakeLocationInjector())
+        let hosting = NSHostingView(rootView: ContentView()
+            .environmentObject(state)
+            .environmentObject(TunneldManager.shared)
+            .defaultAppStorage(AppPreferences.store))
+        XCTAssertEqual(hosting.fittingSize, WindowLayout.minimumContentSize)
+    }
+}
+
+// MARK: - UI-005 map overlay insets
+
+/// One measured window: the map's frame, MapKit's own views by kind, and the overlays
+/// the app records (`MapOverlayFrames`), all in window coordinates with y down.
+struct MapOverlayMeasurement {
+    var map: CGRect = .null
+    var mapKit: [String: [CGRect]] = [:]
+    var overlays: [String: CGRect] = [:]
+
+    /// The inset every overlay must keep: the designed `MapOverlayLayout.inset`, and never
+    /// less than the margin MapKit keeps for its own Apple Maps logo, measured in the same
+    /// window, so shrinking the constant cannot pass. Nil when the logo was not measured.
+    var requiredInset: CGFloat? {
+        guard let logo = mapKit["logo"]?.first, !map.isNull, logo.minX > map.minX else { return nil }
+        return max(MapOverlayLayout.inset, logo.minX - map.minX)
+    }
+}
+
+/// True when the two frames share an area; frames that only touch do not overlap.
+func overlap(_ first: CGRect, _ second: CGRect) -> Bool {
+    let shared = first.intersection(second)
+    return !shared.isNull && shared.width > 0 && shared.height > 0
+}
+
+/// One bottom-leading overlay case: the mode, whether its card is open, and the
+/// recorded overlay to check.
+private struct BottomLeadingCase {
+    let name: String
+    let mode: AppMode
+    let cardOpen: Bool
+    let overlay: String
+}
+
+/// How far apart two trailing edges in the control column may measure: half a point, one
+/// pixel on a 2x display. The column's `VStack(alignment: .trailing)` lines the edges up
+/// exactly; on 4afb9a6 all four measured the same x to the point.
+private let columnAlignmentTolerance: CGFloat = 0.5
+
+private let mapKitViewKinds: [(kind: String, classFragment: String)] = [
+    ("map", "MKMapView"), ("compass", "CompassView"), ("pitch", "PitchControl"),
+    ("logo", "AppleLogo"), ("legal", "AttributionLabel")
+]
+
+extension GUIArrangementSnapshotTests {
+    /// The minimum window and a large one. Light and Dark measured the same on 598ac22,
+    /// so the layout is measured in Light.
+    /// WIN-2: the minimum, 960 x 640, the one-row design window, two common sizes and a full-screen 16-inch display (1728 x 1117).
+    static let overlayWindowSizes = [WindowLayout.minimumContentSize, CGSize(width: 960, height: 640), WindowLayout.oneRowDesignSize,
+                                     CGSize(width: 1440, height: 900),
+                                     CGSize(width: 1800, height: 1100), CGSize(width: 1728, height: 1117)]
+
+    func measureOverlays(_ state: AppState, _ initial: ContentViewInitialState, size: CGSize, name: String) async -> MapOverlayMeasurement {
+        // An earlier window's views keep laying out and would overwrite the shared records: take them down first.
+        closeWindows()
+        MapOverlayFrames.frames = [:]
+        MapOverlayFrames.settled = [:]
+        MapOverlayFrames.locationRow = nil
+        let container = await render(window(state, initial), size: size, dark: false, name: "overlays-\(name)", titled: true)
+        for _ in 0..<10 {
+            container.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+            await Task.yield()
+        }
+        write(container, name: "overlays-\(name)-settled")
+        // The frames of this window's tree after its final layout pass, each recorded once.
+        var result = MapOverlayMeasurement(overlays: MapOverlayFrames.settled)
+        func walk(_ view: NSView) {
+            guard !view.isHidden, view.alphaValue > 0 else { return }
+            let className = String(describing: type(of: view))
+            if let kind = mapKitViewKinds.first(where: { className.contains($0.classFragment) })?.kind {
+                var frame = view.convert(view.bounds, to: container)
+                frame.origin.y = container.bounds.height - frame.maxY
+                if kind == "map" { result.map = frame } else { result.mapKit[kind, default: []].append(frame) }
+            }
+            view.subviews.forEach(walk)
+        }
+        walk(container)
+        return result
+    }
+
+    func label(_ size: CGSize) -> String { "\(Int(size.width))×\(Int(size.height))" }
+
+    /// UI-005: MapKit's scale, compass and pitch control and the zoom buttons form one column
+    /// at the map's trailing edge: each ends one inset in from that edge (no closer and no
+    /// further), on the zoom buttons' trailing edge, none on top of another or of the
+    /// coordinate footer, and each one inset above the bottom edge. On 598ac22 MapKit drew the
+    /// pitch control over the zoom buttons. MapKit hides its scale until the map zooms, so at
+    /// rest the scale is measured by its zero-size slot, which keeps the column's trailing edge.
+    func testMapControlsShareOneColumnInsetFromTheEdges() async throws {
+        try PathChangerTestEnvironment.skipUnlessAppHosted("Measures the app's window, MapKit or sheet layout with its localized strings, which needs the app host.")
+        for size in Self.overlayWindowSizes {
+            let state = makeState(mode: .teleport)
+            await hold(s0, on: state, thenMode: .teleport)
+            let measured = await measureOverlays(state, ContentViewInitialState(mode: .teleport), size: size, name: "controls-\(label(size))")
+            XCTAssertEqual(measured.mapKit["compass"]?.count, 1, "harness: one MapKit compass (\(label(size)))")
+            XCTAssertEqual(measured.mapKit["pitch"]?.count, 1, "harness: one MapKit pitch control (\(label(size)))")
+            guard let compass = measured.mapKit["compass"]?.first, let pitch = measured.mapKit["pitch"]?.first,
+                  let zoom = measured.overlays["zoomStack"], let footer = measured.overlays["mapFooterContent"], !measured.map.isNull else {
+                XCTFail("harness: map, compass, pitch control, zoom buttons and coordinate footer measured (\(label(size))): \(measured)")
+                continue
+            }
+            guard let required = measured.requiredInset else {
+                XCTFail("harness: MapKit's logo margin measured (\(label(size))): \(measured)")
+                continue
+            }
+            guard let scale = measured.overlays["mapScale"] else {
+                XCTFail("harness: the scale's slot measured (\(label(size))): \(measured)")
+                continue
+            }
+            let controls = ["scale": scale, "compass": compass, "pitch control": pitch, "zoom buttons": zoom]
+            let all = controls.merging(["coordinate footer": footer]) { first, _ in first }
+            let names = all.keys.sorted()
+            for (index, first) in names.enumerated() {
+                for second in names[(index + 1)...] {
+                    XCTAssertFalse(overlap(all[first]!, all[second]!),
+                                   "\(first) \(all[first]!) overlaps \(second) \(all[second]!) (\(label(size)))")
+                }
+            }
+            for (name, frame) in controls {
+                XCTAssertGreaterThanOrEqual(measured.map.maxX - frame.maxX, required,
+                                            "\(name) \(frame) is one inset from the map's trailing edge \(measured.map.maxX) (\(label(size)))")
+                XCTAssertLessThanOrEqual(measured.map.maxX - frame.maxX, required + columnAlignmentTolerance,
+                                         "\(name) \(frame) sits at the map's trailing edge \(measured.map.maxX), one inset in (\(label(size)))")
+                XCTAssertEqual(frame.maxX, zoom.maxX, accuracy: columnAlignmentTolerance,
+                               "\(name) \(frame) shares the column's trailing edge with the zoom buttons \(zoom) (\(label(size)))")
+                XCTAssertGreaterThanOrEqual(measured.map.maxY - frame.maxY, required,
+                                            "\(name) \(frame) is one inset above the map's bottom edge \(measured.map.maxY) (\(label(size)))")
+            }
+        }
+    }
+
+    /// UI-005: the joystick dial and a tall mode card end one inset above MapKit's Apple
+    /// Maps logo and Legal link, and one inset from the map's leading edge. On 598ac22 the
+    /// dial overlapped the logo and the Jump card covered both at 1180×760.
+    func testBottomLeadingOverlaysStayClearOfMapKitsAttribution() async throws {
+        try PathChangerTestEnvironment.skipUnlessAppHosted("Measures the app's window, MapKit or sheet layout with its localized strings, which needs the app host.")
+        let cases = [
+            BottomLeadingCase(name: "joystick", mode: .joystick, cardOpen: false, overlay: "joystickDial"),
+            BottomLeadingCase(name: "jump", mode: .jump, cardOpen: true, overlay: "modeCard")
+        ]
+        for size in Self.overlayWindowSizes {
+            for item in cases {
+                let state = makeState(mode: item.mode, stops: item.mode == .jump ? [s0] : [])
+                let measured = await measureOverlays(state, ContentViewInitialState(mode: item.mode, cardOpen: item.cardOpen),
+                                              size: size, name: "attribution-\(item.name)-\(label(size))")
+                let attribution = ["Apple Maps logo": measured.mapKit["logo"] ?? [], "Legal link": measured.mapKit["legal"] ?? []]
+                guard let overlay = measured.overlays[item.overlay], attribution.values.allSatisfy({ $0.count == 1 }),
+                      let required = measured.requiredInset else {
+                    XCTFail("harness: \(item.overlay), one logo and one Legal link measured (\(item.name), \(label(size))): \(measured)")
+                    continue
+                }
+                XCTAssertGreaterThanOrEqual(overlay.minX - measured.map.minX, required,
+                                            "\(item.overlay) \(overlay) is one inset from the map's leading edge (\(label(size)))")
+                for (name, frames) in attribution {
+                    let frame = frames[0]
+                    guard frame.minX < overlay.maxX, overlay.minX < frame.maxX else { continue }
+                    XCTAssertGreaterThanOrEqual(frame.minY - overlay.maxY, required,
+                                                "\(item.overlay) \(overlay) ends one inset above MapKit's \(name) \(frame) (\(label(size)))")
+                }
+            }
+        }
+    }
+
+    /// UI-005 + UX-7: at rest the panel handle sits one inset from the map's leading edge, centred on the map.
+    /// An open card, the mode card or the Saved card, carries it on its trailing edge: no gap (within 0.5 pt),
+    /// the handle within the card's height, so the card appears to come out of the handle.
+    func testThePanelHandleRestsInsetAndIsAttachedToAnOpenCard() async throws {
+        try PathChangerTestEnvironment.skipUnlessAppHosted("Measures the app's window, MapKit or sheet layout with its localized strings, which needs the app host.")
+        for size in Self.overlayWindowSizes {
+            let closed = await measureOverlays(makeState(mode: .jump, stops: [s0]), ContentViewInitialState(mode: .jump, cardOpen: false),
+                                               size: size, name: "handle-closed-\(label(size))")
+            if let handle = closed.overlays["panelHandle"], let required = closed.requiredInset {
+                XCTAssertEqual(handle.minX - closed.map.minX, required, accuracy: 0.5,
+                               "closed: the handle \(handle) rests one inset from the map's leading edge (\(label(size)))")
+                // Resting place unchanged: measured on 9fc1a29 (before UX-7) at both sizes, (16, 383) at 1180×760 and
+                // (16, 553) at 1800×1100, a 17×46 handle whose centre is 26 pt below the map's centre.
+                XCTAssertEqual(handle.midY - closed.map.midY, 26, accuracy: 0.5, "closed: the handle keeps its resting height (\(label(size)))")
+                XCTAssertEqual(handle.size, CGSize(width: 17, height: 46), "closed: the handle keeps its size (\(label(size)))")
+            } else {
+                XCTFail("harness: handle and map measured with the card closed (\(label(size))): \(closed)")
+            }
+            let open = await measureOverlays(makeState(mode: .jump, stops: [s0]), ContentViewInitialState(mode: .jump, cardOpen: true),
+                                             size: size, name: "handle-open-\(label(size))")
+            let saved = await measureOverlays(makeState(mode: .teleport), ContentViewInitialState(mode: .teleport, savedOpen: true),
+                                              size: size, name: "handle-saved-\(label(size))")
+            for (name, measured, cardKey) in [("open", open, "modeCard"), ("saved", saved, "savedCard")] {
+                guard let handle = measured.overlays["panelHandle"], let card = measured.overlays[cardKey] else {
+                    XCTFail("harness: handle and \(cardKey) measured (\(name), \(label(size))): \(measured)")
+                    continue
+                }
+                XCTAssertEqual(handle.minX, card.maxX, accuracy: 0.5,
+                               "\(name): the handle \(handle) touches the trailing edge of \(cardKey) \(card) (\(label(size)))")
+                XCTAssertTrue(handle.minY >= card.minY - 0.5 && handle.maxY <= card.maxY + 0.5,
+                              "\(name): the handle \(handle) lies along \(cardKey) \(card) (\(label(size)))")
+                XCTAssertEqual(handle.midY, card.midY, accuracy: 0.5, "\(name): the handle is centred on \(cardKey) (\(label(size)))")
+            }
+        }
     }
 }

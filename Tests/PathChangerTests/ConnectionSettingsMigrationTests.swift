@@ -372,10 +372,12 @@ final class PreferencesStoreSourceTests: XCTestCase {
         }
     }
 
-    /// `@AppStorage` reads the environment's store; both scenes set it.
-    func testBothScenesUseThePreferencesStoreForAppStorage() throws {
+    /// `@AppStorage` reads the environment's store; the window, the only scene since the
+    /// Settings window moved into its panel (UX-4), sets it for everything it shows.
+    func testTheWindowSceneUsesThePreferencesStoreForAppStorage() throws {
         let app = try String(contentsOf: sourceRoot.appendingPathComponent("PathChangerApp.swift"), encoding: .utf8)
-        XCTAssertEqual(app.components(separatedBy: ".defaultAppStorage(AppPreferences.store)").count - 1, 2)
+        XCTAssertEqual(app.components(separatedBy: ".defaultAppStorage(AppPreferences.store)").count - 1, 1)
+        XCTAssertEqual(app.components(separatedBy: "WindowGroup {").count - 1, 1, "one scene")
     }
 }
 

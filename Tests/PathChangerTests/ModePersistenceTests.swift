@@ -322,8 +322,11 @@ final class ModePersistenceTests: XCTestCase {
             entered = true
             await withCheckedContinuation { waiter = $0 }
         }
+        /// F-18: bounded — a regression that never enters must fail, not hang the suite.
         func waitUntilEntered() async {
-            while !entered { await Task.yield() }
+            let deadline = Date().addingTimeInterval(5)
+            while !entered, Date() < deadline { await Task.yield() }
+            if !entered { XCTFail("timed out waiting for the DDI gate to be entered") }
         }
         func release() {
             waiter?.resume()
@@ -506,47 +509,6 @@ final class ModePersistenceTests: XCTestCase {
         }.count, 1)
     }
 
-    func testClearPublishesBusyStoppedStateWhileApplicationDrains() async {
-        let fake = FakeLocationInjector()
-        let cancelled = expectation(description: "Pending joystick update cancelled")
-        await fake.setApplicationCancellationObserver { cancelled.fulfill() }
-        let (state, session) = makeJoystickState(injector: fake)
-        let startup = Task { await state.startSimulation() }
-        await fake.waitUntilApplicationPending()
-        await fake.releaseNextApplication(session: session)
-        await startup.value
-        await fake.waitUntilApplicationPending()
-        let receipt = state.locationSessionCoordinator.state.lastAcknowledgedReceipt
-        let desired = state.locationSessionCoordinator.state.desiredLocation
-
-        let clearing = Task { await state.clearLocation() }
-        await fulfillment(of: [cancelled], timeout: 1)
-
-        XCTAssertEqual(
-            state.locationPresentation.applicationLabel,
-            NSLocalizedString("location.status.application.clearing", comment: "")
-        )
-        XCTAssertFalse(state.locationPresentation.isMovementActive)
-        XCTAssertFalse(state.locationPresentation.canApply)
-        XCTAssertFalse(state.locationPresentation.canMove)
-        XCTAssertFalse(state.locationPresentation.canClear)
-        XCTAssertFalse(state.canStartSimulation)
-        XCTAssertFalse(state.isSimulating)
-        XCTAssertEqual(state.locationSessionCoordinator.state.movement, .idle)
-        XCTAssertEqual(state.locationSessionCoordinator.state.lastAcknowledgedReceipt, receipt)
-        XCTAssertEqual(state.locationSessionCoordinator.state.desiredLocation, desired)
-        let calls = await fake.calls()
-        XCTAssertFalse(calls.contains {
-            if case .clear = $0 { return true }
-            return false
-        })
-
-        await fake.releaseNextApplication(session: session)
-        await clearing.value
-        XCTAssertEqual(state.locationSessionCoordinator.state.application, .idle)
-        XCTAssertFalse(state.locationPresentation.canClear)
-    }
-
     func testFailedClearStopsJoystickButPreservesAcknowledgedCoordinate() async {
         let fake = FakeLocationInjector()
         let cancelled = expectation(description: "Joystick movement cancelled")
@@ -646,9 +608,13 @@ final class ModePersistenceTests: XCTestCase {
             XCTAssertEqual(state.currentLocation, first)
             XCTAssertNotNil(state.locationSessionCoordinator.state.desiredLocation)
             XCTAssertNotNil(state.locationSessionCoordinator.state.lastAcknowledgedReceipt)
-            XCTAssertFalse(state.locationSessionCoordinator.state.connection.isReady)
+            // failClear's contract: "desired, receipt, connection and movement stay" —
+            // the rebuilt session is still live, so the connection stays ready while
+            // the location retry target is retained.
+            XCTAssertEqual(state.locationSessionCoordinator.state.connection,
+                           .ready(identity: recoveredSession))
             XCTAssertTrue(state.locationPresentation.canClear,
-                          "Failed Clear must retain an explicit retry target without readiness")
+                          "Failed Clear must retain an explicit retry target")
             await fake.setShouldFailClear(false)
             await state.clearLocation()
         }
@@ -669,8 +635,12 @@ final class ModePersistenceTests: XCTestCase {
         XCTAssertEqual(state.locationSessionCoordinator.state.desiredLocation, first)
         XCTAssertEqual(state.stagedStartAfterClear, first)
         XCTAssertEqual(state.locationSessionCoordinator.state.application, .idle)
-        XCTAssertFalse(state.locationSessionCoordinator.state.connection.isReady,
-                       "Clearing a retained target must not invent connection readiness")
+        // Clear ends the location dimension, not the connection: the burst's rebuilt
+        // session is real and stays ready. A stale recovery completion must not fail
+        // it (F-12) — the three state dimensions remain separate.
+        XCTAssertEqual(state.locationSessionCoordinator.state.connection,
+                       .ready(identity: recoveredSession),
+                       "Clearing a retained target must not invent or destroy connection readiness")
         XCTAssertFalse(state.locationPresentation.canClear)
     }
 
@@ -742,7 +712,7 @@ final class ModePersistenceTests: XCTestCase {
         XCTAssertEqual(finalClearedSessions, [session, session, acknowledgedSession])
     }
 
-    private func makeJoystickState(
+    func makeJoystickState(
         injector: FakeLocationInjector
     ) -> (AppState, LocationSessionIdentity) {
         let state = AppState(

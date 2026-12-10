@@ -116,7 +116,6 @@ final class LocalizationTests: XCTestCase {
     func testSettingsNamespaceExists() {
         XCTAssertNotNil(L10n.Settings.title)
         XCTAssertNotNil(L10n.Settings.general)
-        XCTAssertNotNil(L10n.Settings.appearance)
         XCTAssertNotNil(L10n.Settings.advanced)
         XCTAssertNotNil(L10n.Settings.about)
 
@@ -127,10 +126,6 @@ final class LocalizationTests: XCTestCase {
         XCTAssertNotNil(L10n.Settings.General.rememberLastLocationDesc)
 
         // Appearance settings
-        XCTAssertNotNil(L10n.Settings.Appearance.theme)
-        XCTAssertNotNil(L10n.Settings.Appearance.themeLight)
-        XCTAssertNotNil(L10n.Settings.Appearance.themeDark)
-        XCTAssertNotNil(L10n.Settings.Appearance.themeSystem)
         XCTAssertNotNil(L10n.Settings.Appearance.mapStyle)
         XCTAssertNotNil(L10n.Settings.Appearance.mapStyleStandard)
         XCTAssertNotNil(L10n.Settings.Appearance.mapStyleSatellite)
@@ -323,4 +318,59 @@ final class LocalizationTests: XCTestCase {
         XCTAssertEqual(actions.count, 16)
     }
 
+}
+
+/// UX-2 (owner decision D-UX3): the stop options heading reads "At each stop", localized
+/// in English and Japanese, and the old heading is gone from every tracked current file.
+final class AtEachStopHeadingTests: XCTestCase {
+    private let root = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+
+    func testTheStopOptionsHeadingIsTheLocalizedAtEachStop() throws {
+        let card = try String(contentsOf: root.appendingPathComponent("PathChanger/UI/ModeContextCard.swift"), encoding: .utf8)
+        XCTAssertTrue(card.contains("title: L10n.Route.atEachStop,"), "the stop options heading uses the localized key")
+
+        // AUD2-5: the source strings, so this also runs under plain `swift test`.
+        func strings(_ language: String) throws -> [String: String] {
+            try XCTUnwrap(NSDictionary(
+                contentsOf: root.appendingPathComponent("PathChanger/Resources/\(language).lproj/Localizable.strings")
+            ) as? [String: String], language)
+        }
+        let english = try strings("en")
+        let japanese = try strings("ja")
+        XCTAssertEqual(english["route.atEachStop"], "At each stop")
+        let japaneseHeading = japanese["route.atEachStop"] ?? "MISSING"
+        XCTAssertNotEqual(japaneseHeading, "MISSING")
+        XCTAssertNotEqual(japaneseHeading, "At each stop", "the Japanese heading is translated")
+    }
+
+    /// The whole tracked tree (app, tests, docs, scripts, README and the other root files),
+    /// except archived history under docs/archive/. The needle is built in two parts so this
+    /// file does not contain the old text itself (Agent B UX-2 finding, owner UX-2b).
+    func testTheOldHeadingIsGoneFromEveryTrackedCurrentFile() throws {
+        let needle = "At the " + "stops"
+        let git = Process()
+        git.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        git.arguments = ["-C", root.path, "ls-files", "-z"]
+        let pipe = Pipe()
+        git.standardOutput = pipe
+        try git.run()
+        let listing = pipe.fileHandleForReading.readDataToEndOfFile()
+        try? pipe.fileHandleForReading.close()
+        git.waitUntilExit()
+        XCTAssertEqual(git.terminationStatus, 0, "harness: git ls-files ran")
+        let tracked = try XCTUnwrap(String(bytes: listing, encoding: .utf8)).split(separator: "\0").map(String.init)
+        var hits: [String] = []
+        var scanned: [String] = []
+        for path in tracked where !path.hasPrefix("docs/archive/") {
+            guard let text = try? String(contentsOf: root.appendingPathComponent(path), encoding: .utf8) else { continue }
+            scanned.append(path)
+            if text.contains(needle) { hits.append(path) }
+        }
+        for area in ["PathChanger/", "Tests/", "docs/", "scripts/", "README.md"] where !scanned.contains(where: { $0.hasPrefix(area) }) {
+            XCTFail("harness: nothing under \(area) was scanned")
+        }
+        XCTAssertGreaterThan(scanned.count, 200, "harness: the tracked tree was scanned")
+        XCTAssertEqual(hits, [], "the old heading text is still in tracked current files")
+    }
 }

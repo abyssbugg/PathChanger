@@ -612,3 +612,116 @@ final class GPXRoundTripTests: XCTestCase {
         XCTAssertEqual(parsed.waypoints.first?.description, "Point description")
     }
 }
+
+// MARK: - File safety: special files, bounded text, bounded depth (lane L-ui, F-16)
+
+final class GPXParserSafetyTests: XCTestCase {
+
+    /// A GPX document whose <desc> is `text` characters long.
+    private func gpxWithDescription(_ text: String) -> String {
+        """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <gpx version="1.1"><metadata><desc>\(text)</desc></metadata>
+          <trk><trkseg>
+            <trkpt lat="1.0" lon="2.0"></trkpt>
+            <trkpt lat="3.0" lon="4.0"></trkpt>
+          </trkseg></trk>
+        </gpx>
+        """
+    }
+
+    func testADirectoryIsRefusedAsNotARegularFile() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lui-gpx-dir-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        XCTAssertThrowsError(try GPXParser().parse(fileURL: directory)) { error in
+            guard case GPXParserError.notRegularFile = error else {
+                return XCTFail("Expected notRegularFile, got \(error)")
+            }
+        }
+    }
+
+    /// /dev/null is a character device: it exists everywhere, reads as empty, and must be
+    /// refused as a special file rather than parsed.
+    func testADeviceFileIsRefusedAsNotARegularFile() throws {
+        XCTAssertThrowsError(try GPXParser().parse(fileURL: URL(fileURLWithPath: "/dev/null"))) { error in
+            guard case GPXParserError.notRegularFile = error else {
+                return XCTFail("Expected notRegularFile, got \(error)")
+            }
+        }
+    }
+
+    /// A FIFO must be refused from its file type, before FileHandle could block waiting
+    /// for a writer. The O_RDWR handle keeps a writer present so even a regression fails
+    /// fast instead of hanging the suite.
+    func testAFIFOIsRefusedWithoutBlocking() throws {
+        let path = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lui-gpx-fifo-\(UUID().uuidString)").path
+        XCTAssertEqual(mkfifo(path, 0o644), 0)
+        defer { unlink(path) }
+        // O_RDWR on a FIFO opens immediately on both sides; the read side then never
+        // starves, so a missing isRegularFile check fails the assertion instead of hanging.
+        let writer = open(path, O_RDWR | O_NONBLOCK)
+        XCTAssertGreaterThanOrEqual(writer, 0)
+        defer { if writer >= 0 { close(writer) } }
+
+        XCTAssertThrowsError(try GPXParser().parse(fileURL: URL(fileURLWithPath: path))) { error in
+            guard case GPXParserError.notRegularFile = error else {
+                return XCTFail("Expected notRegularFile, got \(error)")
+            }
+        }
+    }
+
+    func testATruncatedFileIsRefused() throws {
+        let document = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <gpx version="1.1"><trk><trkseg>
+          <trkpt lat="1.0" lon="2.0"></trkpt>
+        </trkseg></trk>
+        """
+        XCTAssertThrowsError(try GPXParser().parse(string: document)) { error in
+            XCTAssertTrue(error is GPXParserError, "a cut-off document is a parse error, got \(error)")
+        }
+    }
+
+    func testATextElementIsBounded() throws {
+        // A <desc> far past any real GPX text: the parser keeps a bounded prefix instead
+        // of accumulating the whole element.
+        let huge = String(repeating: "x", count: GPXParser.maximumTextLength + 500)
+        let parsed = try GPXParser().parse(string: gpxWithDescription(huge))
+        XCTAssertEqual(parsed.description?.count, GPXParser.maximumTextLength,
+                       "text accumulation stops at the cap")
+        XCTAssertTrue(parsed.description?.hasPrefix(String(repeating: "x", count: 100)) ?? false)
+    }
+
+    func testOrdinaryTextStillParsesFully() throws {
+        let parsed = try GPXParser().parse(string: gpxWithDescription("A short description."))
+        XCTAssertEqual(parsed.description, "A short description.")
+    }
+
+    func testDeeplyNestedXMLIsRefused() throws {
+        // Legitimate GPX nests a handful of levels; thousands of wrappers are hostile input.
+        let depth = GPXParser.maximumElementDepth + 10
+        let open = String(repeating: "<a>", count: depth)
+        let close = String(repeating: "</a>", count: depth)
+        let document = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <gpx version="1.1"><trk><trkseg>
+          \(open)
+          <trkpt lat="1.0" lon="2.0"></trkpt>
+          <trkpt lat="3.0" lon="4.0"></trkpt>
+          \(close)
+        </trkseg></trk></gpx>
+        """
+        XCTAssertThrowsError(try GPXParser().parse(string: document)) { error in
+            XCTAssertTrue(error is GPXParserError, "nesting past the depth cap is refused, got \(error)")
+        }
+    }
+
+    func testTheDefaultCapsAreTheNamedConstants() {
+        XCTAssertEqual(GPXParser.maximumTextLength, 65_536)
+        XCTAssertEqual(GPXParser.maximumElementDepth, 256)
+    }
+}

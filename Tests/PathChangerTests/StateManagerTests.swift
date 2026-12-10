@@ -5,6 +5,7 @@
 //  Tests for domain-specific state managers (ARCH-002).
 //
 
+import Combine
 import XCTest
 @testable import PathChanger
 
@@ -520,7 +521,7 @@ final class DeviceStateManagerTests: XCTestCase {
             endpointClass: .remoteServiceDiscovery, generation: 3
         )
 
-        let candidate = try await manager.establishRecoverySession(previous: previous)
+        let candidate = try await manager.establishRecoverySession(previous: previous, attempt: 1)
 
         XCTAssertEqual(candidate.transport, .wifi)
         XCTAssertEqual(candidate.endpointClass, .unresolved)
@@ -571,7 +572,7 @@ final class DeviceStateManagerTests: XCTestCase {
 
 
     func testPublishedDiscoverySynchronizesWrapperState() {
-        let deviceManager = DeviceManager()
+        let deviceManager = DeviceManager(startBackgroundServices: false)
         deviceManager.stopAutoRefresh()
         let manager = DeviceStateManager(
             deviceManager: deviceManager,
@@ -685,7 +686,7 @@ final class DeviceReachabilityTests: XCTestCase {
     func testAPairedPhoneNoLiveSourceSeesIsNotReachable() {
         XCTAssertEqual(reachability(), .notReachable)
         // Another phone's evidence says nothing about this one.
-        let other: Set<String> = ["00008120-001B000E3E82002F"]
+        let other: Set<String> = ["00000000-0000000000000009"]
         XCTAssertEqual(reachability(usb: other, network: other, advertised: other), .notReachable)
     }
 }
@@ -714,12 +715,97 @@ final class DeviceStateManagerReachabilityTests: XCTestCase {
     func testOnlyTheSelectedDeviceIsConnectedByTheTunnel() {
         let manager = DeviceStateManager(startBackgroundServices: false)
         defer { manager.deviceManager.stopAutoRefresh() }
-        let other = Device(id: "00008120-001B000E3E82002F", displayName: "Other", connectionType: .wifi)
+        let other = Device(id: "00000000-0000000000000009", displayName: "Other", connectionType: .wifi)
         manager.availableDevices = [device, other]
         manager.selectedDevice = device
 
         XCTAssertEqual(manager.reachability(of: device, tunnelRunning: true), .connected)
         XCTAssertEqual(manager.reachability(of: other, tunnelRunning: true), .notReachable)
+    }
+}
+
+/// Part C S2 (F13): `connectionLost()` marks the connection disconnected synchronously and
+/// reports exactly one loss event per call; nothing reports a second one later.
+@MainActor
+final class DeviceStateManagerConnectionLostTests: XCTestCase {
+    private let phone = Device(
+        id: "00008130-0011223344556677", displayName: "iPhone",
+        connectionType: .usb, productType: "iPhone17,1", productVersion: "27.2"
+    )
+
+    private struct Recorder {
+        var losses: [LocationSessionLossEvent] = []
+        var statuses: [ConnectionStatus] = []
+    }
+
+    private func makeManager() -> (DeviceStateManager, () -> Recorder, AnyCancellable) {
+        let manager = DeviceStateManager(
+            deviceManager: DeviceManager(startBackgroundServices: false),
+            startBackgroundServices: false
+        )
+        var recorder = Recorder()
+        manager.onLocationSessionLoss = { recorder.losses.append($0) }
+        let statuses = manager.$connectionStatus.sink { recorder.statuses.append($0) }
+        return (manager, { recorder }, statuses)
+    }
+
+    /// Lets queued main-actor and main-queue work run (where the old reconnect loop's
+    /// second, asynchronous loss event used to land).
+    private func settle() async {
+        for _ in 0..<20 {
+            try? await Task.sleep(nanoseconds: 2_000_000)
+        }
+    }
+
+    func testConnectionLostIsDisconnectedAtOnceWithExactlyOneLossEvent() async {
+        let (manager, recorded, statuses) = makeManager()
+        defer { statuses.cancel() }
+        manager.selectDevice(phone)
+        XCTAssertEqual(manager.connectionStatus, .connected)
+        let statusesBefore = recorded().statuses
+
+        manager.connectionLost()
+
+        // Synchronous: no suspension point between the call and these reads.
+        XCTAssertEqual(manager.connectionStatus, .disconnected)
+        XCTAssertEqual(recorded().losses, [.selectedDeviceLost(stableDeviceID: phone.id)])
+        XCTAssertEqual(recorded().statuses, statusesBefore + [.disconnected])
+
+        await settle()
+
+        XCTAssertEqual(recorded().losses, [.selectedDeviceLost(stableDeviceID: phone.id)],
+                       "nothing may report the same loss a second time")
+        XCTAssertEqual(recorded().statuses, statusesBefore + [.disconnected],
+                       "the status changes once, and nothing changes it again afterwards")
+    }
+
+    func testEachConnectionLostCallReportsOneLossWithoutARepeatedStatusTransition() async {
+        let (manager, recorded, statuses) = makeManager()
+        defer { statuses.cancel() }
+        manager.selectDevice(phone)
+        let statusesBefore = recorded().statuses
+
+        manager.connectionLost()
+        manager.connectionLost()
+        await settle()
+
+        XCTAssertEqual(recorded().losses, [
+            .selectedDeviceLost(stableDeviceID: phone.id),
+            .selectedDeviceLost(stableDeviceID: phone.id),
+        ])
+        XCTAssertEqual(recorded().statuses, statusesBefore + [.disconnected],
+                       "an already-disconnected status is not published again")
+    }
+
+    func testConnectionLostWithNoSelectedPhoneReportsNoLoss() async {
+        let (manager, recorded, statuses) = makeManager()
+        defer { statuses.cancel() }
+
+        manager.connectionLost()
+        await settle()
+
+        XCTAssertEqual(manager.connectionStatus, .disconnected)
+        XCTAssertTrue(recorded().losses.isEmpty)
     }
 }
 
@@ -765,7 +851,7 @@ final class BonjourBrowseGateTests: XCTestCase {
 
     func testTheBrowseRunsOnlyWhenItCanChangeTheSelectedDevicesReachability() {
         let id = device.id
-        let other = "00008120-001B000E3E82002F"
+        let other = "00000000-0000000000000009"
         func decide(_ selected: String?, tunnel: Bool = false,
                     usb: Set<String> = [], network: Set<String> = []) -> Bool {
             DeviceStateManager.shouldBrowseBonjour(
@@ -910,7 +996,7 @@ final class BonjourBrowseGateTests: XCTestCase {
     func testTheReopeningDecisionAppliesOnlyToTheSelectedPhone() async {
         // The gate serves the selected device; other rows keep their discovery-cadence
         // hysteresis.
-        let other = "00008120-001B000E3E82002F"
+        let other = "00000000-0000000000000009"
         let (deviceManager, manager, start) = await closedGateWithCarriedOverBonjour()
         _ = deviceManager.applyMobdev2ObservationForTesting("""
         [{"ConnectionType": "Network", "DeviceName": "Other", "Identifier": "\(other)",

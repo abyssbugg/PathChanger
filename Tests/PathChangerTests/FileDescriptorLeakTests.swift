@@ -6,15 +6,6 @@ import XCTest
 
 final class FileDescriptorLeakTests: XCTestCase {
 
-    /// Monitor open file descriptors
-    private var initialFDCount: Int32 = 0
-
-    override func setUp() {
-        super.setUp()
-        // Record initial FD count
-        initialFDCount = Int32(Darwin.getdtablesize())
-    }
-
     /// Test that file descriptor counts remain stable
     func testFileDescriptorCountStability() async throws {
         // This test verifies that running operations multiple times doesn't accumulate FDs
@@ -62,11 +53,23 @@ final class FileDescriptorLeakTests: XCTestCase {
         )
     }
 
+    /// F-18: list only OPEN descriptors via proc_pidinfo. The old code fstat'd every
+    /// slot in 0..<getdtablesize() (~1M calls) twice per test — slow and needlessly
+    /// broad under the shared app-host test process.
     private func getOpenFileDescriptors() -> Set<Int32> {
-        Set((0..<Int32(Darwin.getdtablesize())).filter { fd in
-            var statInfo = stat()
-            return fstat(fd, &statInfo) == 0
-        })
+        var needed = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, nil, 0)
+        guard needed > 0 else { return [] }
+        var infos = [proc_fdinfo](
+            repeating: proc_fdinfo(),
+            count: Int(needed) / MemoryLayout<proc_fdinfo>.stride + 8
+        )
+        needed = proc_pidinfo(
+            getpid(), PROC_PIDLISTFDS, 0, &infos,
+            Int32(MemoryLayout<proc_fdinfo>.stride * infos.count)
+        )
+        guard needed > 0 else { return [] }
+        let count = min(Int(needed) / MemoryLayout<proc_fdinfo>.stride, infos.count)
+        return Set(infos.prefix(count).map { $0.proc_fd })
     }
 
     private func describeFileDescriptor(_ fd: Int32) -> String {

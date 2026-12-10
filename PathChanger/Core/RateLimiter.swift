@@ -62,7 +62,7 @@ import Foundation
 ///
 /// if await limiter.checkRequest() {
 ///     // Request allowed - proceed with location update
-///     await bridge.setLocation(coordinate, for: device)
+///     _ = try await bridge.apply(request)
 /// } else {
 ///     // Request throttled - skip this update
 /// }
@@ -75,7 +75,7 @@ import Foundation
 /// ```swift
 /// // Will wait until rate limit allows
 /// await limiter.waitForAllowance()
-/// await bridge.setLocation(coordinate, for: device)
+/// _ = try await bridge.apply(request)
 /// ```
 ///
 /// ## Statistics
@@ -192,13 +192,22 @@ actor RateLimiter {
     }
 
     /// Wait until request is allowed (async version)
-    /// - Returns: True when request is allowed
-    /// - Throws: Never (always waits until allowed)
+    /// - Returns: True when request is allowed, false when the waiting task is cancelled
+    /// - Throws: Never (always waits until allowed or cancelled)
     func waitForAllowance() async -> Bool {
         while !checkRequest() {
+            // F-24: honour cancellation. `try? await Task.sleep` used to swallow the
+            // cancellation throw, so a cancelled waiter busy-spun — burning tokens and
+            // statistics — until enough time passed for a refill.
+            if Task.isCancelled { return false }
             // Calculate wait time until next token
             let waitTimeMs = max(minIntervalMs, (1.0 / refillRate) * 1000)
-            try? await Task.sleep(nanoseconds: UInt64(waitTimeMs * 1_000_000))
+            do {
+                try await Task.sleep(nanoseconds: UInt64(waitTimeMs * 1_000_000))
+            } catch {
+                // Task.sleep throws on cancellation: report not-allowed promptly.
+                return false
+            }
         }
         return true
     }
@@ -384,6 +393,53 @@ struct QueuedLocationRequest {
     }
 }
 
+// MARK: - In-Flight Waiter
+
+/// A parked waiter for an in-flight queue request finish (F-24).
+///
+/// The old code stored raw `CheckedContinuation`s: a waiter whose own task was
+/// cancelled leaked the continuation and hung forever, and waiters stranded by a
+/// superseded in-flight slot were never resumed. This box resumes exactly once —
+/// from the actor (`resume`, on finish or supersede) or from the waiting task's
+/// cancellation handler (`cancel`).
+private final class InFlightWaiter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Void, Never>?
+    private var cancelled = false
+
+    /// Install the continuation. If cancellation already won the race, resume now.
+    func install(_ continuation: CheckedContinuation<Void, Never>) {
+        lock.lock()
+        if cancelled {
+            lock.unlock()
+            continuation.resume()
+            return
+        }
+        self.continuation = continuation
+        lock.unlock()
+    }
+
+    /// Resume the waiter exactly once (actor finish/supersede path).
+    func resume() {
+        lock.lock()
+        let continuation = self.continuation
+        self.continuation = nil
+        lock.unlock()
+        continuation?.resume()
+    }
+
+    /// The waiting task was cancelled: release it and mark so a late install
+    /// resumes immediately instead of parking forever.
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        let continuation = self.continuation
+        self.continuation = nil
+        lock.unlock()
+        continuation?.resume()
+    }
+}
+
 // MARK: - Queue Errors
 
 /// Errors that can occur during queue operations
@@ -435,7 +491,7 @@ actor RequestQueueManager {
     private let maxQueueSize: Int
     private var isProcessing = false
     private var inFlightRequest: (id: UUID, deviceID: String)?
-    private var completionWaiters: [UUID: [CheckedContinuation<Void, Never>]] = [:]
+    private var completionWaiters: [UUID: [InFlightWaiter]] = [:]
 
     // MARK: Strategy & Metrics
 
@@ -588,7 +644,8 @@ actor RequestQueueManager {
         if existingCount > 0 {
             queue.removeAll { $0.device.id == request.device.id }
             lagMetrics.droppedRequests += existingCount
-            Logger.debug("Latest-wins: Dropped \(existingCount) stale request(s) for device \(request.device.id)", category: .device)
+            // F-09: device.id is the UDID — truncate before it reaches the log.
+            Logger.debug("Latest-wins: Dropped \(existingCount) stale request(s) for device \(LogRedaction.redactingDeviceIdentifiers(request.device.id))", category: .device)
         }
 
         // Record enqueue for rate limiting
@@ -728,6 +785,12 @@ actor RequestQueueManager {
     func dequeue() -> QueuedLocationRequest? {
         guard !queue.isEmpty else { return nil }
         let request = queue.removeFirst()
+        if let previous = inFlightRequest, previous.id != request.id {
+            // F-24: superseding an in-flight request abandons it — release its
+            // waiters rather than letting them hang on a slot that moved on.
+            let abandoned = completionWaiters.removeValue(forKey: previous.id) ?? []
+            abandoned.forEach { $0.resume() }
+        }
         inFlightRequest = (id: request.id, deviceID: request.device.id)
         return request
     }
@@ -739,19 +802,30 @@ actor RequestQueueManager {
     }
 
     /// Suspend only until the specified in-flight request completes.
+    /// Returns promptly when the waiting task is cancelled (F-24).
     func waitForInFlightRequest(_ requestID: UUID) async {
         guard inFlightRequest?.id == requestID else { return }
-        await withCheckedContinuation { continuation in
-            completionWaiters[requestID, default: []].append(continuation)
+        let waiter = InFlightWaiter()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                waiter.install(continuation)
+                completionWaiters[requestID, default: []].append(waiter)
+            }
+        } onCancel: {
+            waiter.cancel()
         }
     }
 
     /// Complete the current request and release only its waiters.
     func finishInFlightRequest(_ requestID: UUID) {
-        guard inFlightRequest?.id == requestID else { return }
-        inFlightRequest = nil
+        // F-24: always drain this request's waiters — even when the in-flight slot
+        // already moved on. Gating the drain on the current slot stranded waiters
+        // of superseded requests forever.
         let waiters = completionWaiters.removeValue(forKey: requestID) ?? []
         waiters.forEach { $0.resume() }
+        if inFlightRequest?.id == requestID {
+            inFlightRequest = nil
+        }
     }
 
     /// Peek at next request without removing

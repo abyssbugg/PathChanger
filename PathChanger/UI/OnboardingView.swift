@@ -60,7 +60,6 @@ class OnboardingViewModel: ObservableObject {
     @Published var isCheckingDependencies = false
     @Published var showCopiedToast = false
 
-    private let minPythonVersion = "3.9"
     private let minPymobiledevice3Version = ManagedLocationRuntimeContract.pymobiledevice3MinimumVersion
 
     func nextStep() {
@@ -162,8 +161,15 @@ class OnboardingViewModel: ObservableObject {
 // MARK: - Onboarding View
 
 struct OnboardingView: View {
-    @StateObject private var viewModel = OnboardingViewModel()
+    @StateObject private var viewModel: OnboardingViewModel
     @Environment(\.dismiss) private var dismiss
+
+    /// Opens on `initialStep` (the welcome page in the app; tests open any page).
+    init(initialStep: OnboardingStep = .welcome) {
+        let model = OnboardingViewModel()
+        model.currentStep = initialStep
+        _viewModel = StateObject(wrappedValue: model)
+    }
 
     var body: some View {
         ZStack {
@@ -171,9 +177,16 @@ struct OnboardingView: View {
                 // Header
                 headerView
 
-                // Content
-                contentView
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // Content: the page as laid out when it fits between the pinned header and footer,
+                // otherwise the same page scrolling (BUG-2: a tall page cut the icon and the buttons).
+                ViewThatFits(in: .vertical) {
+                    contentView
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    ScrollView(.vertical) {
+                        contentView
+                            .padding(.vertical, 12)
+                    }
+                }
 
                 // Footer
                 footerView
@@ -189,7 +202,9 @@ struct OnboardingView: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .frame(width: 700, height: 550)
+        .frame(width: 700)
+        .frame(minHeight: 360, idealHeight: 550, maxHeight: 550)
+        .recordsMapOverlayFrame("onboarding.sheet")
     }
 
     private var headerView: some View {
@@ -197,11 +212,14 @@ struct OnboardingView: View {
             Image(systemName: viewModel.currentStep.icon)
                 .font(.system(size: 48))
                 .foregroundColor(.blue)
+                .recordsMapOverlayFrame("onboarding.headerIcon")
+                .accessibilityHidden(true)
                 .padding(.top, 30)
 
             Text(viewModel.currentStep.title)
                 .font(.largeTitle)
                 .fontWeight(.bold)
+                .accessibilityAddTraits(.isHeader)
 
             // Progress indicator
             HStack(spacing: 8) {
@@ -211,9 +229,13 @@ struct OnboardingView: View {
                         .frame(width: 8, height: 8)
                 }
             }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(L10n.Accessibility.onboardingProgress(step: viewModel.currentStep.rawValue + 1,
+                                                                      of: OnboardingStep.allCases.count))
             .padding(.top, 8)
         }
         .padding(.bottom, 20)
+        .frame(maxWidth: .infinity)
         .background(Color(NSColor.windowBackgroundColor))
     }
 
@@ -238,6 +260,7 @@ struct OnboardingView: View {
                     viewModel.previousStep()
                 }
                 .keyboardShortcut(.cancelAction)
+                .recordsMapOverlayFrame("onboarding.back")
             }
 
             Spacer()
@@ -249,6 +272,7 @@ struct OnboardingView: View {
                 }
                 .keyboardShortcut(.defaultAction)
                 .buttonStyle(.borderedProminent)
+                .recordsMapOverlayFrame("onboarding.primary")
             } else {
                 if viewModel.currentStep == .dependencies {
                     Button("Continue Anyway") {
@@ -256,12 +280,14 @@ struct OnboardingView: View {
                     }
                     .keyboardShortcut(.defaultAction)
                     .disabled(viewModel.isCheckingDependencies)
+                    .recordsMapOverlayFrame("onboarding.primary")
                 } else {
                     Button("Next") {
                         viewModel.nextStep()
                     }
                     .keyboardShortcut(.defaultAction)
                     .disabled(viewModel.currentStep == .dependencies && viewModel.isCheckingDependencies)
+                    .recordsMapOverlayFrame("onboarding.primary")
                 }
             }
         }
@@ -306,8 +332,9 @@ struct OnboardingView: View {
                         if result.allDependenciesMet {
                             HStack {
                                 Image(systemName: "checkmark.circle.fill")
-                                    .foregroundColor(.green)
+                                    .foregroundColor(Organic.statusGreen)
                                     .font(.title2)
+                                    .accessibilityHidden(true)
                                 Text("All dependencies are installed!")
                                     .font(.headline)
                             }
@@ -318,8 +345,9 @@ struct OnboardingView: View {
                         } else {
                             HStack {
                                 Image(systemName: "exclamationmark.triangle.fill")
-                                    .foregroundColor(.orange)
+                                    .foregroundColor(Organic.statusOrange)
                                     .font(.title2)
+                                    .accessibilityHidden(true)
                                 Text("Some dependencies are missing")
                                     .font(.headline)
                             }
@@ -331,11 +359,11 @@ struct OnboardingView: View {
 
                         // Python 3
                         DependencyCard(
-                            title: "Python 3.9+",
+                            title: L10n.Onboarding.pythonTitle(ManagedLocationRuntimeContract.pythonSnapshotVersion),
                             installed: result.python3Installed,
                             valid: result.pythonVersionValid,
                             version: result.pythonVersion,
-                            installCommand: "PathChanger needs the Mac’s built-in Python 3.9+",
+                            installCommand: L10n.Onboarding.pythonDetail(ManagedLocationRuntimeContract.pythonSnapshotVersion),
                             onInstall: nil
                         )
 
@@ -387,6 +415,7 @@ struct OnboardingView: View {
             HStack {
                 Image(systemName: "info.circle")
                     .foregroundColor(.blue)
+                    .accessibilityHidden(true)
                 Text("Developer Mode requires an Apple ID and device restart")
                     .font(.caption)
                     .foregroundColor(.secondary)
@@ -404,7 +433,8 @@ struct OnboardingView: View {
 
             Image(systemName: "checkmark.circle.fill")
                 .font(.system(size: 80))
-                .foregroundColor(.green)
+                .foregroundColor(Organic.statusGreen)
+                .accessibilityHidden(true)
 
             Text("You're All Set!")
                 .font(.title)
@@ -432,7 +462,8 @@ struct OnboardingView: View {
     private var copiedToast: some View {
         HStack {
             Image(systemName: "checkmark.circle.fill")
-                .foregroundColor(.green)
+                .foregroundColor(Organic.statusGreen)
+                .accessibilityHidden(true)
             Text("Copied to clipboard")
                 .fontWeight(.medium)
         }
@@ -456,6 +487,7 @@ struct FeatureRow: View {
                 .font(.title2)
                 .foregroundColor(.blue)
                 .frame(width: 30)
+                .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
@@ -465,6 +497,7 @@ struct FeatureRow: View {
                     .foregroundColor(.secondary)
             }
         }
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -480,7 +513,8 @@ struct DependencyCard: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Image(systemName: installed && valid ? "checkmark.circle.fill" : "xmark.circle.fill")
-                    .foregroundColor(installed && valid ? .green : .red)
+                    .foregroundColor(installed && valid ? Organic.statusGreen : Organic.statusRed)
+                    .accessibilityHidden(true)
 
                 Text(title)
                     .fontWeight(.semibold)
@@ -493,10 +527,13 @@ struct DependencyCard: View {
                         .foregroundColor(.secondary)
                 }
             }
+            // UI-008: the card's name, version and state read as one element.
+            .accessibilityElement(children: .combine)
+            .accessibilityValue(statusText)
 
             if !installed || !valid {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(installed ? "Version too old" : "Not installed")
+                    Text(statusText)
                         .font(.caption)
                         .foregroundColor(.secondary)
 
@@ -517,6 +554,15 @@ struct DependencyCard: View {
         .background(Color.secondary.opacity(0.05))
         .cornerRadius(8)
     }
+
+    private var statusText: String {
+        if installed && valid {
+            return NSLocalizedString("onboarding.dependency.installed", comment: "Dependency state")
+        }
+        return installed
+            ? NSLocalizedString("onboarding.dependency.versionTooOld", comment: "Dependency state")
+            : NSLocalizedString("onboarding.dependency.notInstalled", comment: "Dependency state")
+    }
 }
 
 struct SetupStep: View {
@@ -528,7 +574,7 @@ struct SetupStep: View {
         HStack(alignment: .top, spacing: 16) {
             ZStack {
                 Circle()
-                    .fill(Color.blue)
+                    .fill(Organic.actionBlue)
                     .frame(width: 32, height: 32)
                 Text("\(number)")
                     .foregroundColor(.white)
@@ -543,6 +589,7 @@ struct SetupStep: View {
                     .foregroundColor(.secondary)
             }
         }
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -555,6 +602,7 @@ struct QuickTip: View {
             Image(systemName: icon)
                 .foregroundColor(.blue)
                 .frame(width: 24)
+                .accessibilityHidden(true)
             Text(text)
                 .font(.callout)
         }

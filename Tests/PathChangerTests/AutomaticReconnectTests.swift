@@ -254,7 +254,7 @@ final class AutomaticReconnectPolicyTests: XCTestCase {
         XCTAssertEqual(AutoReconnectPolicy.evaluate(inputs(application: .clearing)), .refuse(.nothingHeld))
         XCTAssertEqual(AutoReconnectPolicy.evaluate(inputs(application: .failed("x"))), .refuse(.nothingHeld))
         XCTAssertEqual(AutoReconnectPolicy.evaluate(inputs(awaited: .some(nil))), .refuse(.noDevice))
-        XCTAssertEqual(AutoReconnectPolicy.evaluate(inputs(selected: "00008120-001B000E3E82002F")),
+        XCTAssertEqual(AutoReconnectPolicy.evaluate(inputs(selected: "00000000-0000000000000009")),
                        .refuse(.otherDeviceSelected))
     }
 
@@ -409,7 +409,8 @@ final class AutomaticReconnectTests: XCTestCase {
     private func makeFixture(
         managedSource: (any ManagedLocationSessionSource)? = nil,
         ddiRunner: (([String]) async throws -> String)? = nil,
-        tunnelReconnect: FakeReconnectTunnel? = nil
+        tunnelReconnect: FakeReconnectTunnel? = nil,
+        automaticReconnectEnabled: Bool = true
     ) -> Fixture {
         let injector = FakeLocationInjector()
         let deviceManager = QuietReconnectDeviceManager(startBackgroundServices: false)
@@ -427,7 +428,7 @@ final class AutomaticReconnectTests: XCTestCase {
             },
             tunnelQuitController: tunnel,
             automaticReconnect: AutomaticReconnectEnvironment(
-                isEnabled: true,
+                isEnabled: automaticReconnectEnabled,
                 sleeper: sleeper,
                 now: { clock.now },
                 burstStrategy: oneAttempt
@@ -600,7 +601,7 @@ final class AutomaticReconnectTests: XCTestCase {
 
         fixture.state.device.wifiDirectDeviceIds = [deviceID]
         try await waitUntil("burst 1") { await fixture.injector.pendingApplicationCount() == 1 }
-        await fixture.injector.failNextApplication(code: "No route to host")
+        await fixture.injector.failNextApplication(code: FakeLocationInjector.genericFailureCode)
         try await waitUntil("the next wait") { await fixture.sleeper.recordedRequests().count == 2 }
         fixture.state.device.wifiDirectDeviceIds = [deviceID]
         try await waitUntil("the spacing wait") { await fixture.sleeper.recordedRequests() == [60, 60, 20] }
@@ -614,6 +615,286 @@ final class AutomaticReconnectTests: XCTestCase {
         XCTAssertTrue(fixture.state.locationSessionCoordinator.state.application.isActive)
         let requests = await fixture.sleeper.recordedRequests()
         XCTAssertEqual(requests, [60, 60, 20], "no further wait: the spacing ended when the tunnel came back")
+    }
+
+    /// P0-3: a burst that ends because the old connection could not be confirmed closed
+    /// (P0-2) stops the automatic wait: nothing may open a replacement on its own next to
+    /// a connection that may still hold the location. The user is told what happened.
+    func testAnUnconfirmedTransportCloseStopsTheAutomaticWait() async throws {
+        let fixture = makeFixture()
+        try seedHeldLocation(fixture)
+        losePhone(fixture)
+        try await waitUntil("the fallback timer") { await fixture.sleeper.pendingCount() == 1 }
+
+        fixture.state.device.wifiDirectDeviceIds = [deviceID]
+        try await waitUntil("burst 1") { await fixture.injector.pendingApplicationCount() == 1 }
+        let waitsBefore = await fixture.sleeper.recordedRequests().count
+        await fixture.injector.failNextApplication(
+            with: PersistentLocationBridge.PersistentBridgeError.transportSwitchCloseUnconfirmed("close failed"))
+        try await waitUntil("the wait stopped") { !fixture.state.isAwaitingAutomaticReconnect }
+        await settle()
+
+        let waitsAfter = await fixture.sleeper.recordedRequests().count
+        XCTAssertEqual(waitsAfter, waitsBefore, "no further automatic wait")
+        let pending = await fixture.injector.pendingApplicationCount()
+        XCTAssertEqual(pending, 0)
+        XCTAssertFalse(fixture.state.locationSessionCoordinator.state.application.isActive)
+        XCTAssertNotNil(fixture.state.locationSessionCoordinator.state.lastAcknowledgedReceipt)
+        XCTAssertEqual(fixture.state.lastError, AppState.transportCloseUnconfirmedText)
+    }
+
+    // MARK: P0-4 automatic-recovery budget (owner, 2026-11-29)
+
+    /// One automatic burst that fails: the tunnel edge wakes the wait (and its spacing),
+    /// the burst's application fails, and the loop starts its next wait or ends.
+    private func failOneAutomaticBurst(_ fixture: Fixture) async throws {
+        if await fixture.injector.pendingApplicationCount() == 0 {
+            fixture.state.device.onTunnelActiveChanged?(true)
+        }
+        try await waitUntil("a burst") { await fixture.injector.pendingApplicationCount() == 1 }
+        let waits = await fixture.sleeper.recordedRequests().count
+        let applies = await applyCount(fixture.injector)
+        await fixture.injector.failNextApplication(code: FakeLocationInjector.genericFailureCode)
+        // Ended: the loop waits again, stopped, or (a tunnel edge still pending) already
+        // started the next burst.
+        try await waitUntil("the burst ended") {
+            let now = await fixture.sleeper.recordedRequests().count
+            let sent = await applyCount(fixture.injector)
+            return now > waits || sent > applies || !fixture.state.isAwaitingAutomaticReconnect
+        }
+    }
+
+    /// Exhaustion is truthful: the last receipt kept, Uncertain (never ended, never
+    /// Ready), Clear usable, and the user told to Reapply, Clear or Start.
+    private func assertTruthfulExhaustion(
+        _ fixture: Fixture, receiptID: UUID?, limit: AutoReconnectBudget.Limit,
+        file: StaticString = #filePath, line: UInt = #line
+    ) {
+        let state = fixture.state
+        let session = state.locationSessionCoordinator.state
+        XCTAssertEqual(state.automaticReconnectExhaustion, limit, file: file, line: line)
+        XCTAssertFalse(state.isAwaitingAutomaticReconnect, file: file, line: line)
+        XCTAssertNotNil(receiptID, file: file, line: line)
+        XCTAssertEqual(session.lastAcknowledgedReceipt?.requestID, receiptID, "the last receipt is kept", file: file, line: line)
+        guard case .uncertain = session.application else {
+            return XCTFail("expected Uncertain, got \(session.application)", file: file, line: line)
+        }
+        if case .ready = session.connection { XCTFail("never Ready", file: file, line: line) }
+        let presentation = state.locationPresentation
+        XCTAssertEqual(presentation.applicationLabel, "Uncertain", file: file, line: line)
+        XCTAssertFalse(presentation.isSpoofing, file: file, line: line)
+        XCTAssertFalse(presentation.connectionLabel.hasPrefix("Ready"), presentation.connectionLabel, file: file, line: line)
+        XCTAssertTrue(presentation.canClear, "Clear ends it", file: file, line: line)
+        let text = AppState.automaticReconnectExhaustedText(limit)
+        XCTAssertEqual(state.automaticReconnectNotice, text, file: file, line: line)
+        XCTAssertEqual(state.lastError, text, file: file, line: line)
+    }
+
+    /// Loses the phone and runs `bursts` failing automatic bursts.
+    private func exhaustByBursts(_ fixture: Fixture) async throws -> UUID? {
+        try seedHeldLocation(fixture)
+        let receiptID = fixture.state.locationSessionCoordinator.state.lastAcknowledgedReceipt?.requestID
+        losePhone(fixture)
+        try await waitUntil("the fallback timer") { await fixture.sleeper.pendingCount() == 1 }
+        fixture.state.device.wifiDirectDeviceIds = [deviceID]
+        for burst in 1...AutoReconnectBudget.maxBursts {
+            XCTAssertNil(fixture.state.automaticReconnectExhaustion, "not exhausted before burst \(burst)")
+            try await failOneAutomaticBurst(fixture)
+        }
+        try await waitUntil("the wait stopped") { !fixture.state.isAwaitingAutomaticReconnect }
+        return receiptID
+    }
+
+    func testAutomaticRecoveryStopsAfterTenBurstsAndSaysTheLocationIsUncertain() async throws {
+        let fixture = makeFixture()
+        let receiptID = try await exhaustByBursts(fixture)
+
+        assertTruthfulExhaustion(fixture, receiptID: receiptID, limit: .bursts)
+        let applies = await applyCount(fixture.injector)
+        XCTAssertEqual(applies, AutoReconnectBudget.maxBursts)
+        // Nothing more is tried on its own: not on a tunnel edge, not on a loss event.
+        fixture.state.device.onTunnelActiveChanged?(true)
+        fixture.state.device.onLocationSessionLoss?(.tunnelHealthLost)
+        await settle()
+        let after = await applyCount(fixture.injector)
+        XCTAssertEqual(after, applies)
+        XCTAssertFalse(fixture.state.isAwaitingAutomaticReconnect)
+        assertTruthfulExhaustion(fixture, receiptID: receiptID, limit: .bursts)
+    }
+
+    func testAutomaticRecoveryStopsAfterThirtyMinutesWithoutAnotherWake() async throws {
+        let fixture = makeFixture()
+        try seedHeldLocation(fixture)
+        let receiptID = fixture.state.locationSessionCoordinator.state.lastAcknowledgedReceipt?.requestID
+        losePhone(fixture)
+        try await waitUntil("the fallback timer") { await fixture.sleeper.pendingCount() == 1 }
+        fixture.state.device.wifiDirectDeviceIds = [deviceID]
+        try await failOneAutomaticBurst(fixture)
+        fixture.clock.now = fixture.clock.now.addingTimeInterval(AutoReconnectBudget.maxDuration - 5)
+        try await failOneAutomaticBurst(fixture)
+
+        let requests = await fixture.sleeper.recordedRequests()
+        let last = try XCTUnwrap(requests.last)
+        XCTAssertLessThanOrEqual(last, 5.001, "no wait outlasts the 30-minute budget: \(requests)")
+        XCTAssertNil(fixture.state.automaticReconnectExhaustion)
+        fixture.clock.now = fixture.clock.now.addingTimeInterval(5)
+        await fixture.sleeper.releaseOldest()
+
+        try await waitUntil("the wait stopped") { !fixture.state.isAwaitingAutomaticReconnect }
+        assertTruthfulExhaustion(fixture, receiptID: receiptID, limit: .duration)
+        let applies = await applyCount(fixture.injector)
+        XCTAssertEqual(applies, 2, "no burst after the 30 minutes")
+    }
+
+    func testReapplyAfterExhaustionStartsANewBudget() async throws {
+        let fixture = makeFixture(tunnelReconnect: liveTunnel())
+        _ = try await exhaustByBursts(fixture)
+        XCTAssertEqual(fixture.state.automaticReconnectExhaustion, .bursts)
+
+        fixture.state.device.selectedDevice = phone
+        let reapply = Task { await fixture.state.reapplyLocation() }
+        try await waitUntil("the manual reapply") { await fixture.injector.pendingApplicationCount() == 1 }
+        XCTAssertNil(fixture.state.automaticReconnectExhaustion, "an explicit Reapply ends the exhausted state")
+        // A connection loss (as in testAFailedReapplyLocationWaitsAgain) waits again.
+        await fixture.injector.failNextApplication(with: LocationInjectionError.endpointUnreachable)
+        await reapply.value
+
+        XCTAssertTrue(fixture.state.isAwaitingAutomaticReconnect, "a failed Reapply waits again, on a new budget")
+        XCTAssertNotEqual(fixture.state.automaticReconnectNotice,
+                          AppState.automaticReconnectExhaustedText(.bursts))
+        // The Reapply's own burst counts; the rest of the new budget still runs.
+        try await failOneAutomaticBurst(fixture)
+        XCTAssertTrue(fixture.state.isAwaitingAutomaticReconnect)
+        XCTAssertNil(fixture.state.automaticReconnectExhaustion)
+    }
+
+    // MARK: P0-5: when automatic reconnect is not active, nothing implies it is (owner, 2026-11-30)
+
+    private var uncertainApplicationLabel: String {
+        LocationStatusPresentation(
+            state: LocationSessionState(application: .uncertain(lastReceipt: nil, reason: "reference")),
+            deviceVisible: true, hasUnresolvedClear: false,
+            isAwaitingAutomaticReconnect: false, isAutomaticReconnectExhausted: false
+        ).applicationLabel
+    }
+
+    private func assertNothingSaysReconnecting(
+        _ state: AppState, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        XCTAssertFalse(state.isAwaitingAutomaticReconnect, file: file, line: line)
+        XCTAssertNil(state.automaticReconnectNotice, file: file, line: line)
+        let texts = [state.locationPresentation.connectionLabel, state.connectionChipLabel,
+                     state.statusMessage ?? "", state.lastError ?? ""]
+        for text in texts {
+            XCTAssertFalse(text.localizedCaseInsensitiveContains("reconnecting"), text, file: file, line: line)
+        }
+    }
+
+    /// Option 1: a held location, automatic reconnect off, a Reapply that fails with
+    /// "No route to host": Uncertain, no wait, and nothing reads Reconnecting.
+    func testAFailedReapplyWithAutomaticReconnectOffNeverShowsReconnecting() async throws {
+        let fixture = makeFixture(tunnelReconnect: liveTunnel(), automaticReconnectEnabled: false)
+        try seedHeldLocation(fixture)
+        XCTAssertTrue(fixture.state.locationReapplyAvailability.isAvailable)
+        let waits = await fixture.sleeper.recordedRequests().count
+
+        let reapply = Task { await fixture.state.reapplyLocation() }
+        try await waitUntil("the reapply") { await fixture.injector.pendingApplicationCount() == 1 }
+        // "No route to host" as the bridge classifies it (DevLocationBridge.classifyProviderOutput).
+        await fixture.injector.failNextApplication(with: LocationInjectionError.endpointUnreachable)
+        await reapply.value
+        await settle()
+
+        let waitsAfter = await fixture.sleeper.recordedRequests().count
+        XCTAssertEqual(waitsAfter, waits, "no automatic wait")
+        XCTAssertEqual(fixture.state.locationPresentation.applicationLabel, uncertainApplicationLabel)
+        XCTAssertFalse(fixture.state.locationPresentation.isSpoofing)
+        assertNothingSaysReconnecting(fixture.state)
+    }
+
+    /// Option 2: a relaunch with an unconfirmed record holds nothing to reapply, and a
+    /// Move that fails with "No route to host" starts no wait; nothing reads Reconnecting.
+    func testARelaunchWithAnUnconfirmedRecordNeverShowsReconnecting() async throws {
+        let source = ProbeCountingManagedSessionSource(deviceID: deviceID)
+        let fixture = makeFixture(managedSource: source, tunnelReconnect: liveTunnel())
+        fixture.state.device.selectDevice(phone)
+        try await waitUntil("the restore asked the helper") { source.probeCount >= 1 }
+        try await waitUntil("the provisional session") {
+            if case .ready = fixture.state.locationSessionCoordinator.state.connection { return true }
+            return false
+        }
+        XCTAssertEqual(fixture.state.locationPresentation.applicationLabel, uncertainApplicationLabel)
+        XCTAssertFalse(fixture.state.locationReapplyAvailability.isAvailable, "nothing held to reapply")
+
+        await fixture.state.reapplyLocation()
+        let pendingAfterReapply = await fixture.injector.pendingApplicationCount()
+        XCTAssertEqual(pendingAfterReapply, 0, "an unavailable Reapply sends nothing")
+        assertNothingSaysReconnecting(fixture.state)
+
+        let waits = await fixture.sleeper.recordedRequests().count
+        fixture.state.activeMode = .teleport
+        fixture.state.stageLocation(held, for: .teleport)
+        let move = Task { await fixture.state.startSimulation() }
+        try await waitUntil("the Move's application") { await fixture.injector.pendingApplicationCount() == 1 }
+        // "No route to host" as the bridge classifies it (DevLocationBridge.classifyProviderOutput).
+        await fixture.injector.failNextApplication(with: LocationInjectionError.endpointUnreachable)
+        await move.value
+        await settle()
+
+        let waitsAfter = await fixture.sleeper.recordedRequests().count
+        XCTAssertEqual(waitsAfter, waits, "a failed Move with nothing held starts no wait")
+        XCTAssertFalse(fixture.state.locationPresentation.isSpoofing)
+        assertNothingSaysReconnecting(fixture.state)
+    }
+
+    func testMoveAfterExhaustionStartsANewBudget() async throws {
+        let fixture = makeFixture()
+        _ = try await exhaustByBursts(fixture)
+        XCTAssertEqual(fixture.state.automaticReconnectExhaustion, .bursts)
+
+        fixture.state.device.selectedDevice = phone
+        fixture.state.activeMode = .teleport
+        fixture.state.stageLocation(held, for: .teleport)
+        let move = Task { await fixture.state.startSimulation() }
+        try await waitUntil("the Move apply") { await fixture.injector.pendingApplicationCount() == 1 }
+        XCTAssertNil(fixture.state.automaticReconnectExhaustion, "an explicit Move ends the exhausted state")
+        await fixture.injector.releaseNextApplication(session: try await readyIdentity(fixture.state))
+        await move.value
+        XCTAssertTrue(fixture.state.locationSessionCoordinator.state.application.isActive)
+
+        fixture.state.device.wifiDirectDeviceIds = []
+        fixture.state.device.onLocationSessionLoss?(.tunnelHealthLost)
+        XCTAssertTrue(fixture.state.isAwaitingAutomaticReconnect, "a later loss waits again on a new budget")
+        XCTAssertNil(fixture.state.automaticReconnectExhaustion)
+    }
+
+    /// P0-4: the phone acknowledged the Clear but the helper could not confirm it durably.
+    func testAClearThePhoneAcknowledgedButNotDurablyIsUncertainAndNeverBlocksMove() async throws {
+        let fixture = makeFixture()
+        try seedHeldLocation(fixture)
+        await fixture.injector.setClearError(LocationInjectionError.clearedButUnconfirmed("record still lists it"))
+
+        await fixture.state.clearLocation()
+
+        XCTAssertNil(fixture.state.moveBlockedByClear, "an acknowledged Clear never blocks Move")
+        XCTAssertEqual(fixture.state.statusMessage, AppState.clearUnconfirmedText)
+        guard case .uncertain(let receipt, _) = fixture.state.locationSessionCoordinator.state.application else {
+            return XCTFail("got \(fixture.state.locationSessionCoordinator.state.application)")
+        }
+        XCTAssertNil(receipt)
+    }
+
+    func testTheBudgetIsPure() {
+        let start = Date(timeIntervalSinceReferenceDate: 1_000)
+        var budget = AutoReconnectBudget(startedAt: start, heldReceiptID: nil)
+        XCTAssertNil(budget.exhaustedLimit(now: start))
+        for _ in 1..<AutoReconnectBudget.maxBursts { budget.recordBurst() }
+        XCTAssertNil(budget.exhaustedLimit(now: start.addingTimeInterval(1_799)))
+        XCTAssertEqual(budget.remainingTime(now: start.addingTimeInterval(1_799)), 1, accuracy: 0.001)
+        XCTAssertEqual(budget.exhaustedLimit(now: start.addingTimeInterval(1_800)), .duration)
+        budget.recordBurst()
+        XCTAssertEqual(budget.exhaustedLimit(now: start), .bursts)
+        XCTAssertEqual(budget.remainingTime(now: start.addingTimeInterval(4_000)), 0)
     }
 
     func testTheTunnelComingBackWakesTheWaitForThePhone() async throws {
@@ -729,7 +1010,7 @@ final class AutomaticReconnectTests: XCTestCase {
         let source = InheritingManagedSessionSource()
         let fixture = makeFixture(managedSource: source)
         source.inherit(replacedHelperSession(at: held))
-        let other = Device(id: "00008120-001B000E3E82002F", displayName: "Other iPhone", connectionType: .wifi,
+        let other = Device(id: "00000000-0000000000000009", displayName: "Other iPhone", connectionType: .wifi,
                            productType: "iPhone16,1", productVersion: "27.2", deviceName: "Other iPhone")
 
         fixture.state.device.onTunnelActiveChanged?(true)
@@ -813,7 +1094,7 @@ final class AutomaticReconnectTests: XCTestCase {
         let move = Task { await fixture.state.startSimulation() }
         try await waitUntil("the Move apply") { await fixture.injector.pendingApplicationCount() == 1 }
         source.inherit(replacedHelperSession(at: held))
-        await fixture.injector.failNextApplication(code: "No route to host")
+        await fixture.injector.failNextApplication(code: FakeLocationInjector.genericFailureCode)
         await move.value
 
         fixture.state.device.onTunnelActiveChanged?(true)
@@ -924,7 +1205,7 @@ final class AutomaticReconnectTests: XCTestCase {
 
         let move = Task { await fixture.state.startSimulation() }
         try await waitUntil("the Move apply") { await fixture.injector.pendingApplicationCount() == 1 }
-        await fixture.injector.failNextApplication(code: "No route to host")
+        await fixture.injector.failNextApplication(code: FakeLocationInjector.genericFailureCode)
         await move.value
         source.finishReplacement(replacedHelperSession(at: held))
         fixture.state.device.onTunnelActiveChanged?(true)
@@ -948,10 +1229,10 @@ final class AutomaticReconnectTests: XCTestCase {
         XCTAssertEqual(applied, [held])
     }
 
-    /// Review 2026-11-03 reconnect-audit-fixes issue 2: Move lifts the latch, then waits for
-    /// the reconnect burst it replaces; the phone dropping out meanwhile refuses the Move
-    /// before any apply ran. That Move still superseded the location a replaced helper held.
-    func testAMoveRefusedAfterItLiftedTheLatchDropsTheLocationAReplacedHelperHeld() async throws {
+    /// Review 2026-11-03 reconnect-audit-fixes issue 2: with no Stop, Move waits for the
+    /// reconnect burst it replaces; the phone dropping out meanwhile refuses the Move before
+    /// any apply ran. That Move still superseded the location a replaced helper held.
+    func testAMoveRefusedWhileItWaitsForTheBurstDropsTheLocationAReplacedHelperHeld() async throws {
         let source = InheritingManagedSessionSource()
         let tunnel = FakeReconnectTunnel()
         let fixture = makeFixture(managedSource: source, tunnelReconnect: tunnel)
@@ -966,12 +1247,14 @@ final class AutomaticReconnectTests: XCTestCase {
         fixture.state.activeMode = .teleport
 
         let move = Task { await fixture.state.startSimulation() }
-        try await waitUntil("the Move lifted the latch") { tunnel.latchLifts == 1 }
+        // The Move cancelled the wait it replaces (PathChangerApp.swift:1868,
+        // `stopAutomaticReconnect(reason: "Move pressed")`) and waits for that burst.
+        try await waitUntil("the Move cancelled the reconnect wait") { !fixture.state.isAwaitingAutomaticReconnect }
         // The phone drops out while the Move waits for the burst it replaces.
         fixture.state.device.wifiDirectDeviceIds = []
-        await fixture.injector.failNextApplication(code: "No route to host")
+        await fixture.injector.failNextApplication(code: FakeLocationInjector.genericFailureCode)
         await move.value
-        XCTAssertFalse(fixture.state.canStartSimulation, "the Move was refused after lifting the latch")
+        XCTAssertFalse(fixture.state.canStartSimulation, "the Move was refused before any apply")
 
         // The phone and the tunnel come back.
         fixture.state.device.wifiDirectDeviceIds = [deviceID]
@@ -1051,7 +1334,7 @@ final class AutomaticReconnectTests: XCTestCase {
         // Burst 1: the phone is seen, but the helper fails to apply.
         fixture.state.device.wifiDirectDeviceIds = [deviceID]
         try await waitUntil("burst 1") { await fixture.injector.pendingApplicationCount() == 1 }
-        await fixture.injector.failNextApplication(code: "No route to host")
+        await fixture.injector.failNextApplication(code: FakeLocationInjector.genericFailureCode)
         try await waitUntil("the next wait") { await fixture.sleeper.recordedRequests().count == 2 }
         let observed357 = await fixture.sleeper.recordedRequests()
         XCTAssertEqual(observed357, [60, 60])
@@ -1069,7 +1352,7 @@ final class AutomaticReconnectTests: XCTestCase {
         fixture.clock.now = fixture.clock.now.addingTimeInterval(20)
         await fixture.sleeper.releaseOldest()
         try await waitUntil("burst 2") { await fixture.injector.pendingApplicationCount() == 1 }
-        await fixture.injector.failNextApplication(code: "No route to host")
+        await fixture.injector.failNextApplication(code: FakeLocationInjector.genericFailureCode)
         try await waitUntil("the next wait") { await fixture.sleeper.recordedRequests().count == 4 }
         fixture.state.device.wifiDirectDeviceIds = [deviceID]
         try await waitUntil("the spacing wait") { await fixture.sleeper.recordedRequests().count == 5 }
@@ -1148,9 +1431,11 @@ final class AutomaticReconnectTests: XCTestCase {
         XCTAssertTrue(fixture.state.isAwaitingAutomaticReconnect)
     }
 
-    // Review 2026-11-03 issue 7: Move lifted the location latch only; after Stop -> Move the
-    // tunnel reconnector still read the tunnel's Stop latch and never reopened the tunnel.
-    func testMoveLiftsTheTunnelStopLatchToo() async throws {
+    private final class Finished { var value = false }
+
+    // G5 H1(a): while Stop Tunnel's latch holds, Move is refused before it changes anything
+    // (review 2026-11-03 issue 7 had made Move lift the latch).
+    func testMoveIsRefusedWhileTheTunnelStopLatchHolds() async throws {
         let tunnel = FakeReconnectTunnel()
         tunnel.isStoppedByUser = true // Stop Tunnel earlier
         let fixture = makeFixture(tunnelReconnect: tunnel)
@@ -1158,12 +1443,115 @@ final class AutomaticReconnectTests: XCTestCase {
 
         fixture.state.activeMode = .teleport
         fixture.state.stageLocation(held, for: .teleport)
-        let move = Task { await fixture.state.startSimulation() }
-        try await waitUntil("the Move apply") { await fixture.injector.pendingApplicationCount() == 1 }
-        XCTAssertEqual(tunnel.latchLifts, 1)
-        XCTAssertFalse(tunnel.isStoppedByUser, "a later loss reconnects the tunnel too")
-        await fixture.injector.releaseNextApplication(session: try await readyIdentity(fixture.state))
+        let finished = Finished()
+        let move = Task { await fixture.state.startSimulation(); finished.value = true }
+        try await waitUntil("the Move returned or applied") {
+            let pending = await fixture.injector.pendingApplicationCount()
+            return finished.value || pending > 0
+        }
+
+        XCTAssertTrue(tunnel.isStoppedByUser, "Move lifted Stop's latch")
+        XCTAssertTrue(tunnel.automaticStarts.isEmpty, "Move started the tunnel while latched")
+        XCTAssertTrue(fixture.tunnel.resumedDevices.isEmpty, "Move resumed location commands while latched")
+        let pending = await fixture.injector.pendingApplicationCount()
+        XCTAssertEqual(pending, 0, "Move applied a location while latched")
+        if pending > 0 {
+            await fixture.injector.releaseNextApplication(session: try await readyIdentity(fixture.state))
+        }
         await move.value
+    }
+
+    // G5 H1(a): the latched refusal leaves the location a replaced helper held intact; only an
+    // explicit Start then a Move, or a Clear, supersedes it.
+    func testAMoveRefusedByTheStopLatchLeavesTheLocationAReplacedHelperHeldIntact() async throws {
+        let source = InheritingManagedSessionSource()
+        let tunnel = FakeReconnectTunnel()
+        tunnel.isStoppedByUser = true // Stop Tunnel earlier
+        let fixture = makeFixture(managedSource: source, tunnelReconnect: tunnel)
+        try seedHeldLocation(fixture)
+        let older = LocationCoordinate(latitude: 51.5074, longitude: -0.1278)
+        source.inherit(replacedHelperSession(at: older))
+
+        fixture.state.activeMode = .teleport
+        fixture.state.stageLocation(held, for: .teleport)
+        let finished = Finished()
+        let move = Task { await fixture.state.startSimulation(); finished.value = true }
+        try await waitUntil("the Move returned or applied") {
+            let pending = await fixture.injector.pendingApplicationCount()
+            return finished.value || pending > 0
+        }
+
+        XCTAssertTrue(tunnel.isStoppedByUser, "Move lifted Stop's latch")
+        XCTAssertEqual(source.discardCount, 0, "the refused Move discarded the inherited location")
+        XCTAssertNotNil(source.inheritedHeldSession(for: deviceID), "the inherited location was dropped")
+        let pending = await fixture.injector.pendingApplicationCount()
+        XCTAssertEqual(pending, 0, "the refused Move applied a location")
+        if pending > 0 {
+            await fixture.injector.releaseNextApplication(session: try await readyIdentity(fixture.state))
+        }
+        await move.value
+
+        fixture.state.device.onTunnelActiveChanged?(true)
+        await settle()
+        let applied = await appliedCoordinates(fixture.injector)
+        XCTAssertTrue(applied.allSatisfy { $0 == older }, "a different point replaced the inherited location: \(applied)")
+    }
+
+    // G5 C3 / D4: Move is blocked by Stop's latch only while it holds, and the latch is read
+    // only when the tunnel reconnect is enabled.
+    func testMoveIsBlockedByTheTunnelStopLatchOnlyWhileItHolds() {
+        let tunnel = FakeReconnectTunnel()
+        let fixture = makeFixture(tunnelReconnect: tunnel)
+        XCTAssertFalse(fixture.state.moveBlockedByStopLatch)
+        tunnel.isStoppedByUser = true
+        XCTAssertTrue(fixture.state.moveBlockedByStopLatch, "Stop's latch must block Move")
+        XCTAssertFalse(makeFixture().state.moveBlockedByStopLatch, "without the tunnel reconnect the latch is not read")
+    }
+
+    // GUI finding 2: automatic location recovery never starts while Stop's latch holds (bridge suspension stays as a
+    // second layer). Called directly: the fixture runs without background services, so the location-event path
+    // (automaticRecoveryEnabled) is unreachable here, and with the latch set AutoReconnect refuses before recovery.
+    func testLocationRecoveryDoesNotStartWhileTheStopLatchHolds() async throws {
+        let tunnel = FakeReconnectTunnel()
+        let fixture = makeFixture(tunnelReconnect: tunnel)
+        try seedHeldLocation(fixture)
+        fixture.state.locationSessionCoordinator.connectionLost(reason: "test")
+        tunnel.isStoppedByUser = true
+        var establishCalls = 0
+        fixture.state.startLocationRecovery(establishSession: { _, _ in
+            establishCalls += 1
+            throw CancellationError()
+        })
+        await settle()
+        XCTAssertEqual(establishCalls, 0, "recovery tried to reconnect while Stop's latch holds")
+        let pending = await fixture.injector.pendingApplicationCount()
+        XCTAssertEqual(pending, 0, "recovery reapplied a location while Stop's latch holds")
+    }
+
+    // Control: with the latch clear the same call starts the recovery burst.
+    func testLocationRecoveryStartsWhenTheStopLatchIsClear() async throws {
+        let tunnel = FakeReconnectTunnel()
+        let fixture = makeFixture(tunnelReconnect: tunnel)
+        try seedHeldLocation(fixture)
+        fixture.state.locationSessionCoordinator.connectionLost(reason: "test")
+        var establishCalls = 0
+        fixture.state.startLocationRecovery(establishSession: { _, _ in
+            establishCalls += 1
+            throw CancellationError()
+        })
+        try await waitUntil("the burst tried to reconnect") { establishCalls > 0 }
+    }
+
+    // GUI finding 1: the latch reason claims an unconfirmed disconnect only when Stop's outcome is unconfirmed.
+    func testTheUnconfirmedLatchReasonFollowsTheStopOutcome() {
+        let tunnel = FakeReconnectTunnel()
+        let fixture = makeFixture(tunnelReconnect: tunnel)
+        tunnel.isStoppedByUser = true
+        XCTAssertFalse(fixture.state.moveBlockedByStopLatchUnconfirmed, "a confirmed or pending Stop is not unconfirmed")
+        tunnel.isStopDisconnectUnconfirmed = true
+        XCTAssertTrue(fixture.state.moveBlockedByStopLatchUnconfirmed)
+        tunnel.isStoppedByUser = false
+        XCTAssertFalse(fixture.state.moveBlockedByStopLatchUnconfirmed, "without the latch nothing is blocked")
     }
 
     // Review 2026-11-03 issue 1: the pill and Settings could not stop the reconnect.
@@ -1205,7 +1593,7 @@ final class AutomaticReconnectTests: XCTestCase {
         fixture.state.selectDevice(phone)
         XCTAssertEqual(tunnel.stopCalls, 0)
 
-        let other = Device(id: "00008120-001B000E3E82002F", displayName: "Second iPhone", connectionType: .usb,
+        let other = Device(id: "00000000-0000000000000009", displayName: "Second iPhone", connectionType: .usb,
                            productType: "iPhone16,2", productVersion: "18.0", deviceName: "Second iPhone")
         fixture.state.device.availableDevices = [phone, other]
         fixture.state.selectDevice(other)
@@ -1236,6 +1624,36 @@ final class AutomaticReconnectTests: XCTestCase {
         try await waitUntil("the burst applied") {
             fixture.state.locationSessionCoordinator.state.application.isActive
         }
+    }
+
+    // Part C S2 (F13): the injection-failure path (`DeviceStateManager.connectionLost()`)
+    // reports one loss. The old reconnect loop reported the same loss again a moment
+    // later; landing inside the recovery burst the first one started, it dropped the
+    // burst's pending request, so the reapply the phone applied was rejected.
+    func testAConnectionLostReportsOneLossAndItsRecoveryBurstReapplies() async throws {
+        let fixture = makeFixture()
+        try seedHeldLocation(fixture)
+        var losses: [LocationSessionLossEvent] = []
+        let appStateHandler = fixture.state.device.onLocationSessionLoss
+        fixture.state.device.onLocationSessionLoss = { event in
+            losses.append(event)
+            appStateHandler?(event)
+        }
+
+        fixture.state.device.connectionLost()
+
+        XCTAssertEqual(fixture.state.device.connectionStatus, .disconnected)
+        try await waitUntil("the burst's reapply") { await fixture.injector.pendingApplicationCount() == 1 }
+        await settle() // where the old loop's second loss event landed, mid-burst
+        XCTAssertEqual(losses, [.selectedDeviceLost(stableDeviceID: deviceID)])
+
+        await fixture.injector.releaseNextApplication(session: try await readyIdentity(fixture.state))
+        try await waitUntil("the burst applied") {
+            fixture.state.locationSessionCoordinator.state.application.isActive
+        }
+        XCTAssertEqual(fixture.state.locationSessionCoordinator.state.lastAcknowledgedReceipt?.sessionGeneration, 2,
+                       "the burst's own reapply was accepted, not rejected as noPendingRequest")
+        XCTAssertEqual(losses.count, 1)
     }
 
     func testAConnectionReplacedOutsideABurstIsStillALoss() throws {
@@ -1346,6 +1764,39 @@ final class AutomaticReconnectTests: XCTestCase {
         await reconnect.value
 
         XCTAssertTrue(fixture.state.isAwaitingAutomaticReconnect)
+    }
+
+    /// P0-3, owner-approved 2026-11-29: after recovery stopped on an unconfirmed close, an
+    /// explicit Reapply may restart the automatic wait. While it waits the GUI keeps the
+    /// location uncertain, says the old connection may still hold it, and never reads Ready.
+    func testAReapplyAfterAnUnconfirmedCloseWaitsWithTheLocationUncertainNeverReady() async throws {
+        let fixture = makeFixture(tunnelReconnect: liveTunnel())
+        try seedHeldLocation(fixture)
+        losePhone(fixture)
+        try await waitUntil("the fallback timer") { await fixture.sleeper.pendingCount() == 1 }
+        fixture.state.device.wifiDirectDeviceIds = [deviceID]
+        try await waitUntil("burst 1") { await fixture.injector.pendingApplicationCount() == 1 }
+        await fixture.injector.failNextApplication(
+            with: PersistentLocationBridge.PersistentBridgeError.transportSwitchCloseUnconfirmed("close failed"))
+        try await waitUntil("the wait stopped") { !fixture.state.isAwaitingAutomaticReconnect }
+        XCTAssertTrue(fixture.state.locationSessionCoordinator.previousConnectionMayHoldLocation)
+
+        fixture.state.device.selectedDevice = phone
+        let reapply = Task { await fixture.state.reapplyLocation() }
+        try await waitUntil("the explicit reapply") { await fixture.injector.pendingApplicationCount() == 1 }
+        await fixture.injector.failNextApplication(
+            with: PersistentLocationBridge.PersistentBridgeError.transportSwitchCloseUnconfirmed("still unconfirmed"))
+        await reapply.value
+
+        XCTAssertTrue(fixture.state.isAwaitingAutomaticReconnect, "an explicit Reapply restarts the wait")
+        XCTAssertEqual(fixture.state.automaticReconnectNotice, AppState.automaticReconnectOldConnectionText)
+        let presentation = fixture.state.locationPresentation
+        XCTAssertEqual(presentation.applicationLabel, "Uncertain")
+        XCTAssertFalse(presentation.isSpoofing)
+        XCTAssertNil(presentation.appliedCoordinate)
+        XCTAssertEqual(presentation.connectionLabel, "Reconnecting")
+        XCTAssertFalse(presentation.connectionLabel.localizedCaseInsensitiveContains("ready"))
+        XCTAssertNotNil(fixture.state.locationSessionCoordinator.state.lastAcknowledgedReceipt)
     }
 
     func testABurstCancelledWhileRebuildingTheSessionSendsNothing() async throws {
@@ -1616,7 +2067,7 @@ final class AutomaticReconnectTests: XCTestCase {
 
     /// Finding 7: a wait whose session moved to another device waits for that device.
     func testAWaitRearmsForANewlyLostDevice() async throws {
-        let otherID = "00008120-001B000E3E82002F"
+        let otherID = "00000000-0000000000000009"
         let other = Device(id: otherID, displayName: "Second iPhone", connectionType: .wifi,
                            productType: "iPhone16,1", productVersion: "27.2", deviceName: "Second iPhone")
         let fixture = makeFixture()
@@ -1739,22 +2190,191 @@ final class AutomaticReconnectDeviceStateTests: XCTestCase {
         manager.availableDevices = [phone]
         manager.networkAdvertisedDeviceIds = [deviceID]
 
-        let candidate = try await manager.establishRecoverySession(previous: previous)
+        let candidate = try await manager.establishRecoverySession(previous: previous, attempt: 1)
 
         XCTAssertEqual(candidate.transport, .wifi)
         XCTAssertEqual(candidate.generation, 4)
         XCTAssertEqual(manager.selectedDevice?.id, deviceID)
     }
 
-    func testABonjourOnlyPhoneDoesNotRecoverInUSBOnlyMode() async {
+    /// P0-3 (PRD §7.4): USB preferred asks for USB on its three preferred attempts
+    /// whatever discovery shows; its only Wi-Fi alternate is a usbmux Network route, so a
+    /// Bonjour-only sighting never crosses to Wi-Fi. (Replaces "does not recover", which
+    /// asserted a throw on the first attempt: the preferred attempt now asks the helper.)
+    func testABonjourOnlyPhoneInUSBModeIsAskedForUSBAndNeverCrossesToWiFi() async throws {
         let (manager, _) = manager(mode: .usb)
         manager.availableDevices = [phone]
         manager.networkAdvertisedDeviceIds = [deviceID]
 
+        let candidate = try await manager.establishRecoverySession(previous: previous, attempt: 1)
+        XCTAssertEqual(candidate.transport, .usb, "the preferred attempt asks for USB")
+
         do {
-            _ = try await manager.establishRecoverySession(previous: previous)
-            XCTFail("USB Only must not reconnect over Wi-Fi")
+            _ = try await manager.establishRecoverySession(previous: previous, attempt: 4)
+            XCTFail("USB preferred must not fall back to a Bonjour-only Wi-Fi route")
         } catch {}
+    }
+
+    // MARK: P0-3 - recovery honours the Preferred Connection, then the alternate
+
+    func testTheRecoveryPolicyTriesThePreferenceThreeTimesThenTheAlternate() {
+        XCTAssertEqual(DeviceStateManager.preferredRecoveryAttempts, 3)
+        for attempt in 1...3 {
+            XCTAssertEqual(DeviceStateManager.recoveryTransport(attempt: attempt, preferred: .usb), .usb)
+            XCTAssertEqual(DeviceStateManager.recoveryTransport(attempt: attempt, preferred: .wifi), .wifi)
+        }
+        for attempt in 4...10 {
+            XCTAssertEqual(DeviceStateManager.recoveryTransport(attempt: attempt, preferred: .usb), .wifi)
+            XCTAssertEqual(DeviceStateManager.recoveryTransport(attempt: attempt, preferred: .wifi), .usb)
+        }
+    }
+
+    func testUSBPreferenceIsTriedFirstEvenWhenUsbmuxListsTheWiFiRoute() async throws {
+        let (manager, _) = manager(mode: .usb)
+        manager.availableDevices = [phone]
+        manager.wifiDirectDeviceIds = [deviceID]
+
+        for attempt in 1...3 {
+            let candidate = try await manager.establishRecoverySession(previous: previous, attempt: attempt)
+            XCTAssertEqual(candidate.transport, .usb, "attempt \(attempt) asks for the preference")
+            XCTAssertEqual(candidate.generation, 4)
+            XCTAssertEqual(candidate.endpointClass, .unresolved)
+        }
+    }
+
+    func testWiFiPreferenceIsTriedFirstEvenWhenACableIsSeen() async throws {
+        let (manager, _) = manager(mode: .wifi)
+        manager.availableDevices = [phone]
+        manager.usbDirectDeviceIds = [deviceID]
+
+        for attempt in 1...3 {
+            let candidate = try await manager.establishRecoverySession(previous: previous, attempt: attempt)
+            XCTAssertEqual(candidate.transport, .wifi, "attempt \(attempt) asks for the preference")
+        }
+    }
+
+    func testAfterThreeUSBAttemptsRecoveryFallsBackToTheUsbmuxNetworkRoute() async throws {
+        let (manager, _) = manager(mode: .usb)
+        manager.availableDevices = [phone]
+        manager.wifiDirectDeviceIds = [deviceID]
+
+        let candidate = try await manager.establishRecoverySession(previous: previous, attempt: 4)
+
+        XCTAssertEqual(candidate.transport, .wifi)
+        XCTAssertEqual(manager.selectedDevice?.connectionType, .wifi)
+    }
+
+    func testAfterThreeWiFiAttemptsRecoveryFallsBackToTheCable() async throws {
+        let (manager, _) = manager(mode: .wifi)
+        manager.availableDevices = [phone]
+        manager.usbDirectDeviceIds = [deviceID]
+
+        let candidate = try await manager.establishRecoverySession(previous: previous, attempt: 4)
+
+        XCTAssertEqual(candidate.transport, .usb)
+        XCTAssertEqual(manager.selectedDevice?.connectionType, .usb)
+    }
+
+    func testWiFiPreferenceWithNoCableHasNoAlternate() async {
+        let (manager, _) = manager(mode: .wifi)
+        manager.availableDevices = [phone]
+        manager.wifiDirectDeviceIds = [deviceID]
+        manager.networkAdvertisedDeviceIds = [deviceID]
+
+        do {
+            _ = try await manager.establishRecoverySession(previous: previous, attempt: 4)
+            XCTFail("the USB alternate needs a cable usbmux lists")
+        } catch {}
+    }
+
+    func testThePreferenceDoesNotChangeWhileRecoveryUsesTheAlternate() async throws {
+        let (manager, deviceManager) = manager(mode: .usb)
+        manager.availableDevices = [phone]
+        manager.wifiDirectDeviceIds = [deviceID]
+
+        _ = try await manager.establishRecoverySession(previous: previous, attempt: 4)
+
+        XCTAssertEqual(deviceManager.connectionMode, .usb, "recovery never rewrites the preference (§7.4)")
+    }
+
+    /// The helper's own open connection to the phone is a measurement, not a guess: it
+    /// counts as a sighting (lane 5 reaches a phone at a rotating address that no usbmux
+    /// or mobdev2 list shows, live 2026-11-03). It never picks the transport and never
+    /// qualifies the alternate.
+    private func withLiveHelperConnection(for id: String, _ body: () async throws -> Void) async rethrows {
+        TunneldManager.shared.tunnelInfo = TunnelInfo(
+            rsdAddress: "", rsdPort: 0, mode: .wifi, interface: nil, processId: 4242,
+            channel: .helperUserspace, deviceId: id)
+        defer { TunneldManager.shared.tunnelInfo = nil }
+        try await body()
+    }
+
+    func testALiveHelperConnectionCountsAsASightingForThePreferredAttempt() async throws {
+        let (manager, _) = manager(mode: .usb)
+        manager.availableDevices = [phone]
+        manager.isTunneldRunning = true
+
+        try await withLiveHelperConnection(for: deviceID) {
+            let candidate = try await manager.establishRecoverySession(previous: previous, attempt: 1)
+            XCTAssertEqual(candidate.transport, .usb, "the live Wi-Fi helper connection does not pick the transport")
+        }
+    }
+
+    func testALiveHelperConnectionDoesNotQualifyTheAlternate() async {
+        let (manager, _) = manager(mode: .usb)
+        manager.availableDevices = [phone]
+        manager.isTunneldRunning = true
+
+        await withLiveHelperConnection(for: deviceID) {
+            do {
+                _ = try await manager.establishRecoverySession(previous: previous, attempt: 4)
+                XCTFail("the Wi-Fi alternate needs the usbmux Network route")
+            } catch {}
+        }
+    }
+
+    func testAHelperConnectionToAnotherPhoneIsNotASighting() async {
+        let (manager, _) = manager(mode: .wifi)
+        manager.availableDevices = [phone]
+        manager.isTunneldRunning = true
+
+        await withLiveHelperConnection(for: "00008130-0000000000000000") {
+            do {
+                _ = try await manager.establishRecoverySession(previous: previous, attempt: 1)
+                XCTFail("another phone's connection says nothing about this one")
+            } catch {}
+        }
+    }
+
+    func testAPhoneNoSourceSeesIsNotAskedFor() async {
+        let (manager, _) = manager(mode: .usb)
+        manager.availableDevices = [phone]
+
+        do {
+            _ = try await manager.establishRecoverySession(previous: previous, attempt: 1)
+            XCTFail("no discovery source sees the phone")
+        } catch {}
+    }
+
+    /// One recovery owner: only AppState's burst closure rebuilds a recovery session, and
+    /// it hands the burst's attempt number through (the order depends on it).
+    func testOnlyTheRecoveryBurstClosureEstablishesARecoverySession() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("PathChanger")
+        let files = try XCTUnwrap(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil))
+        var callers: [String] = []
+        for case let url as URL in files where url.pathExtension == "swift" {
+            let relative = String(url.path.dropFirst(root.path.count + 1))
+            let source = try String(contentsOf: url, encoding: .utf8)
+            for line in source.components(separatedBy: "\n")
+            where line.contains(".establishRecoverySession(") {
+                callers.append("\(relative): \(line.trimmingCharacters(in: .whitespaces))")
+            }
+        }
+        XCTAssertEqual(callers, [
+            "PathChangerApp.swift: return try await self.device.establishRecoverySession(previous: previous, attempt: attempt)",
+        ])
     }
 
     func testARememberedPhoneMissingFromTheListRecoversWhenReachable() async throws {
@@ -1764,7 +2384,7 @@ final class AutomaticReconnectDeviceStateTests: XCTestCase {
         manager.availableDevices = []
         manager.wifiDirectDeviceIds = [deviceID]
 
-        let candidate = try await manager.establishRecoverySession(previous: previous)
+        let candidate = try await manager.establishRecoverySession(previous: previous, attempt: 1)
 
         XCTAssertEqual(candidate.stableDeviceID, deviceID)
         XCTAssertEqual(manager.selectedDevice?.id, deviceID)
@@ -1784,6 +2404,7 @@ final class AutomaticReconnectDeviceStateTests: XCTestCase {
 @MainActor
 final class FakeReconnectTunnel: TunnelReconnectControlling {
     @Published var state: TunnelState = .idle
+    var isStopDisconnectUnconfirmed = false
     var preferredMode: TunnelMode = .wifi {
         didSet { controlChanges.send() }
     }
@@ -1800,7 +2421,6 @@ final class FakeReconnectTunnel: TunnelReconnectControlling {
     private(set) var automaticStarts: [String] = []
     private(set) var reconnectCalls: [String?] = []
     private(set) var stopCalls = 0
-    private(set) var latchLifts = 0
     private let controlChanges = PassthroughSubject<Void, Never>()
 
     var lifecycleState: TunnelState { state }
@@ -1833,12 +2453,6 @@ final class FakeReconnectTunnel: TunnelReconnectControlling {
         }
         controlChanges.send()
     }
-
-    func liftStopLatch() {
-        latchLifts += 1
-        isStoppedByUser = false
-        controlChanges.send()
-    }
 }
 
 @MainActor
@@ -1867,7 +2481,7 @@ final class TunnelAutoReconnectPolicyTests: XCTestCase {
         XCTAssertEqual(TunnelAutoReconnectPolicy.evaluate(inputs(stopped: true)), .stop(.stoppedByUser))
         XCTAssertEqual(TunnelAutoReconnectPolicy.evaluate(inputs(tunnel: .running)), .stop(.connected))
         XCTAssertEqual(TunnelAutoReconnectPolicy.evaluate(inputs(device: .some(nil))), .stop(.noDevice))
-        XCTAssertEqual(TunnelAutoReconnectPolicy.evaluate(inputs(device: "192.168.0.177")), .stop(.noDevice),
+        XCTAssertEqual(TunnelAutoReconnectPolicy.evaluate(inputs(device: "192.0.2.177")), .stop(.noDevice),
                        "an endpoint alias is not a UDID the helper can open")
     }
 

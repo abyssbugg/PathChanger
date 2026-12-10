@@ -4,93 +4,47 @@ Get started with PathChanger in minutes.
 
 ## Overview
 
-This guide walks you through your first location simulation session.
+This guide walks you through your first location simulation session. PathChanger has five user modes — Teleport, Jump, Two-Spot, Multi-Spot, and Joystick — and a held-session model: once a location is applied it stays spoofed until you explicitly Clear it or an external loss is reported honestly.
 
 ## Connecting a Device
 
-1. **Connect via USB**: Plug your iOS device into your Mac
-2. **Trust Computer**: Accept the trust dialog on your device
-3. **Launch PathChanger**: Open the application
-4. **Select Device**: Click on your device in the left sidebar
+1. **Connect via USB** (or prepare the device once over USB, then use **Wi-Fi** — the default Preferred Connection)
+2. **Trust This Mac**: accept the trust dialog on your device and keep it unlocked
+3. **Launch PathChanger** and select your device in the device picker
+4. PathChanger bootstraps its managed Python runtime automatically on first use — no manual `pip install`
 
-## Teleport Mode
+## Applying a Location (Teleport)
 
-Teleport Mode instantly sets your location to any coordinate.
+Teleport applies one selected target and holds it.
 
-### Using the Map
+### Using Search or the Map
 
-1. Use the search bar to find a location
-2. Click **Set Location** to teleport
-3. Your device's GPS will update to the new location
-
-### Using Coordinates
-
-1. Enter latitude and longitude manually
-2. Click **Set Location** to apply
-3. Coordinates support 6 decimal places for precision
+1. Search for a place or click the map to drop a target
+2. Press **Move** to apply the location
+3. The status chrome shows Connection, Application, and Movement separately — "Active / Held" means the spoof is live
 
 ### Preset Locations
 
-Quick-access preset locations are available:
-- **Times Square, NY**: 40.7580° N, 73.9855° W
-- **Eiffel Tower, Paris**: 48.8584° N, 2.2945° E
-- **Tokyo Tower**: 35.6586° N, 139.7454° E
+Quick-access presets include Times Square, the Eiffel Tower, Tokyo Tower, the Statue of Liberty, Sydney Opera House, Apple Park, Big Ben, and the Colosseum — plus your own saved places.
 
-## Route Mode
+## The Other Modes
 
-Route Mode plays back GPX routes at configurable speeds.
+- **Jump** — an ordered list of discrete destinations; each Move applies the next stop (optional Auto jump runs them all with a pause between)
+- **Two-Spot** — traverse repeatedly between two endpoints
+- **Multi-Spot** — play an ordered route; import GPX files from the route card
+- **Joystick** — steer continuously with the on-screen stick or arrow keys; release holds the last applied point
 
-### Loading a Route
+Stop-by-stop options (Getting there = Travel or Jump, At each stop hold time, Go through, Repeat) are configured per mode on the mode card.
 
-1. Click **Import GPX** in the sidebar
-2. Select a GPX file from your computer
-3. The route will display on the map
+## Holding, Stopping, and Clearing
 
-### Playing a Route
-
-1. Select a speed (Walking, Running, Cycling, Driving)
-2. Click **Play** to start playback
-3. Use **Pause** to temporarily stop
-4. Enable **Loop** for continuous playback
-
-### Speed Settings
-
-| Mode | Speed |
-|------|-------|
-| Walking | 5 km/h |
-| Running | 12 km/h |
-| Cycling | 25 km/h |
-| Driving | 60 km/h |
-
-## Joystick Mode
-
-Joystick Mode provides real-time movement control.
-
-### Keyboard Controls
-
-- **W / ↑**: Move forward
-- **S / ↓**: Move backward
-- **A / ←**: Turn left
-- **D / →**: Turn right
-- **Shift**: Speed boost
-
-### On-Screen Joystick
-
-1. Click and drag the joystick control
-2. Distance from center controls speed
-3. Direction controls movement direction
-
-## Clearing Location
-
-To reset to your device's real GPS:
-
-1. Click **Clear Location** in the toolbar
-2. Confirm the action
-3. Your device will return to its actual location
+- **Pause / Stop movement** end movement but keep the last applied coordinate spoofed
+- **Clear** is the only normal action that returns the device to real GPS — it is destructive, asks for confirmation, and succeeds only after the provider acknowledges the reset
+- A completed route or released joystick never clears the location by itself
 
 ## Tips
 
-- Use **Performance Mode** for smoother joystick control
-- Save frequently-used locations as favorites
-- Check **Device Status** for connection health
-- Use keyboard shortcuts for faster workflow (Cmd+L for location)
+- The tunnel status pill owns the connection (Start / Reconnect tunnel / Stop Reconnecting); the location area offers Reapply location over a live connection
+- Keyboard shortcuts: `Cmd-L` set location, `Cmd-K` clear location, `Cmd-R` refresh devices, `Cmd-Space` start simulation, `Cmd-P` pause
+- Check **Diagnostics** for the actual transport and DVT channel in use
+- Quit asks what to do with a held location: **Clear and Quit**, **Preserve and Quit**, or (when no live connection can confirm the clear) **Quit Without Clearing**

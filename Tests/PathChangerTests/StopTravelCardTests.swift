@@ -7,6 +7,7 @@
 //  run readout, the Pause/Resume button, and that each control writes the right mode.
 //
 
+import SwiftUI
 import XCTest
 @testable import PathChanger
 
@@ -662,5 +663,151 @@ final class StopRunPanelTextTests: XCTestCase {
             StopTravelCardText.phaseExplanation(progress(.waitingToJump, legLeft: 50, phaseTotal: 141, paused: true), settings: realisticJump, travelName: "Walking"),
             "Paused: nothing is sent and the countdown stops. The iPhone keeps its current location."
         )
+    }
+}
+
+// MARK: - UX-1: no subtitles or captions, sliders without tick marks (D-UX1, D-UX2)
+
+/// Owner decisions D-UX1 (amended 2026-12-04) and D-UX2: the mode cards show no subtitle
+/// and no caption except the two run warnings, shown only while a run is active, and no
+/// slider takes a `step:` (on macOS that draws the tick line); the values still snap
+/// (Speed 0.1 m/s, At each stop whole seconds). These are source checks: an in-process
+/// accessibility walk of a hosted card finds nothing in the test host, so the rendered
+/// check belongs to the snapshot/AX grid.
+final class CardCaptionRemovalTests: XCTestCase {
+    private static let runWarnings = [
+        "StopTravelCardText.runSpeedWarning(isRunActive: isStopRunActive)",
+        "StopTravelCardText.runEditNote(isRunActive: isStopRunActive)"
+    ]
+
+    private func source(_ path: String) throws -> String {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        return try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8)
+    }
+
+    /// The argument text of every call `name(...)`; a longer identifier ending in `name`
+    /// (OrganicSliderRow, OrganicSlider) is not a call of `name`.
+    private func calls(_ name: String, in text: String) -> [String] {
+        var result: [String] = []
+        var search = text.startIndex
+        while let found = text.range(of: name + "(", range: search..<text.endIndex) {
+            search = found.upperBound
+            if found.lowerBound > text.startIndex {
+                let before = text[text.index(before: found.lowerBound)]
+                if before.isLetter || before.isNumber || before == "_" || before == "." { continue }
+            }
+            var depth = 1
+            var index = found.upperBound
+            while index < text.endIndex, depth > 0 {
+                if text[index] == "(" { depth += 1 } else if text[index] == ")" { depth -= 1 }
+                index = text.index(after: index)
+            }
+            result.append(String(text[found.upperBound..<text.index(before: index)]))
+        }
+        return result
+    }
+
+    /// The labels of a call's own arguments (not those of calls or closures nested in it).
+    private func topLevelLabels(_ arguments: String) -> [String] {
+        var labels: [String] = []
+        var depth = 0
+        var segment = ""
+        for character in arguments + "," {
+            if "([{".contains(character) { depth += 1 } else if ")]}".contains(character) { depth -= 1 }
+            if character == ",", depth == 0 {
+                if let colon = segment.firstIndex(of: ":") {
+                    let label = segment[..<colon].trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !label.isEmpty, label.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" }) { labels.append(label) }
+                }
+                segment = ""
+            } else {
+                segment.append(character)
+            }
+        }
+        return labels
+    }
+
+    private func uiFiles() throws -> [String: String] {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let folder = root.appendingPathComponent("PathChanger/UI")
+        let names = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasSuffix(".swift") }
+        var files: [String: String] = [:]
+        for name in names { files[name] = try source("PathChanger/UI/" + name) }
+        return files
+    }
+
+    func testTheCardHeaderShowsNoSubtitle() throws {
+        let card = try source("PathChanger/UI/ModeContextCard.swift")
+        XCTAssertTrue(card.contains("Text(mode.cardTitle)"), "harness: the card header is where it was")
+        XCTAssertFalse(card.contains("Text(mode.description)"), "the card shows the mode subtitle")
+    }
+
+    func testOnlyTheTwoRunWarningsAreCaptions() throws {
+        var captions: [String] = []
+        for (name, text) in try uiFiles() {
+            captions += calls("CardCaption", in: text).map { "\(name): \($0)" }
+        }
+        XCTAssertEqual(captions.count, 2, "only the two section notes are captions: \(captions)")
+        XCTAssertTrue(captions.allSatisfy { $0.hasPrefix("ModeContextCard.swift: text: note,") }, "\(captions)")
+
+        let card = try source("PathChanger/UI/ModeContextCard.swift")
+        let sections = calls("TravelSection", in: card) + calls("StopOptionsSection", in: card)
+        XCTAssertEqual(sections.count, 3, "harness: one travel and two stop-option sections")
+        var notes: [String] = []
+        for arguments in sections {
+            guard let note = arguments.range(of: "note:") else { XCTFail("a section without a note: \(arguments)"); continue }
+            let value = arguments[note.upperBound...].split(separator: "\n").first.map(String.init) ?? ""
+            notes.append(value.trimmingCharacters(in: CharacterSet(charactersIn: " ,")))
+        }
+        XCTAssertEqual(notes.filter { $0 != "nil" }.sorted(), Self.runWarnings.sorted(), "the section notes: \(notes)")
+        XCTAssertTrue(calls("TravelSection", in: card).allSatisfy { $0.contains(Self.runWarnings[0]) })
+
+        // The At each stop note stays only as the slider's VoiceOver hint.
+        let holdNoteLines = card.split(separator: "\n").filter { $0.contains("holdNote(") }
+        XCTAssertFalse(holdNoteLines.isEmpty, "harness: the hint is still there")
+        XCTAssertTrue(holdNoteLines.allSatisfy { $0.contains(".accessibilityHint(") }, "\(holdNoteLines)")
+    }
+
+    func testBothWarningsAppearOnlyWhileARunIsActive() {
+        XCTAssertEqual(StopTravelCardText.runSpeedWarning(isRunActive: true), "Speed changes apply from the next Move.")
+        XCTAssertNil(StopTravelCardText.runSpeedWarning(isRunActive: false))
+        XCTAssertEqual(StopTravelCardText.runEditNote(isRunActive: true),
+                       "Changing an option ends this run and holds the current location.")
+        XCTAssertNil(StopTravelCardText.runEditNote(isRunActive: false))
+    }
+
+    func testNoSliderTakesAStepAndBothSnap() throws {
+        let slider = try source("PathChanger/UI/OrganicSlider.swift")
+        let card = try source("PathChanger/UI/ModeContextCard.swift")
+        let sliderCalls = calls("Slider", in: slider)
+        let cardCalls = calls("Slider", in: card)
+        XCTAssertEqual(sliderCalls.count, 1, "harness: \(sliderCalls)")
+        XCTAssertEqual(cardCalls.count, 1, "harness: the At each stop slider: \(cardCalls)")
+        for arguments in sliderCalls + cardCalls {
+            XCTAssertTrue(topLevelLabels(arguments).contains("value"), "harness: labels of \(arguments)")
+            XCTAssertFalse(topLevelLabels(arguments).contains("step"), "a slider takes a step (tick line): \(arguments)")
+        }
+        XCTAssertTrue(sliderCalls[0].contains("Self.snapped("), "the OrganicSlider value snaps: \(sliderCalls[0])")
+        XCTAssertTrue(cardCalls.first?.contains("appState.stopHoldBinding(for: mode)") == true, "the hold slider rounds")
+    }
+
+    func testSliderValuesStillSnap() {
+        XCTAssertEqual(OrganicSliderRow.snapped(5.26, step: 0.1, in: 1...30), 5.3, accuracy: 1e-9)
+        XCTAssertEqual(OrganicSliderRow.snapped(5.24, step: 0.1, in: 1...30), 5.2, accuracy: 1e-9)
+        XCTAssertEqual(OrganicSliderRow.snapped(0.2, step: 0.1, in: 1...30), 1, accuracy: 1e-9)
+        XCTAssertEqual(OrganicSliderRow.snapped(31, step: 0.1, in: 1...30), 30, accuracy: 1e-9)
+        XCTAssertEqual(OrganicSliderRow.snapped(.nan, step: 0.1, in: 1...30), 1, accuracy: 1e-9)
+    }
+
+    @MainActor
+    func testTheHoldSliderStillRoundsToWholeSeconds() {
+        let state = AppState(startBackgroundServices: false, locationInjector: FakeLocationInjector())
+        let hold = state.stopHoldBinding(for: .jump)
+        hold.wrappedValue = 12.4
+        XCTAssertEqual(state.stopTravelSettings(for: .jump).holdSeconds, 12)
+        hold.wrappedValue = 12.6
+        XCTAssertEqual(state.stopTravelSettings(for: .jump).holdSeconds, 13)
     }
 }

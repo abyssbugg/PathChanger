@@ -6,7 +6,7 @@
 */
 
 // MARK: - App
-"app.name" = "Location Spoofer";
+"app.name" = "PathChanger";
 "app.version" = "Version %@";
 
 // MARK: - Common Actions
@@ -28,7 +28,7 @@
 "action.help" = "Help";
 
 // MARK: - Onboarding
-"onboarding.welcome.title" = "Welcome to Location Spoofer";
+"onboarding.welcome.title" = "Welcome to PathChanger";
 "onboarding.welcome.subtitle" = "Simulate GPS locations on your iOS device";
 "onboarding.step1.title" = "Connect Device";
 "onboarding.step1.description" = "Connect your iOS device via USB or WiFi";
@@ -40,6 +40,8 @@
 "onboarding.skip" = "Skip";
 "onboarding.next" = "Next";
 "onboarding.previous" = "Previous";
+"onboarding.python.title" = "Python %@";
+"onboarding.python.detail" = "PathChanger builds its own Python %1$@ runtime for the location helper. If Python %1$@ is missing, install it with brew install python@%1$@ or pyenv install %1$@, then check the dependencies again.";
 
 // MARK: - Sidebar
 "sidebar.devices" = "Devices";
@@ -99,12 +101,12 @@
 "route.export" = "Export GPX";
 "route.library" = "Route Library";
 "route.noRoute" = "No route loaded";
+"route.atEachStop" = "At each stop";
 "route.pointCount" = "%d points";
 
 // MARK: - Settings
 "settings.title" = "Settings";
 "settings.general" = "General";
-"settings.appearance" = "Appearance";
 "settings.advanced" = "Advanced";
 "settings.about" = "About";
 
@@ -115,10 +117,6 @@
 "settings.general.rememberLastLocationDesc" = "Restore last location when app restarts";
 
 // Appearance Settings
-"settings.appearance.theme" = "Theme";
-"settings.appearance.themeLight" = "Light";
-"settings.appearance.themeDark" = "Dark";
-"settings.appearance.themeSystem" = "System";
 "settings.appearance.mapStyle" = "Map Style";
 "settings.appearance.mapStyleStandard" = "Standard";
 "settings.appearance.mapStyleSatellite" = "Satellite";
@@ -155,8 +153,8 @@
 "error.rateLimited" = "Too many requests. Please slow down.";
 "error.timeout" = "Operation timed out";
 "error.developerModeRequired" = "Developer Mode must be enabled on the device";
-"error.pythonNotFound" = "Python 3 not found. Please install it.";
-"error.pymobiledeviceNotFound" = "pymobiledevice3 not found. Please install it.";
+"error.pythonNotFound" = "PathChanger's managed Python runtime is missing. Reinstall it from the app's dependency check.";
+"error.pymobiledeviceNotFound" = "pymobiledevice3 is missing from PathChanger's managed runtime. Reinstall it from the app's dependency check.";
 "error.connectionFailed" = "Failed to connect to device";
 
 // MARK: - Toasts
@@ -187,8 +185,6 @@
 "dependency.python" = "Python 3 is required";
 "dependency.pymobiledevice" = "pymobiledevice3 is required";
 "dependency.installInstructions" = "Installation Instructions";
-"dependency.brewCommand" = "brew install python@3.13";
-"dependency.pipCommand" = "Managed automatically by PathChanger: Python 3.13 + pymobiledevice3 11.12.5";
 
 // MARK: - Verified Location Session
 "location.status.connection" = "Connection";
@@ -204,6 +200,9 @@
 "location.status.connection.unavailable" = "Unavailable";
 "location.status.connection.ready.usb" = "Ready over USB";
 "location.status.connection.ready.wifi" = "Ready over Wi-Fi";
+"location.status.connection.ready.unknown" = "Ready · transport unknown";
+"location.status.connection.ready.short" = "Ready";
+"location.status.connection.unconfirmed" = "Not confirmed";
 "location.status.connection.reconnecting" = "Reconnecting";
 "location.status.connection.failed" = "Lost";
 
@@ -260,3 +259,152 @@
 "quit.preserveAndQuit" = "Preserve and Quit";
 "quit.cancel" = "Cancel";
 "quit.failed.title" = "Unable to Quit Safely";
+
+/* G5 U3: Stop latch and Retry Disconnect */
+"location.action.disabled.stopLatch" = "Stop requested — disconnection not confirmed. Start the tunnel again before moving.";
+"location.action.disabled.stopLatch.subtitle" = "Move is unavailable while the tunnel is stopped by request.";
+"location.action.disabled.stopLatchNeutral" = "Tunnel stopped by request. Start the tunnel again before moving.";
+"tunnel.retryDisconnect.remaining" = "Retry disconnect (%1$d of %2$d remaining)";
+"clear.connectionNotLive.status" = "PathChanger could not confirm that the phone ended the spoofed location. Reconnect and press Clear again.";
+"clear.acknowledgedUnconfirmed.status" = "The iPhone acknowledged the Clear, but PathChanger could not confirm it. Press Clear again to make sure.";
+"quit.quitWithoutClearing" = "Quit Without Clearing";
+"autoReconnect.exhausted.bursts" = "PathChanger stopped trying to reconnect after 10 attempts. The phone may still show the last location. Press Reapply to try again, Clear to end it, or Start to reconnect.";
+"autoReconnect.exhausted.duration" = "PathChanger stopped trying to reconnect after 30 minutes. The phone may still show the last location. Press Reapply to try again, Clear to end it, or Start to reconnect.";
+
+/* Settings panel sections moved from the removed Settings window (UX-4) */
+"settingsPanel.tunnel" = "Tunnel";
+"settingsPanel.tunnel.status" = "Status";
+"settingsPanel.tunnel.lastError" = "Last error";
+"settingsPanel.tunnel.starting" = "Starting…";
+"settingsPanel.tunnel.running" = "Running";
+"settingsPanel.tunnel.notRunning" = "Not running";
+"settingsPanel.tunnel.stopReconnecting" = "Stop Reconnecting";
+"settingsPanel.tunnel.reconnect" = "Reconnect Tunnel";
+"settingsPanel.tunnel.stopConfirm.title" = "Stop the tunnel?";
+"settingsPanel.tunnel.stopConfirm.message" = "The simulated location is held over this tunnel. Stopping it ends the location on the device.";
+"settingsPanel.commandTimeout" = "Command timeout";
+"settingsPanel.commandTimeout.detail" = "How long to wait for the device; raise it on slow connections";
+"settingsPanel.seconds" = "%d s";
+"settingsPanel.shortcuts" = "Keyboard Shortcuts";
+"settingsPanel.key.space" = "Space";
+"settingsPanel.shortcut.setLocation" = "Set location";
+"settingsPanel.shortcut.clearLocation" = "Clear location";
+"settingsPanel.shortcut.refreshDevices" = "Refresh devices";
+"settingsPanel.shortcut.startSimulation" = "Start simulation";
+"settingsPanel.shortcut.pauseSimulation" = "Pause simulation";
+"settingsPanel.shortcut.stopSimulation" = "Stop simulation";
+"settingsPanel.shortcut.openSettings" = "Open Settings";
+"settingsPanel.troubleshooting" = "Troubleshooting";
+"settingsPanel.runDiagnostics" = "Run Diagnostics";
+"settingsPanel.runDiagnostics.detail" = "Read-only check of the runtime, location helper, connection and device";
+"settingsPanel.run" = "Run";
+"settingsPanel.version" = "Version";
+"settingsPanel.versionAndBuild" = "%1$@ (build %2$@)";
+"settingsPanel.version.unknown" = "Unknown";
+"settingsPanel.iosSupport" = "iOS support";
+"settingsPanel.iosSupport.value" = "iOS 17 or later";
+"settingsPanel.documentation" = "Documentation";
+"settingsPanel.open" = "Open";
+"settingsPanel.menuItem" = "Settings…";
+
+/* Diagnostics: tunnel endpoint (UX-4b) */
+"diagnostics.tunnelEndpoint" = "Tunnel endpoint";
+"diagnostics.tunnelAddress" = "RSD address: %@";
+"diagnostics.tunnelPort" = "Port: %@";
+"diagnostics.tunnelInterface" = "Interface: %@";
+
+/* UI-008 accessibility (2026-12-09) */
+"accessibility.search" = "Search for a place";
+"search.placeholder" = "Search a place or coordinates";
+"accessibility.location.status" = "Location status";
+"accessibility.saved.close" = "Close Saved & History";
+"accessibility.saved.select.hint" = "Sets this place as the target. Nothing is sent to the phone yet.";
+"accessibility.saved.remove.favorites" = "Remove %@ from Favorites";
+"accessibility.saved.remove.places" = "Remove %@ from Places";
+"accessibility.saved.remove.recent" = "Remove %@ from Recents";
+"accessibility.saved.clear.favorites" = "Clear all Favorites";
+"accessibility.saved.clear.places" = "Clear all Places";
+"accessibility.saved.clear.recent" = "Clear Recents";
+"accessibility.map.stop" = "Stop %d";
+"accessibility.map.removeStop" = "Remove stop";
+"accessibility.onboarding.progress" = "Step %1$d of %2$d";
+"onboarding.dependency.installed" = "Installed";
+"onboarding.dependency.notInstalled" = "Not installed";
+"onboarding.dependency.versionTooOld" = "Version too old";
+
+/* D5 localization (2026-12-09) */
+"tunnel.stop.closeConfirmed" = "Tunnel stopped — the simulated location was ended by closing the connection";
+"location.unadoptedReason" = "The helper recorded a location before this launch and cannot confirm the phone still holds it";
+"autoReconnect.oldConnection" = "Location uncertain — PathChanger couldn't confirm the previous connection to the phone closed, so it may still hold the last location. PathChanger reconnects only once that connection is confirmed closed. Press Clear to end it.";
+"autoReconnect.waiting" = "Connection lost — PathChanger reconnects and reapplies the location when the phone is back on Wi‑Fi or USB. Keep it unlocked, or press Reapply location once the tunnel is live.";
+"autoReconnect.transportCloseUnconfirmed" = "PathChanger couldn't confirm the previous connection to the phone closed, so it stopped reconnecting rather than open a second one. The phone may still show the last location. Press Clear to end it, or Reapply location to try again.";
+"autoReconnect.reconnecting" = "Reconnecting to the phone and reapplying the location…";
+"status.preparingDevice" = "Preparing the iPhone for location (this can take up to two minutes the first time)…";
+"status.stillPreparingDevice" = "Still preparing the iPhone for location (this can take up to two minutes the first time). Your Move runs when it is ready.";
+"status.selectDeviceFirst" = "Connect and select an iOS device first";
+"status.enablingWifi" = "Enabling Wi-Fi connections…";
+"status.selectDeviceToReapply" = "Select the iOS device to reapply the location";
+"status.clearFailedReason" = "Unable to clear location: %@. Press Clear again.";
+"status.clearFailed" = "Unable to clear location. Press Clear again.";
+"status.locationCleared" = "Location cleared";
+"status.locationClearedStaged" = "Location cleared. The last spot is staged for the next mode.";
+"status.phoneNotReady" = "The phone is not ready. Keep it unlocked and on this Wi‑Fi or connected by USB, then press Move again.";
+"status.noReadySession" = "No ready location session";
+"status.updateQueued" = "Location update queued; awaiting acknowledgement";
+"status.updateRejected" = "Location update rejected: %@";
+"status.restoredHeld" = "Restored held location from managed helper";
+"status.jumpLimit" = "Jump holds 12 stops";
+"status.multiSpotLimit" = "Multi-spot holds 24 stops";
+"status.destinationSet" = "Destination spot set";
+"status.spotSetFromCurrent" = "Spot set: Move travels there from the current location, or click a second spot";
+"status.spotSetFromStaged" = "Spot set: Move travels there from the staged spot, or click a second spot";
+"status.startSpotSet" = "Start spot set: click the destination";
+"status.spotAdded" = "Spot %@ added";
+"status.spotsCleared" = "Spots cleared";
+"status.importedPoints" = "Imported %@ points";
+"status.jumpsDone" = "All jumps done; holding the last stop";
+"status.joystickDisengaged" = "Joystick disengaged; location held";
+"status.stoppedReconnecting" = "Stopped reconnecting. Press Start to connect again.";
+"status.stoppedReconnectingOther" = "Stopped reconnecting to the previous iPhone because you selected %@. Press Start to connect to it.";
+"status.reconnected" = "Reconnected — the location is applied again";
+"status.savedStopsToFavorites" = "Saved stops to Favorites";
+"status.invalidTapCoordinates" = "Invalid coordinates from tap";
+"status.invalidCoordinates" = "Invalid coordinates";
+"status.coordinatesOutOfRange" = "Coordinates out of range";
+"tunnel.pill.waiting" = "Waiting for iPhone…";
+"tunnel.pill.connecting" = "Connecting…";
+"tunnel.pill.reconnecting" = "Reconnecting…";
+"tunnel.pill.live" = "Tunnel live";
+"tunnel.pill.failed" = "Tunnel failed";
+"tunnel.pill.stopUnconfirmed" = "Stop requested — disconnection not confirmed.";
+"tunnel.pill.off" = "Tunnel off";
+"tunnel.pill.cancel" = "Cancel";
+"tunnel.pill.stop" = "Stop";
+"tunnel.pill.reconnect" = "Reconnect";
+"tunnel.pill.start" = "Start tunnel";
+"tunnel.pill.axCancelWaiting" = "Cancel waiting for the iPhone";
+"tunnel.pill.axStop" = "Stop tunnel";
+"tunnel.pill.axStopReconnecting" = "Stop reconnecting";
+"tunnel.pill.axReconnect" = "Reconnect tunnel";
+"tunnel.sm.starting" = "Starting %@ tunnel...";
+"tunnel.sm.launched" = "Process launched, establishing connection...";
+"tunnel.sm.tunnel" = "Tunnel";
+"tunnel.sm.active" = "%@ active (RSD: %@:%@)";
+"tunnel.sm.failed" = "Failed: %@";
+"tunnel.sm.stopping" = "Stopping...";
+"tunnel.sm.stoppingTunnel" = "Stopping tunnel...";
+"tunnel.sm.error" = "Error: %@";
+"tunnel.sm.stopped" = "Tunnel stopped";
+"tunnel.sm.recovering" = "Attempting recovery (%@/%@)...";
+"tunnel.sm.stoppedAfterError" = "Tunnel stopped after error";
+"saved.tab.favorites" = "Favorites";
+"saved.tab.places" = "Places";
+"saved.tab.recent" = "Recent";
+"saved.header" = "SAVED & HISTORY";
+"saved.clear" = "Clear";
+"saved.clearAll" = "Clear all";
+"saved.empty.favorites" = "Star a place from the map or a route stop.";
+"saved.empty.places" = "Places you pick stay here after you unstar them.";
+"saved.empty.recent" = "Locations you move to will show up here.";
+"tunnel.stop.closeSent" = "Tunnel stopped — PathChanger asked the phone to close the connection but couldn't confirm it closed, so the phone may still show the simulated location";
+"tunnel.stop.closeNotSent" = "Tunnel stopped — PathChanger couldn't reach the phone's connection to close it, so the phone may still show the simulated location";

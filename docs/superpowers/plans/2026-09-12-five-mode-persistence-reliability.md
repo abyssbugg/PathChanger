@@ -160,6 +160,41 @@ CLAUDE.md: fad8b540239316d7e0e801dd4f3804934d87a1f5594a61d1c47248da685b56c5
 PRODUCT_REQUIREMENTS.md: 9e814e080a5b6b6f639676d035ad4252fc0d3f8737d827b52c598200e652cfa7
 ```
 
+Re-recorded 2026-11-07 after the owner approved the Part C transport recovery design (r5) and its retry limits and failback policy were recorded in `PRODUCT_REQUIREMENTS.md` §7.4. `CLAUDE.md` is unchanged:
+
+```text
+CLAUDE.md: fad8b540239316d7e0e801dd4f3804934d87a1f5594a61d1c47248da685b56c5
+PRODUCT_REQUIREMENTS.md: d4c2a05a43c4b9fba844752d60e20409bfa6ae28eb1330af9d0d835725269f55
+```
+
+Re-recorded 2026-11-25 after archive path reference updates to docs/ in `CLAUDE.md` and `AGENTS.md` (P4 remediation):
+
+```text
+CLAUDE.md: d01dce7fabd13d2620c7d97560efe90ec32e2c4c2d03dde2fe2a6928e6d067cb
+PRODUCT_REQUIREMENTS.md: d4c2a05a43c4b9fba844752d60e20409bfa6ae28eb1330af9d0d835725269f55
+```
+
+Re-recorded 2026-12-01 after `PRODUCT_REQUIREMENTS.md` gained §2.4 (Apple Silicon only, Python 3.13, exact hashed `pymobiledevice3` pin; owner decisions 2026-11-30). `CLAUDE.md` is unchanged:
+
+```text
+CLAUDE.md: d01dce7fabd13d2620c7d97560efe90ec32e2c4c2d03dde2fe2a6928e6d067cb
+PRODUCT_REQUIREMENTS.md: 00899383b436e555d37ebc542d7f29819f83d50cc90ff44f06761e373f459bb4
+```
+
+Re-recorded 2026-12-01 after the P4-F1b correction of `CLAUDE.md` §10 (packaging scripts are hardened; why agents still never run them; R-08):
+
+```text
+CLAUDE.md: e23c5737b3fd1c8853a8756c9d51fe3f68d20e2ce22948b5907fecb1ddd2b647
+PRODUCT_REQUIREMENTS.md: 00899383b436e555d37ebc542d7f29819f83d50cc90ff44f06761e373f459bb4
+```
+
+Re-recorded 2026-12-01 after the P4-F1c correction of `CLAUDE.md` §10 (both release workflows run the fail-closed bundler; the stale "unsafe bundler" sentence is gone; R-08):
+
+```text
+CLAUDE.md: 849c72cdef3285b48df226cfde9d2c94c27effbb9a5a2ca1fb2b936bde667388
+PRODUCT_REQUIREMENTS.md: 00899383b436e555d37ebc542d7f29819f83d50cc90ff44f06761e373f459bb4
+```
+
 - [x] **Step 2: Create a global documentation worktree**
 
 Use the normalized `main` as the base:

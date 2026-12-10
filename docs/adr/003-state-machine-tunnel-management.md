@@ -1,7 +1,13 @@
 # ADR 003: State Machine for Tunnel Management
 
 ## Status
-Accepted
+Accepted — updated 2026-11 (production remediation F-25)
+
+> **Update:** `TunnelStateMachine` remains the tunnel lifecycle owner (now
+> FIFO-serialized actions with debounce exemptions for process/user facts).
+> The "Daemon" tunnel mode no longer exists — user-facing transports are
+> Wi-Fi (default) and USB via Preferred Connection, and recovery is bounded
+> and unprivileged. `TunnelHealthMonitor` provides the TCP health probe.
 
 ## Context
 Tunnel lifecycle management is complex with multiple states, transitions, and error conditions:

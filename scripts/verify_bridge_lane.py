@@ -12,8 +12,14 @@ the exact construction path the persistent bridge server serves requests
 with (no parallel construction logic) — then sets one coordinate and holds
 so the spoof can be observed on the device map.
 
+The helper owns the only device connection (owner decision 2026-11-01,
+"Option A"): app-supplied RSD endpoints are not dialed, so this harness takes
+no --rsd-address/--rsd-port flags. The device call is bounded by
+DEVICE_OPERATION_TIMEOUT_SECONDS, matching the server's discipline that every
+device call is bounded.
+
 Success = the APPLIED line printed with the channel that served it, and map
-movement observed on the phone. Do not run against a device without owner
+movement observed on the device map. Do not run against a device without owner
 authorization: physical-device work requires an approved plan (CLAUDE.md §10).
 """
 
@@ -25,7 +31,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from location_bridge import DeviceConnection  # noqa: E402  (same-directory import)
+from location_bridge import (  # noqa: E402  (same-directory import)
+    DEVICE_OPERATION_TIMEOUT_SECONDS,
+    DeviceConnection,
+)
 
 
 async def main() -> int:
@@ -35,17 +44,12 @@ async def main() -> int:
     parser.add_argument("--udid", required=True, help="Target device UDID")
     parser.add_argument("--lat", type=float, required=True)
     parser.add_argument("--lng", type=float, required=True)
-    parser.add_argument("--rsd-address", default=None, help="Explicit RSD endpoint address (fallback lane)")
-    parser.add_argument("--rsd-port", type=int, default=None, help="Explicit RSD endpoint port (fallback lane)")
     parser.add_argument("--connection-type", choices=["USB", "Network"], default=None)
     parser.add_argument("--hold", type=float, default=30.0, help="Seconds to hold the applied coordinate")
     args = parser.parse_args()
 
     if not (-90 <= args.lat <= 90) or not (-180 <= args.lng <= 180):
         print("ERROR: lat must be within [-90, 90] and lng within [-180, 180]", file=sys.stderr)
-        return 1
-    if (args.rsd_address is None) != (args.rsd_port is None):
-        print("ERROR: --rsd-address and --rsd-port must be supplied together", file=sys.stderr)
         return 1
 
     connection = DeviceConnection()
@@ -54,11 +58,11 @@ async def main() -> int:
         return 1
 
     try:
+        # Positional call, matching set_location/clear_location in
+        # location_bridge.py: the helper's lanes decide the transport; there is
+        # no caller-supplied RSD endpoint to pass.
         _, location, channel, endpoint_class = await connection._get_or_create_service(
-            udid=args.udid,
-            rsd_address=args.rsd_address,
-            rsd_port=args.rsd_port,
-            connection_type=args.connection_type,
+            args.udid, args.connection_type
         )
     except Exception as error:
         print(f"CONSTRUCTION FAILED: {error}", file=sys.stderr)
@@ -66,7 +70,9 @@ async def main() -> int:
     print(f"CHANNEL={channel} ENDPOINT_CLASS={endpoint_class}", flush=True)
 
     try:
-        await location.set(args.lat, args.lng)
+        await asyncio.wait_for(
+            location.set(args.lat, args.lng), DEVICE_OPERATION_TIMEOUT_SECONDS
+        )
     except Exception as error:
         print(f"SET FAILED: {error}", file=sys.stderr)
         return 1

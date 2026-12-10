@@ -67,6 +67,8 @@ enum TunnelPillAction: Equatable {
     case confirmStop
     case stop
     case stopReconnecting
+    /// G5 H5: Stop Reconnecting that would end a held location asks first.
+    case confirmStopReconnecting
     /// The tunnel failed: reopen it without stopping anything (`AppState.reconnectTunnel`).
     case reconnect
     case start
@@ -83,7 +85,7 @@ enum TunnelPillAction: Equatable {
         if isRunning { return requiresLocationQuitDecision ? .confirmStop : .stop }
         // Between attempts (idle or error) and inside one (starting), the click stops the
         // automatic reconnect (review 2026-11-03 issue 1).
-        if isAutoReconnecting { return .stopReconnecting }
+        if isAutoReconnecting { return requiresLocationQuitDecision ? .confirmStopReconnecting : .stopReconnecting }
         if isWaitingForDevice { return .stop }
         if isStarting { return .none }
         return isError ? .reconnect : .start
@@ -91,8 +93,9 @@ enum TunnelPillAction: Equatable {
 
     /// The pill stays clickable while reconnecting even after discovery dropped the lost
     /// phone from the selection: it is the only way to stop the reconnect from the window.
-    static func isEnabled(hasSelectedDevice: Bool, isWaitingForDevice: Bool, isAutoReconnecting: Bool) -> Bool {
-        hasSelectedDevice || isWaitingForDevice || isAutoReconnecting
+    static func isEnabled(hasSelectedDevice: Bool, isWaitingForDevice: Bool, isAutoReconnecting: Bool,
+                          isRunning: Bool = false) -> Bool {
+        hasSelectedDevice || isWaitingForDevice || isAutoReconnecting || isRunning
     }
 }
 
@@ -173,13 +176,13 @@ enum TunnelPillPhase: Equatable {
 
     var label: String {
         switch self {
-        case .waitingForDevice: return "Waiting for iPhone…"
-        case .connecting: return "Connecting…"
-        case .reconnecting: return "Reconnecting…"
-        case .live: return "Tunnel live"
+        case .waitingForDevice: return L10n.text("tunnel.pill.waiting", "Waiting for iPhone…")
+        case .connecting: return L10n.text("tunnel.pill.connecting", "Connecting…")
+        case .reconnecting: return L10n.text("tunnel.pill.reconnecting", "Reconnecting…")
+        case .live: return L10n.text("tunnel.pill.live", "Tunnel live")
         // The notice under the pill says what failed; the pill offers the way back.
-        case .error: return "Reconnect tunnel"
-        case .stopped: return "Start tunnel"
+        case .error: return L10n.text("tunnel.pill.axReconnect", "Reconnect tunnel")
+        case .stopped: return L10n.text("tunnel.pill.start", "Start tunnel")
         }
     }
 }
@@ -193,6 +196,11 @@ struct TunnelPillModel: Equatable {
     let action: TunnelPillAction
     let isEnabled: Bool
     let hasSelectedDevice: Bool
+    /// G5 H6: Stop's latch holds and its disconnect is not confirmed.
+    var stopUnconfirmed = false
+    /// G5 H6: Retry Disconnect presses left in this latch, and the budget.
+    var retryRemaining = 0
+    var retryBudget = 0
 
     static func resolve(
         isRunning: Bool,
@@ -201,7 +209,10 @@ struct TunnelPillModel: Equatable {
         isStarting: Bool,
         isError: Bool,
         isAutoReconnecting: Bool,
-        hasSelectedDevice: Bool
+        hasSelectedDevice: Bool,
+        stopUnconfirmed: Bool = false,
+        retryRemaining: Int = 0,
+        retryBudget: Int = 0
     ) -> TunnelPillModel {
         TunnelPillModel(
             phase: TunnelPillPhase.resolve(
@@ -215,30 +226,41 @@ struct TunnelPillModel: Equatable {
             ),
             isEnabled: TunnelPillAction.isEnabled(
                 hasSelectedDevice: hasSelectedDevice, isWaitingForDevice: isWaitingForDevice,
-                isAutoReconnecting: isAutoReconnecting
+                isAutoReconnecting: isAutoReconnecting, isRunning: isRunning
             ),
-            hasSelectedDevice: hasSelectedDevice
+            hasSelectedDevice: hasSelectedDevice,
+            stopUnconfirmed: stopUnconfirmed,
+            retryRemaining: retryRemaining,
+            retryBudget: retryBudget
         )
+    }
+
+    /// G5 H6: whether the pill offers Retry Disconnect, and its words.
+    var showsRetryDisconnect: Bool { stopUnconfirmed && phase == .stopped && retryRemaining > 0 }
+    var retryDisconnectTitle: String? {
+        guard showsRetryDisconnect else { return nil }
+        return String(format: NSLocalizedString("tunnel.retryDisconnect.remaining", comment: "Retry Disconnect with the presses left"),
+                      retryRemaining, retryBudget)
     }
 
     var statusText: String {
         switch phase {
-        case .waitingForDevice: return "Waiting for iPhone…"
-        case .connecting: return "Connecting…"
-        case .reconnecting: return "Reconnecting…"
-        case .live: return "Tunnel live"
-        case .error: return "Tunnel failed"
-        case .stopped: return "Tunnel off"
+        case .waitingForDevice: return L10n.text("tunnel.pill.waiting", "Waiting for iPhone…")
+        case .connecting: return L10n.text("tunnel.pill.connecting", "Connecting…")
+        case .reconnecting: return L10n.text("tunnel.pill.reconnecting", "Reconnecting…")
+        case .live: return L10n.text("tunnel.pill.live", "Tunnel live")
+        case .error: return L10n.text("tunnel.pill.failed", "Tunnel failed")
+        case .stopped: return stopUnconfirmed ? L10n.text("tunnel.pill.stopUnconfirmed", "Stop requested — disconnection not confirmed.") : L10n.text("tunnel.pill.off", "Tunnel off")
         }
     }
 
     /// The click's words; nil while a Start runs (the click does nothing then).
     var actionText: String? {
         switch action {
-        case .confirmStop, .stop: return phase == .waitingForDevice ? "Cancel" : "Stop"
-        case .stopReconnecting: return "Stop"
-        case .reconnect: return "Reconnect"
-        case .start: return "Start tunnel"
+        case .confirmStop, .stop: return phase == .waitingForDevice ? L10n.text("tunnel.pill.cancel", "Cancel") : L10n.text("tunnel.pill.stop", "Stop")
+        case .stopReconnecting, .confirmStopReconnecting: return L10n.text("tunnel.pill.stop", "Stop")
+        case .reconnect: return L10n.text("tunnel.pill.reconnect", "Reconnect")
+        case .start: return L10n.text("tunnel.pill.start", "Start tunnel")
         case .none: return nil
         }
     }
@@ -246,10 +268,10 @@ struct TunnelPillModel: Equatable {
     /// VoiceOver reads the button by what it does, then where the tunnel stands.
     var accessibilityLabel: String {
         switch action {
-        case .confirmStop, .stop: return phase == .waitingForDevice ? "Cancel waiting for the iPhone" : "Stop tunnel"
-        case .stopReconnecting: return "Stop reconnecting"
-        case .reconnect: return "Reconnect tunnel"
-        case .start: return "Start tunnel"
+        case .confirmStop, .stop: return phase == .waitingForDevice ? L10n.text("tunnel.pill.axCancelWaiting", "Cancel waiting for the iPhone") : L10n.text("tunnel.pill.axStop", "Stop tunnel")
+        case .stopReconnecting, .confirmStopReconnecting: return L10n.text("tunnel.pill.axStopReconnecting", "Stop reconnecting")
+        case .reconnect: return L10n.text("tunnel.pill.axReconnect", "Reconnect tunnel")
+        case .start: return L10n.text("tunnel.pill.start", "Start tunnel")
         case .none: return statusText
         }
     }
@@ -366,7 +388,7 @@ extension AppMode {
 /// card closed (`.standard`); the offscreen GUI snapshots open other states.
 struct ContentViewInitialState: Equatable {
     var mode: AppMode = .teleport
-    var cardOpen = false
+    var cardOpen = false, savedOpen = false
     var showSettings = false
 
     static let standard = ContentViewInitialState()
@@ -398,7 +420,14 @@ struct ContentView: View {
     @State private var longitudeInput: String = ""
     @State private var addressText: String = "Tap the map"
     @State private var currentError: ErrorHandler.AppError?
-    @State private var showClearConfirmation = false
+    /// The location row's width and the ideal width of each section form (UX-3b `LocationRowPlan`).
+    @State private var locationRowWidth: CGFloat = 0
+    @State private var locationRowWidths = LocationRowPlan.Widths()
+    @FocusState private var searchFocused: Bool
+    /// WIN-2 step 5: the collapsed search button has opened the field.
+    @State private var searchExpanded = false
+    /// The opened field's focus comes from the button's click or key, one run loop later.
+    @State private var searchFocusRequested = false
     @State private var showErrorDialog = false
     @State private var cardOpen = false
     @State private var savedOpen = false
@@ -406,7 +435,7 @@ struct ContentView: View {
     @State private var showSearchResults = false
     @AppStorage("PathChanger.Appearance") private var appearanceRaw = OrganicAppearance.light.rawValue
     @AppStorage("dismissedCoach") private var dismissedCoach = false
-    @State private var coachOpen = true
+    @State private var coachOpen = false
     private let initialState: ContentViewInitialState
 
     init(initialState: ContentViewInitialState = .standard) {
@@ -458,34 +487,30 @@ struct ContentView: View {
                     )
 
                     mapChrome
+                        .accessibilitySortPriority(1) // UI-008: VoiceOver reads the panel and cards before the map
                 }
             }
             .background(Organic.bg)
 
             if showSettings {
-                OrganicSettingsSheet(
-                    isPresented: $showSettings,
-                    appearanceRaw: $appearanceRaw
-                )
+                OrganicSettingsSheet(isPresented: $showSettings)
                     .zIndex(30)
             }
         }
-        .frame(minWidth: 1180, minHeight: 760)
+        .frame(minWidth: WindowLayout.minimumContentSize.width, minHeight: WindowLayout.minimumContentSize.height)
+        .installsWindowChrome()
         .background(Organic.bg)
         .preferredColorScheme(OrganicAppearance.persisted(appearanceRaw).colorScheme)
         .onAppear {
             selectedMode = initialState.mode
             appState.activeMode = initialState.mode
-            cardOpen = initialState.cardOpen
-            showSettings = initialState.showSettings
+            (cardOpen, savedOpen, showSettings) = (initialState.cardOpen, initialState.savedOpen, initialState.showSettings)
             appState.isSettingsPanelShown = showSettings
             Organic.registerFonts()
             syncCoordFields()
-            coachOpen = !dismissedCoach && initialState == .standard
+            updateCoach()
         }
-        .onChange(of: showSettings) { _, shown in
-            appState.isSettingsPanelShown = shown
-        }
+        .mirrorsSettingsPanel($showSettings, flag: $appState.isSettingsPanelShown)
         .onDisappear { appState.isSettingsPanelShown = false }
         .onChange(of: selectedMode) { oldMode, newMode in
             if newMode != .settings {
@@ -503,9 +528,11 @@ struct ContentView: View {
         .onChange(of: appState.locationPresentation.desiredCoordinate) { _, _ in
             syncCoordFields()
         }
+        .collectsMapOverlayFrames()
         .sheet(isPresented: $appState.showOnboarding) {
             OnboardingView()
         }
+        .onChange(of: appState.showOnboarding) { _, _ in updateCoach() }
         .sheet(isPresented: $showErrorDialog) {
             if let error = currentError {
                 if error.type == .iosVersionUnsupported {
@@ -561,6 +588,7 @@ struct ContentView: View {
 
             if savedOpen {
                 SavedPlacesCard(tab: $savedTab, onSelect: applyPlace, onClose: { savedOpen = false })
+                    .attachesPanelHandle(handleButton)
                     .padding(.leading, ModeContextCard.placementInsets.leading)
                     .padding(.top, ModeContextCard.placementInsets.top)
                     .zIndex(26)
@@ -574,17 +602,20 @@ struct ContentView: View {
                     onMove: performMove,
                     onCommitCoords: commitTeleport
                 )
-                .padding(ModeContextCard.placementInsets)
+                .attachesPanelHandle(handleButton)
+                .modeCardPlacement()
                 .zIndex(25)
             }
 
-            VStack {
-                Spacer().allowsHitTesting(false)
-                HStack {
-                    handleButton
+            if !cardOpen && !savedOpen {
+                VStack {
+                    Spacer().allowsHitTesting(false)
+                    HStack {
+                        handleButton.restingPanelHandlePlacement()
+                        Spacer().allowsHitTesting(false)
+                    }
                     Spacer().allowsHitTesting(false)
                 }
-                Spacer().allowsHitTesting(false)
             }
 
             if coachOpen && !cardOpen && !savedOpen {
@@ -593,58 +624,143 @@ struct ContentView: View {
         }
     }
 
-    /// One panel for finding a place, choosing a mode and reading where the phone stands:
-    /// the search field and the mode switcher on top, then Connection, Location, Movement
-    /// and the applied coordinate, with Reapply and Clear at the end of that row.
+    /// One row of three separate sections (UX-3b, ux-batch addendum-1): search at the leading edge, the
+    /// five modes centred on the window's centre line, then Connection, Location, Movement and the applied
+    /// coordinate with Reapply, Clear and Saved & History at the trailing edge. `LocationRowPlan` compacts
+    /// the sections only when the row is short, from the ideal widths of copies that are never shown.
+    private var locationRowPlan: LocationRowPlan {
+        LocationRowPlan.make(rowWidth: locationRowWidth, widths: locationRowWidths, searchFocused: searchFocused)
+    }
+
     private var locationPanel: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: Organic.space2) {
-                searchField
-                modePill
-            }
-            .padding(LocationPanelMetrics.inset)
-            .frame(height: LocationPanelMetrics.topRowHeight)
-            Rectangle().fill(Organic.neutral300).frame(height: 1)
-            HStack(spacing: Organic.space2) {
-                statusCluster
-                Spacer(minLength: Organic.space2)
-                if let reapply = reapplyLocationButton {
-                    reapply
+        let plan = locationRowPlan
+#if DEBUG
+        MapOverlayFrames.locationRow = LocationRowRecord(rowWidth: locationRowWidth, widths: locationRowWidths,
+                                                         searchFocused: searchFocused, plan: plan)
+#endif
+        let expanded = plan.searchCollapsed && searchExpanded
+        return ZStack(alignment: .leading) {
+            HStack(spacing: 0) {
+                Group {
+                    if plan.searchCollapsed {
+                        CollapsedSearchButton { searchFocusRequested = true; searchExpanded = true }
+                            .opacity(expanded ? 0 : 1).accessibilityHidden(expanded)
+                    } else {
+                        searchBarPanel
+                    }
                 }
-                clearLocationButton
+                .frame(width: plan.searchWidth)
+                .accessibilitySortPriority(3)
+                Spacer(minLength: 0)
+                statusBarPanel(plan.status, records: true)
+                    .accessibilitySortPriority(1)
             }
-            .padding(.leading, LocationPanelMetrics.inset)
-            .padding(.trailing, LocationPanelMetrics.inset + 2)
-            .frame(height: LocationPanelMetrics.statusRowHeight)
+            modeBarPanel(iconOnly: plan.modesIconOnly)
+                .offset(x: plan.modesOffset)
+                .frame(maxWidth: .infinity)
+                .accessibilitySortPriority(2)
+            if expanded {
+                // WIN-2 step 5: the field opens over its own section (and the modes beside it), never over status.
+                searchBarPanel
+                    .frame(width: min(LocationPanelMetrics.searchBaseWidth, max(LocationPanelMetrics.collapsedSearchWidth,
+                                      locationRowWidth - locationRowWidths.width(of: plan.status) - LocationPanelMetrics.sectionGap)))
+                    .accessibilitySortPriority(3)
+                    .onAppear { DispatchQueue.main.async { searchFocused = true } }
+            }
         }
-        .frame(maxWidth: LocationPanelMetrics.maxWidth)
-        .background(
-            RoundedRectangle(cornerRadius: Organic.radiusMD, style: .continuous)
-                .fill(Organic.neutral100)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: Organic.radiusMD, style: .continuous)
-                .strokeBorder(Organic.neutral300, lineWidth: 1)
-        )
-        .shadow(color: Organic.shadow.opacity(0.10), radius: 10, y: 3)
+        .frame(maxWidth: .infinity)
+        .frame(height: LocationPanelMetrics.height)
+        .background(locationRowMeasurements)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Location")
+        .confirmationDialog("Return to real GPS?", isPresented: $appState.isClearConfirmationShown, titleVisibility: .visible) {
+            Button("Clear simulated location", role: .destructive) { Task { await appState.clearLocation() } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This is the only action that removes the applied location.")
+        }
+    }
+
+    /// The row's width and the ideal width of every section form (UX-3b), from copies that are never
+    /// shown, never hit-tested and hidden from VoiceOver.
+    private var locationRowMeasurements: some View {
+        ZStack(alignment: .topLeading) {
+            Color.clear.reportsWidth { locationRowWidth = $0 }
+            VStack(alignment: .leading, spacing: 0) {
+                modePill(iconOnly: false).padding(.horizontal, LocationPanelMetrics.inset).fixedSize()
+                    .reportsWidth { locationRowWidths.modesLabelled = $0 }
+                modePill(iconOnly: true).padding(.horizontal, LocationPanelMetrics.inset).fixedSize()
+                    .reportsWidth { locationRowWidths.modesIconOnly = $0 }
+                ForEach(LocationRowPlan.StatusForm.allCases, id: \.self) { form in
+                    statusBarPanel(form, records: false).fixedSize()
+                        .reportsWidth { locationRowWidths.status[form.rawValue] = $0 }
+                }
+            }
+            .fixedSize()
+            .frame(width: 0, height: 0, alignment: .topLeading)
+            .hidden()
+            .accessibilityHidden(true)
+        }
+        .allowsHitTesting(false)
+    }
+
+    /// Escape or losing focus closes the opened field (WIN-2 step 5); the typed text stays in the search service.
+    private func collapseSearch() { searchExpanded = false }
+
+    private var searchBarPanel: some View {
+        searchField
+            .padding(LocationPanelMetrics.inset)
+            .locationSection("locationBar.search")
+    }
+
+    private func modeBarPanel(iconOnly: Bool) -> some View {
+        modePill(iconOnly: iconOnly)
+            .recordsMapOverlayFrame("modeGroup")
+            .padding(.horizontal, LocationPanelMetrics.inset)
+            .locationSection("locationBar.modes")
+            .recordsMapOverlayFrame(iconOnly ? "locationModes.iconOnly" : "locationModes.labelled")
+    }
+
+    /// The status section in one of its forms; `records` is false for the measuring copies.
+    private func statusBarPanel(_ form: LocationRowPlan.StatusForm, records: Bool) -> some View {
+        let iconActions = form == .iconActions
+        return HStack(spacing: LocationPanelMetrics.statusSpacing) {
+            statusCluster(form: form, records: records)
+            if let reapply = reapplyLocationButton(iconOnly: iconActions) {
+                reapply
+            }
+            clearLocationButton(iconOnly: iconActions)
+            savedHistoryButton.recordsMapOverlayFrame(records ? "savedHistoryButton" : nil)
+        }
+        .padding(.leading, LocationPanelMetrics.inset)
+        .padding(.trailing, LocationPanelMetrics.inset + 2)
+        .locationSection(records ? "locationBar.status" : nil)
+        .recordsMapOverlayFrame(records ? "locationStatus.\(form)" : nil)
     }
 
     private var searchField: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Organic.neutral500)
+                .foregroundStyle(Organic.neutral600)
                 .accessibilityHidden(true)
-            TextField("Search a place or coordinates", text: $searchService.searchText)
+            TextField(L10n.Accessibility.searchPlaceholder, text: $searchService.searchText)
                 .textFieldStyle(.plain)
                 .font(Organic.body(12.5, weight: .medium))
                 .onChange(of: searchService.searchText) { _, newValue in
                     showSearchResults = !newValue.isEmpty
                 }
                 .onSubmit { commitSearch() }
-                .accessibilityLabel("Search for a place")
+                .accessibilityLabel(L10n.Accessibility.search)
+                .focused($searchFocused)
+                .onExitCommand { collapseSearch() }
+                .onChange(of: searchFocused) { _, focused in
+                    // Owner decision (2026-12-06): no focus when the window opens, only from a click or a key.
+                    let requested = searchFocusRequested
+                    searchFocusRequested = false
+                    if focused, !requested, !SearchFocusPolicy.acceptsFocus(during: NSApp.currentEvent?.type) { searchFocused = false }
+                    if !focused { collapseSearch() }
+                }
             if searchService.isSearching {
                 ProgressView().controlSize(.mini)
             }
@@ -684,7 +800,7 @@ struct ContentView: View {
                                 .lineLimit(1)
                             Text(result.subtitle)
                                 .font(Organic.mono(10))
-                                .foregroundStyle(Organic.neutral600)
+                                .foregroundStyle(Organic.neutral700)
                                 .lineLimit(1)
                         }
                         Spacer(minLength: 0)
@@ -737,120 +853,10 @@ struct ContentView: View {
         return phase
     }
 
-    /// Connection, Location, Movement and the applied coordinate: three separate states
-    /// and the receipt's coordinate, never one combined light. A value view, so the window's
-    /// renders redraw it only when one of them changes.
-    private var statusCluster: some View {
-        let status = appState.locationPresentation
-        let state = appState.locationSessionCoordinator.state
-        return LocationStatusStrip(cells: [
-            .init(titleKey: "location.status.domain.connection", value: displayedConnectionLabel,
-                  tone: connectionTone(for: displayedConnectionPhase),
-                  localizationKey: "accessibility.location.status.connection", id: "location.status.connection"),
-            .init(titleKey: "location.status.domain.application", value: status.applicationLabel,
-                  tone: status.isSpoofing ? Organic.sage600 : applicationTone(for: state.application),
-                  localizationKey: "accessibility.location.status.application", id: "location.status.application"),
-            .init(titleKey: "location.status.domain.movement", value: status.movementLabel,
-                  tone: movementTone(for: state.movement),
-                  localizationKey: "accessibility.location.status.movement", id: "location.status.movement"),
-            // Shown only from an acknowledged receipt; the cell keeps its place without one.
-            .init(titleKey: "location.status.domain.applied",
-                  value: status.appliedCoordinate != nil ? status.appliedCoordinateLabel : LocationStatusStrip.noCoordinate,
-                  tone: status.appliedCoordinate != nil ? Organic.sage600 : Organic.neutral400,
-                  localizationKey: "accessibility.location.status.coordinate", id: "location.status.coordinate",
-                  isCoordinate: true),
-        ])
-        .equatable()
-    }
 
-    /// The location area's only recovery control: it reapplies the held location over the
-    /// current connection and never starts, restarts or stops the tunnel (the tunnel pill
-    /// does). Offered only where the held location may not be on the phone; disabled with
-    /// a plain reason when the tunnel is not live or nothing is held.
-    private var reapplyLocationButton: AnyView? {
-        let state = appState.locationSessionCoordinator.state
-        guard LocationReapplyAvailability.isOffered(connection: state.connection, application: state.application) else {
-            return nil
-        }
-        let availability = appState.locationReapplyAvailability
-        let enabled = availability.isAvailable
-        return AnyView(Button {
-            Task { await appState.reapplyLocation() }
-        } label: {
-            Label("Reapply location", systemImage: "arrow.clockwise")
-                .font(Organic.body(11.5, weight: .semibold))
-                .lineLimit(1)
-                .foregroundStyle(enabled ? Organic.accent700 : Organic.neutral600)
-                .padding(.horizontal, 12)
-                .frame(height: LocationPanelMetrics.actionHeight)
-                .background(Capsule().fill(enabled ? Organic.accent100 : Organic.neutral200))
-                .overlay(Capsule().strokeBorder(enabled ? Organic.accent300 : Organic.neutral300, lineWidth: 1))
-                .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .fixedSize()
-        .disabled(!enabled)
-        .help(availability.disabledReason ?? "Send the held location to the iPhone again over the current connection")
-        .accessibilityLabel("Reapply location")
-        .accessibilityHint(availability.disabledReason ?? "Sends the held location to the iPhone again over the current connection")
-        .accessibilityIdentifier("location.action.reapply"))
-    }
-
-    private var clearLocationButton: some View {
-        let canClear = appState.locationPresentation.canClear
-        return Button { showClearConfirmation = true } label: {
-            Label("Clear", systemImage: "xmark.circle")
-                .font(Organic.body(11.5, weight: .bold))
-                .foregroundStyle(canClear ? Organic.accent700 : Organic.neutral500)
-                .padding(.horizontal, 12)
-                .frame(height: LocationPanelMetrics.actionHeight)
-                .background(Capsule().fill(canClear ? Organic.accent100 : Organic.neutral200))
-                .overlay(Capsule().strokeBorder(canClear ? Organic.accent400 : Organic.neutral300, lineWidth: 1))
-                .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .fixedSize()
-        .disabled(!canClear)
-        .help(canClear ? "Return the iPhone to its real location" : "Nothing to clear: no simulated location is held")
-        .accessibilityLabel("Clear")
-        .accessibilityHint("Returns the iPhone to its real location")
-        .accessibilityIdentifier("location.action.clear")
-        .confirmationDialog("Return to real GPS?", isPresented: $showClearConfirmation, titleVisibility: .visible) {
-            Button("Clear simulated location", role: .destructive) { Task { await appState.clearLocation() } }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("This is the only action that removes the applied location.")
-        }
-    }
-
-    private func connectionTone(for phase: LocationConnectionPhase) -> Color {
-        switch phase {
-        case .ready: return Organic.sage600
-        case .reconnecting: return Organic.accent
-        case .failed: return Organic.danger
-        case .unavailable: return Organic.neutral500
-        }
-    }
-
-    private func applicationTone(for phase: LocationApplicationPhase) -> Color {
-        switch phase {
-        case .active: return Organic.sage600
-        case .applying, .uncertain, .clearing: return Organic.accent
-        case .lost, .failed: return Organic.danger
-        case .idle: return Organic.neutral500
-        }
-    }
-
-    private func movementTone(for phase: LocationMovementPhase) -> Color {
-        switch phase {
-        case .moving: return Organic.sage600
-        case .paused: return Organic.accent
-        case .idle, .completed: return Organic.neutral500
-        }
-    }
-
-    /// The five modes as one segmented row (every label in full), then Saved & History.
-    private var modePill: some View {
+    /// The five modes as one segmented row: every label in full, or icon-only (UX-3b step d) with the
+    /// label kept as the VoiceOver label and in the tooltip.
+    private func modePill(iconOnly: Bool) -> some View {
         HStack(spacing: 2) {
             ForEach(AppMode.mapModes) { mode in
                 let isActive = selectedMode == mode && cardOpen
@@ -865,12 +871,14 @@ struct ContentView: View {
                 } label: {
                     HStack(spacing: 6) {
                         OrganicGlyphView(glyph: mode.glyph, size: 14)
-                        Text(mode.localizedLabel)
-                            .font(Organic.body(11.5, weight: isSelected ? .bold : .semibold))
-                            .lineLimit(1)
+                        if !iconOnly {
+                            Text(mode.localizedLabel)
+                                .font(Organic.body(11.5, weight: isSelected ? .bold : .semibold))
+                                .lineLimit(1)
+                        }
                     }
                     .foregroundStyle(isActive ? Organic.accentInk : (isSelected ? Organic.accent800 : Organic.neutral700))
-                    .padding(.horizontal, 11)
+                    .padding(.horizontal, iconOnly ? 13 : 11)
                     .frame(minWidth: 44, minHeight: 44)
                     .background(
                         Capsule().fill(isActive ? Organic.accent : (isSelected ? Organic.accent100 : Color.clear))
@@ -879,7 +887,7 @@ struct ContentView: View {
                 }
                 .buttonStyle(.plain)
                 .fixedSize()
-                .help(mode.description)
+                .help(iconOnly ? "\(mode.localizedLabel): \(mode.description)" : mode.description)
                 .accessibilityLabel(mode.localizedLabel)
                 .accessibilityValue(
                     NSLocalizedString(
@@ -889,30 +897,30 @@ struct ContentView: View {
                 )
                 .accessibilityIdentifier(mode.locationAccessibilityIdentifier)
             }
-            Rectangle()
-                .fill(Organic.neutral300)
-                .frame(width: 1, height: 22)
-                .padding(.horizontal, 4)
-            Button {
-                savedOpen.toggle()
-                if savedOpen {
-                    cardOpen = false
-                    coachOpen = false
-                }
-            } label: {
-                Image(systemName: "bookmark")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(savedOpen ? Organic.accentInk : Organic.neutral700)
-                    .frame(width: 44, height: 44)
-                    .background(Circle().fill(savedOpen ? Organic.accent : Color.clear))
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .help(NSLocalizedString("location.savedHistory", comment: "Saved places and location history"))
-            .accessibilityLabel(NSLocalizedString("location.savedHistory", comment: "Saved places and location history"))
         }
         .fixedSize()
         .background(Capsule().fill(Organic.neutral200))
+    }
+
+    /// Saved & History, at the end of the status bar (UX-3).
+    private var savedHistoryButton: some View {
+        Button {
+            savedOpen.toggle()
+            if savedOpen {
+                cardOpen = false
+                coachOpen = false
+            }
+        } label: {
+            Image(systemName: "bookmark")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(savedOpen ? Organic.accentInk : Organic.neutral700)
+                .frame(width: LocationPanelMetrics.savedButtonSize, height: LocationPanelMetrics.savedButtonSize)
+                .background(Circle().fill(savedOpen ? Organic.accent : Color.clear))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(NSLocalizedString("location.savedHistory", comment: "Saved places and location history"))
+        .accessibilityLabel(NSLocalizedString("location.savedHistory", comment: "Saved places and location history"))
     }
 
     private var handleButton: some View {
@@ -933,9 +941,9 @@ struct ContentView: View {
                 .rotationEffect(.degrees(cardOpen || savedOpen ? 0 : 180))
                 .frame(width: 17, height: 46)
                 .background(Organic.neutral100)
-                .clipShape(UnevenRoundedRectangle(topLeadingRadius: 0, bottomLeadingRadius: 0, bottomTrailingRadius: 10, topTrailingRadius: 10, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .overlay(
-                    UnevenRoundedRectangle(topLeadingRadius: 0, bottomLeadingRadius: 0, bottomTrailingRadius: 10, topTrailingRadius: 10, style: .continuous)
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .stroke(Organic.neutral300, lineWidth: 1)
                 )
                 .shadow(color: Organic.shadow.opacity(0.08), radius: 3, y: 1)
@@ -951,7 +959,7 @@ struct ContentView: View {
                 Spacer()
                 HStack(spacing: 10) {
                     Image(systemName: "lightbulb")
-                        .foregroundStyle(Organic.accent400)
+                        .foregroundStyle(Organic.accent700)
                     Text(appState.canStartSimulation
                          ? "Click the map to set a destination — the card comes to you."
                          : "Connect a device or start the tunnel, then click the map.")
@@ -963,7 +971,7 @@ struct ContentView: View {
                     }
                     .buttonStyle(.plain)
                     .font(Organic.body(10, weight: .bold))
-                    .foregroundStyle(Organic.accent400)
+                    .foregroundStyle(Organic.accent700)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4)
                     .background(Organic.neutral100.opacity(0.12))
@@ -980,6 +988,12 @@ struct ContentView: View {
             .padding(.bottom, 20)
         }
         .allowsHitTesting(true)
+    }
+
+    /// The map coach opens from the one first-run decision and waits for the welcome sheet.
+    private func updateCoach() {
+        coachOpen = appState.firstRunGuidance.showsCoach(
+            dismissed: dismissedCoach, onboardingShown: appState.showOnboarding, standardLayout: initialState == .standard)
     }
 
     private func cycleMapStyle() {
@@ -1019,12 +1033,12 @@ struct ContentView: View {
 
     private func commitTeleport() {
         guard let lat = Double(latitudeInput), let lon = Double(longitudeInput) else {
-            appState.statusMessage = "Invalid coordinates"
+            appState.statusMessage = L10n.text("status.invalidCoordinates", "Invalid coordinates")
             return
         }
         let coordinate = LocationCoordinate(latitude: lat, longitude: lon)
         guard coordinate.isValid else {
-            appState.statusMessage = "Coordinates out of range"
+            appState.statusMessage = L10n.text("status.coordinatesOutOfRange", "Coordinates out of range")
             return
         }
         applyPlace(coordinate, name: addressText)
@@ -1072,170 +1086,131 @@ struct ContentView: View {
     }
 }
 
-/// The location panel's fixed geometry: the mode card is placed right under it.
-enum LocationPanelMetrics {
-    static let maxWidth: CGFloat = 820
-    static let inset: CGFloat = 6
-    /// 44 pt search field and mode buttons, plus the inset above and below.
-    static let topRowHeight: CGFloat = 56
-    static let statusRowHeight: CGFloat = 46
-    static let actionHeight: CGFloat = 30
-    /// Top row, hairline, status row.
-    static let height: CGFloat = topRowHeight + 1 + statusRowHeight
-}
-
-/// Connection, Location, Movement and Applied, side by side, split by hairlines: a dot in
-/// the state's tone, a small label, the value. Equatable on what it shows.
-struct LocationStatusStrip: View, Equatable {
-    struct Cell: Equatable {
-        let titleKey: String
-        let value: String
-        let tone: Color
-        let localizationKey: String
-        let id: String
-        var isCoordinate = false
+// The status cells of the location row (UX-3b), outside the struct body so it stays under its length limit.
+extension ContentView {
+    /// Connection, Location, Movement and the applied coordinate: three separate states
+    /// and the receipt's coordinate, never one combined light. A value view, so the window's
+    /// renders redraw it only when one of them changes.
+    private func statusCluster(form: LocationRowPlan.StatusForm, records: Bool) -> some View {
+        PlaceNameReader(resolver: appState.placeNameResolver) { placeName in
+            LocationStatusStrip(cells: statusCells(placeName: placeName, form: form), showsTitles: form == .titled,
+                                recordsFrames: records)
+                .equatable()
+        }
     }
 
-    static let noCoordinate = "None"
+    /// The four cells. The Applied cell shows a short value (owner option 2, 2026-12-05): the place name
+    /// when one is known, else "Applied"; the full coordinate is its tooltip and VoiceOver value and stays
+    /// in the map footer. With no acknowledged coordinate it reads None, as before.
+    private func statusCells(placeName: String?, form: LocationRowPlan.StatusForm) -> [LocationStatusStrip.Cell] {
+        let status = appState.locationPresentation
+        let state = appState.locationSessionCoordinator.state
+        let applied = AppliedLocationText(coordinate: status.appliedCoordinate, placeName: placeName,
+                                          showsName: form.rawValue < LocationRowPlan.StatusForm.appliedShort.rawValue)
+        // The compact Ready form only for the presentation's own Ready label (never a tunnel-phase override).
+        let connection = ConnectionCellText(
+            label: displayedConnectionLabel,
+            readyTransport: displayedConnectionLabel == status.connectionLabel ? status.connectionReadyTransport : nil,
+            compact: form == .connectionCompact)
+        return [
+            .init(titleKey: "location.status.domain.connection", value: connection.value,
+                  tone: connectionTone(for: displayedConnectionPhase),
+                  localizationKey: "accessibility.location.status.connection", id: "location.status.connection",
+                  help: connection.help, accessibilityValue: connection.accessibilityValue, glyph: connection.glyph),
+            .init(titleKey: "location.status.domain.application", value: status.applicationLabel,
+                  tone: status.isSpoofing ? Organic.sage600 : applicationTone(for: state.application),
+                  localizationKey: "accessibility.location.status.application", id: "location.status.application"),
+            .init(titleKey: "location.status.domain.movement", value: status.movementLabel,
+                  tone: movementTone(for: state.movement),
+                  localizationKey: "accessibility.location.status.movement", id: "location.status.movement"),
+            // Shown only from an acknowledged receipt; the cell keeps its place without one.
+            .init(titleKey: "location.status.domain.applied", value: applied.value,
+                  tone: status.appliedCoordinate != nil ? Organic.sage600 : Organic.neutral400,
+                  localizationKey: "accessibility.location.status.coordinate", id: "location.status.coordinate",
+                  help: applied.help, accessibilityValue: applied.accessibilityValue,
+                  valueMaxWidth: LocationPanelMetrics.appliedValueMaxWidth)
+        ]
+    }
 
-    let cells: [Cell]
-
-    var body: some View {
-#if DEBUG
-        let _ = GUIRenderCounts.statusPanel += 1
-#endif
-        HStack(spacing: 0) {
-            ForEach(Array(cells.enumerated()), id: \.offset) { index, cell in
-                if index > 0 {
-                    Rectangle().fill(Organic.neutral300).frame(width: 1, height: 24)
-                        .accessibilityHidden(true)
-                }
-                statusChip(titleKey: cell.titleKey, value: cell.value, tone: cell.tone,
-                           localizationKey: cell.localizationKey, id: cell.id, isCoordinate: cell.isCoordinate)
-            }
+    /// The location area's only recovery control: it reapplies the held location over the
+    /// current connection and never starts, restarts or stops the tunnel (the tunnel pill
+    /// does). Offered only where the held location may not be on the phone; disabled with
+    /// a plain reason when the tunnel is not live or nothing is held.
+    private func reapplyLocationButton(iconOnly: Bool) -> AnyView? {
+        let state = appState.locationSessionCoordinator.state
+        guard LocationReapplyAvailability.isOffered(connection: state.connection, application: state.application) else {
+            return nil
         }
+        let availability = appState.locationReapplyAvailability
+        let enabled = availability.isAvailable
+        return AnyView(Button {
+            Task { await appState.reapplyLocation() }
+        } label: {
+            Label("Reapply location", systemImage: "arrow.clockwise")
+                .labelStyle(LocationActionLabelStyle(iconOnly: iconOnly))
+                .font(Organic.body(11.5, weight: .semibold))
+                .lineLimit(1)
+                .foregroundStyle(enabled ? Organic.accent700 : Organic.neutral600)
+                .padding(.horizontal, iconOnly ? 8 : 12)
+                .frame(height: LocationPanelMetrics.actionHeight)
+                .background(Capsule().fill(enabled ? Organic.accent100 : Organic.neutral200))
+                .overlay(Capsule().strokeBorder(enabled ? Organic.accent300 : Organic.neutral300, lineWidth: 1))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
         .fixedSize()
+        .disabled(!enabled)
+        .help(availability.disabledReason ?? "Send the held location to the iPhone again over the current connection")
+        .accessibilityLabel("Reapply location")
+        .accessibilityHint(availability.disabledReason ?? "Sends the held location to the iPhone again over the current connection")
+        .accessibilityIdentifier("location.action.reapply"))
     }
 
-    private func statusChip(
-        titleKey: String,
-        value: String,
-        tone: Color,
-        localizationKey: String,
-        id: String,
-        isCoordinate: Bool
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(NSLocalizedString(titleKey, comment: "Location status domain"))
-                .font(Organic.body(10, weight: .semibold))
-                .foregroundStyle(Organic.neutral600)
-            HStack(spacing: 6) {
-                Circle().fill(tone).frame(width: 7, height: 7)
-                Text(value)
-                    .font(isCoordinate && value != Self.noCoordinate ? Organic.mono(11.5, weight: .semibold) : Organic.body(12, weight: .semibold))
-                    .foregroundStyle(value == Self.noCoordinate ? Organic.neutral600 : Organic.neutral900)
-                    .lineLimit(1)
-                    .monospacedDigit()
-            }
+    private func clearLocationButton(iconOnly: Bool) -> some View {
+        let canClear = appState.locationPresentation.canClear
+        return Button { appState.requestClearLocation() } label: {
+            Label("Clear", systemImage: "xmark.circle")
+                .labelStyle(LocationActionLabelStyle(iconOnly: iconOnly))
+                .font(Organic.body(11.5, weight: .bold))
+                .foregroundStyle(canClear ? Organic.accent700 : Organic.neutral500)
+                .padding(.horizontal, iconOnly ? 8 : 12)
+                .frame(height: LocationPanelMetrics.actionHeight)
+                .background(Capsule().fill(canClear ? Organic.accent100 : Organic.neutral200))
+                .overlay(Capsule().strokeBorder(canClear ? Organic.accent400 : Organic.neutral300, lineWidth: 1))
+                .contentShape(Capsule())
         }
-        .padding(.horizontal, 10)
-        .accessibilityElement(children: .ignore)
-        .accessibilityIdentifier(id)
-        .accessibilityLabel(NSLocalizedString(localizationKey, comment: "Location status field"))
-        .accessibilityValue(value)
+        .buttonStyle(.plain)
+        .fixedSize()
+        .disabled(!canClear)
+        .help(canClear ? "Return the iPhone to its real location" : "Nothing to clear: no simulated location is held")
+        .accessibilityLabel("Clear")
+        .accessibilityHint("Returns the iPhone to its real location")
+        .accessibilityIdentifier("location.action.clear")
     }
-}
 
-/// Why the tunnel is not live, in words, as a strip right under the title bar (the tunnel
-/// pill's own row): the first line says what is happening, a reconnect's "Last attempt"
-/// line carries its label, and nothing hides behind a hover.
-struct TunnelNoticeView: View {
-    let text: String
-    let isError: Bool
-
-    var body: some View {
-        let lines = TunnelNotice(text: text, isError: isError).lines
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: isError ? "exclamationmark.triangle.fill" : "antenna.radiowaves.left.and.right")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(isError ? Organic.danger : Organic.neutral700)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 3) {
-                ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
-                    lineText(line, isFirst: index == 0)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .textSelection(.enabled)
-            Spacer(minLength: 0)
+    private func connectionTone(for phase: LocationConnectionPhase) -> Color {
+        switch phase {
+        case .ready: return Organic.sage600
+        case .reconnecting: return Organic.accent
+        case .failed: return Organic.danger
+        case .unavailable: return Organic.neutral500
         }
-        .frame(maxWidth: 760, alignment: .leading)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 9)
-        .frame(maxWidth: .infinity)
-        .background(isError ? Organic.accent100 : Organic.neutral200)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(isError ? Organic.accent300 : Organic.neutral300).frame(height: 1)
+    }
+
+    private func applicationTone(for phase: LocationApplicationPhase) -> Color {
+        switch phase {
+        case .active: return Organic.sage600
+        case .applying, .uncertain, .clearing: return Organic.accent
+        case .lost, .failed: return Organic.danger
+        case .idle: return Organic.neutral500
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("tunnel.notice")
     }
 
-    private func lineText(_ line: TunnelNotice.Line, isFirst: Bool) -> Text {
-        let body = Text(line.text)
-            .font(isFirst ? Organic.body(12, weight: .medium) : Organic.body(11.5))
-            .foregroundColor(isFirst ? Organic.text : Organic.neutral700)
-        guard let label = line.label else { return body }
-        return Text("\(label)  ")
-            .font(Organic.body(11.5, weight: .bold))
-            .foregroundColor(isError ? Organic.accent800 : Organic.neutral800)
-            + body
-    }
-}
-
-struct IOS18WarningBanner: View {
-    let device: Device
-    @State private var isExpanded = false
-    @State private var showDialog = false
-    @State private var isDismissed = false
-
-    var body: some View {
-        if !isDismissed && !AppPreferences.shared.isIOS18WarningDismissed(for: device.id) {
-            HStack(spacing: 12) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(Organic.accent600)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("iOS \(device.iosVersion) — keep the tunnel running")
-                        .font(Organic.body(13, weight: .semibold))
-                    if isExpanded {
-                        Text("If the pin snaps back, start the tunnel again and leave PathChanger open.")
-                            .font(Organic.body(11))
-                            .foregroundStyle(Organic.neutral600)
-                    }
-                }
-                Spacer()
-                Button("Learn More") { showDialog = true }
-                    .buttonStyle(.plain)
-                    .font(Organic.body(12, weight: .bold))
-                    .foregroundStyle(Organic.accent700)
-                Button {
-                    AppPreferences.shared.setIOS18WarningDismissed(for: device.id)
-                    isDismissed = true
-                } label: {
-                    Image(systemName: "xmark")
-                        .foregroundStyle(Organic.neutral600)
-                }
-                .buttonStyle(.plain)
-            }
-            .padding(12)
-            .background(Organic.accent100)
-            .sheet(isPresented: $showDialog) {
-                IOS18WarningDialogView(
-                    deviceVersion: device.iosVersion,
-                    onDismiss: { showDialog = false },
-                    onLearnMore: { url in NSWorkspace.shared.open(url) }
-                )
-            }
+    private func movementTone(for phase: LocationMovementPhase) -> Color {
+        switch phase {
+        case .moving: return Organic.sage600
+        case .paused: return Organic.accent
+        case .idle, .completed: return Organic.neutral500
         }
     }
 }

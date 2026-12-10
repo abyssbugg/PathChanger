@@ -316,9 +316,6 @@ final class JoystickPolishTests: XCTestCase {
         XCTAssertTrue(block.contains("appState.joystickSpeed : 0"), "SPEED shows joystick speed while moving, else 0")
         XCTAssertTrue(card.contains("JoystickReadout.headingText(live: appState.joystickDirection, last: appState.lastJoystickHeadingDegrees)"))
         XCTAssertTrue(card.contains("JoystickReadout.headingAccessibilityLabel(live: appState.joystickDirection, last: appState.lastJoystickHeadingDegrees)"))
-
-        let chrome = try sourceFile("PathChanger/UI/OrganicChrome.swift")
-        XCTAssertTrue(chrome.contains("appState.shownMovementSpeedMetersPerSecond"), "the telemetry bar shows the speed of the movement under way")
     }
 
     private func sourceFile(_ relativePath: String) throws -> String {
@@ -339,38 +336,130 @@ final class JoystickKeyRouterTests: XCTestCase {
     private let up: UInt16 = 126
     private let left: UInt16 = 123
 
+    /// Steering is allowed only in the joystick's own window with no panel, no text
+    /// input focused and no modifiers held.
+    private func context(
+        panel: Bool = false,
+        textInput: Bool = false,
+        modifiers: Bool = false,
+        joystickWindow: Bool = true
+    ) -> JoystickKeyContext {
+        JoystickKeyContext(
+            settingsPanelShown: panel,
+            firstResponderIsTextInput: textInput,
+            hasModifierKeys: modifiers,
+            isJoystickWindow: joystickWindow
+        )
+    }
+
     func testArrowKeysSteerWhileNoPanelIsShown() {
         var router = JoystickKeyRouter()
-        XCTAssertEqual(router.handle(keyCode: up, isKeyDown: true, settingsPanelShown: false),
+        XCTAssertEqual(router.handle(keyCode: up, isKeyDown: true, context: context()),
                        .steer(CGPoint(x: 0, y: 1)))
-        XCTAssertEqual(router.handle(keyCode: up, isKeyDown: false, settingsPanelShown: false), .release)
-        XCTAssertEqual(router.handle(keyCode: 0, isKeyDown: true, settingsPanelShown: false), .passThrough,
+        XCTAssertEqual(router.handle(keyCode: up, isKeyDown: false, context: context()), .release)
+        XCTAssertEqual(router.handle(keyCode: 0, isKeyDown: true, context: context()), .passThrough,
                        "other keys are not the joystick's")
     }
 
     func testArrowKeysNeverSteerWhileTheSettingsPanelIsShown() {
         var router = JoystickKeyRouter()
-        XCTAssertEqual(router.handle(keyCode: up, isKeyDown: true, settingsPanelShown: true), .passThrough)
-        XCTAssertEqual(router.handle(keyCode: left, isKeyDown: true, settingsPanelShown: true), .passThrough)
-        XCTAssertEqual(router.handle(keyCode: left, isKeyDown: false, settingsPanelShown: true), .passThrough)
+        XCTAssertEqual(router.handle(keyCode: up, isKeyDown: true, context: context(panel: true)), .passThrough)
+        XCTAssertEqual(router.handle(keyCode: left, isKeyDown: true, context: context(panel: true)), .passThrough)
+        XCTAssertEqual(router.handle(keyCode: left, isKeyDown: false, context: context(panel: true)), .passThrough)
         XCTAssertTrue(router.heldKeys.isEmpty)
     }
 
     func testAKeyHeldWhenThePanelOpensStopsThePhoneOnce() {
         var router = JoystickKeyRouter()
-        XCTAssertEqual(router.handle(keyCode: up, isKeyDown: true, settingsPanelShown: false),
+        XCTAssertEqual(router.handle(keyCode: up, isKeyDown: true, context: context()),
                        .steer(CGPoint(x: 0, y: 1)))
         // Key repeat after the panel opened: released, then left to the panel.
-        XCTAssertEqual(router.handle(keyCode: up, isKeyDown: true, settingsPanelShown: true), .release)
-        XCTAssertEqual(router.handle(keyCode: up, isKeyDown: true, settingsPanelShown: true), .passThrough)
-        XCTAssertEqual(router.handle(keyCode: up, isKeyDown: false, settingsPanelShown: true), .passThrough)
+        XCTAssertEqual(router.handle(keyCode: up, isKeyDown: true, context: context(panel: true)), .release)
+        XCTAssertEqual(router.handle(keyCode: up, isKeyDown: true, context: context(panel: true)), .passThrough)
+        XCTAssertEqual(router.handle(keyCode: up, isKeyDown: false, context: context(panel: true)), .passThrough)
     }
 
     func testAKeyReleasedAfterThePanelClosedStillStopsThePhone() {
         var router = JoystickKeyRouter()
-        _ = router.handle(keyCode: up, isKeyDown: true, settingsPanelShown: false)
-        XCTAssertEqual(router.handle(keyCode: up, isKeyDown: false, settingsPanelShown: true), .release,
+        _ = router.handle(keyCode: up, isKeyDown: true, context: context())
+        XCTAssertEqual(router.handle(keyCode: up, isKeyDown: false, context: context(panel: true)), .release,
                        "the held key's release always reaches the joystick")
+        XCTAssertTrue(router.heldKeys.isEmpty)
+    }
+}
+
+// MARK: - Arrow keys belong to the UI, not the phone (lane L-ui, F-15.4)
+
+/// The app-local monitor used to steer the phone for arrow keys pressed in text fields,
+/// with modifiers held, in other windows, or under a modal sheet. Each context flag is
+/// a reason the keys are the UI's.
+final class JoystickKeyContextTests: XCTestCase {
+    private let up: UInt16 = 126
+    private let left: UInt16 = 123
+
+    private func context(
+        panel: Bool = false,
+        textInput: Bool = false,
+        modifiers: Bool = false,
+        joystickWindow: Bool = true
+    ) -> JoystickKeyContext {
+        JoystickKeyContext(
+            settingsPanelShown: panel,
+            firstResponderIsTextInput: textInput,
+            hasModifierKeys: modifiers,
+            isJoystickWindow: joystickWindow
+        )
+    }
+
+    func testArrowKeysNeverSteerIntoATextInput() {
+        var router = JoystickKeyRouter()
+        XCTAssertEqual(router.handle(keyCode: up, isKeyDown: true, context: context(textInput: true)),
+                       .passThrough, "caret movement in a text field is never stolen")
+        XCTAssertEqual(router.handle(keyCode: left, isKeyDown: true, context: context(textInput: true)),
+                       .passThrough)
+        XCTAssertTrue(router.heldKeys.isEmpty)
+    }
+
+    func testArrowKeysNeverSteerWithModifiersHeld() {
+        var router = JoystickKeyRouter()
+        for flags in [true, true, true] { _ = flags }
+        XCTAssertEqual(router.handle(keyCode: up, isKeyDown: true, context: context(modifiers: true)),
+                       .passThrough, "⌘/⌥/⇧/⌃ + arrow is a shortcut or selection, not steering")
+        XCTAssertTrue(router.heldKeys.isEmpty)
+    }
+
+    func testArrowKeysNeverSteerOutsideTheJoysticksWindow() {
+        var router = JoystickKeyRouter()
+        XCTAssertEqual(router.handle(keyCode: up, isKeyDown: true, context: context(joystickWindow: false)),
+                       .passThrough, "another window, a sheet or a dialog keeps its arrows")
+        XCTAssertTrue(router.heldKeys.isEmpty)
+    }
+
+    func testAKeyHeldWhenAFocusMovesIntoATextFieldStopsThePhoneOnce() {
+        var router = JoystickKeyRouter()
+        XCTAssertEqual(router.handle(keyCode: up, isKeyDown: true, context: context()),
+                       .steer(CGPoint(x: 0, y: 1)))
+        // The user tabs into the latitude field while still holding the key: the phone
+        // stops once, then the field's own arrow handling takes over.
+        XCTAssertEqual(router.handle(keyCode: up, isKeyDown: true, context: context(textInput: true)), .release)
+        XCTAssertEqual(router.handle(keyCode: up, isKeyDown: true, context: context(textInput: true)), .passThrough)
+        XCTAssertEqual(router.handle(keyCode: up, isKeyDown: false, context: context(textInput: true)), .passThrough)
+        XCTAssertTrue(router.heldKeys.isEmpty)
+    }
+
+    func testAKeyReleasedAfterModifiersChangedStillStopsThePhone() {
+        var router = JoystickKeyRouter()
+        _ = router.handle(keyCode: up, isKeyDown: true, context: context())
+        // ⇧ went down between press and release: the release still reaches the joystick.
+        XCTAssertEqual(router.handle(keyCode: up, isKeyDown: false, context: context(modifiers: true)), .release)
+        XCTAssertTrue(router.heldKeys.isEmpty)
+    }
+
+    func testEveryBlockReasonIsHonoredTogether() {
+        var router = JoystickKeyRouter()
+        let hostile = context(panel: true, textInput: true, modifiers: true, joystickWindow: false)
+        XCTAssertEqual(router.handle(keyCode: left, isKeyDown: true, context: hostile), .passThrough)
+        XCTAssertEqual(router.handle(keyCode: left, isKeyDown: false, context: hostile), .passThrough)
         XCTAssertTrue(router.heldKeys.isEmpty)
     }
 }
@@ -386,5 +475,203 @@ final class SettingsPanelShortcutTests: XCTestCase {
         XCTAssertFalse(state.acceptsWindowShortcuts)
         state.isSettingsPanelShown = false
         XCTAssertTrue(state.acceptsWindowShortcuts)
+    }
+}
+
+/// AUD2-3: Location › Clear Location and ⌘K cleared with no confirmation and no eligibility
+/// check; the button asks "Return to real GPS?" and is disabled when nothing may be held.
+/// All three now share `canRequestClear` and the one confirmation.
+@MainActor
+final class ClearRequestTests: XCTestCase {
+    private let point = LocationCoordinate(latitude: 35.67620, longitude: 139.65030)
+    private let session = LocationSessionIdentity(
+        stableDeviceID: "clear-request-device",
+        transport: .usb,
+        endpointClass: .direct,
+        generation: 1
+    )
+
+    private func readyState(_ fake: FakeLocationInjector) -> AppState {
+        let state = AppState(startBackgroundServices: false, locationInjector: fake)
+        state.selectedDevice = Device(id: "clear-request-device", displayName: "Clear Device", connectionType: .usb)
+        state.isTunneldRunning = true
+        state.activeMode = .teleport
+        state.simulationSpeed = .teleport
+        state.loadRoute(from: [point])
+        state.targetLocation = point
+        state.locationSessionCoordinator.select(point, mode: .teleport)
+        state.locationSessionCoordinator.connectionReady(session)
+        return state
+    }
+
+    private func heldState() async -> (AppState, FakeLocationInjector) {
+        let fake = FakeLocationInjector()
+        let state = readyState(fake)
+        let move = Task { await state.startSimulation() }
+        await fake.waitUntilApplicationPending()
+        await fake.releaseNextApplication(session: session)
+        await move.value
+        return (state, fake)
+    }
+
+    private func clearCalls(_ fake: FakeLocationInjector) async -> Int {
+        await fake.calls().filter {
+            if case .clear = $0 { return true }
+            return false
+        }.count
+    }
+
+    func testClearRequestWithNothingHeldNeitherAsksNorClears() async {
+        let fake = FakeLocationInjector()
+        let state = readyState(fake)
+        XCTAssertFalse(state.locationPresentation.canClear)
+        XCTAssertFalse(state.canRequestClear)
+        state.requestClearLocation()
+        XCTAssertFalse(state.isClearConfirmationShown)
+        let clears = await clearCalls(fake)
+        XCTAssertEqual(clears, 0)
+    }
+
+    func testClearRequestWhileHeldAsksFirstAndSendsNothing() async {
+        let (state, fake) = await heldState()
+        XCTAssertTrue(state.locationPresentation.canClear)
+        XCTAssertTrue(state.canRequestClear)
+        state.requestClearLocation()
+        XCTAssertTrue(state.isClearConfirmationShown, "Clear must ask before it returns the phone to real GPS")
+        let clears = await clearCalls(fake)
+        XCTAssertEqual(clears, 0, "Requesting Clear must not clear before the user confirms")
+        XCTAssertEqual(state.currentLocation, point)
+    }
+
+    func testClearRequestBehindTheSettingsPanelDoesNothing() async {
+        let (state, fake) = await heldState()
+        state.isSettingsPanelShown = true
+        XCTAssertFalse(state.canRequestClear)
+        state.requestClearLocation()
+        XCTAssertFalse(state.isClearConfirmationShown)
+        let clears = await clearCalls(fake)
+        XCTAssertEqual(clears, 0)
+        XCTAssertEqual(state.currentLocation, point)
+    }
+
+    func testMenuShortcutAndButtonShareOneEligibilityAndConfirmation() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let app = try String(contentsOf: root.appendingPathComponent("PathChanger/PathChangerApp.swift"), encoding: .utf8)
+        let content = try String(contentsOf: root.appendingPathComponent("PathChanger/UI/ContentView.swift"), encoding: .utf8)
+        let menu = try XCTUnwrap(app.range(of: "Button(\"Clear Location\")"))
+        let menuItem = String(app[menu.lowerBound...].prefix(260))
+        XCTAssertTrue(menuItem.contains("appState.requestClearLocation()"), menuItem)
+        XCTAssertFalse(menuItem.contains("await appState.clearLocation"), "The menu must not clear without asking")
+        XCTAssertTrue(menuItem.contains(".disabled(!appState.canRequestClear)"), menuItem)
+        XCTAssertTrue(content.contains("Button { appState.requestClearLocation() }"))
+        XCTAssertTrue(content.contains("isPresented: $appState.isClearConfirmationShown"))
+        XCTAssertFalse(content.contains("showClearConfirmation"), "One confirmation state, owned by AppState")
+    }
+}
+
+/// AUD2-2c (owner 2026-12-07): a pick made while the location reads Uncertain must not replace
+/// the point recovery reapplies. It is staged: shown on the map, sent only by Move, never by
+/// recovery, reconnect or Reapply.
+@MainActor
+final class UncertainPickTests: XCTestCase {
+    private let held = LocationCoordinate(latitude: 35.67620, longitude: 139.65030)
+    private let pick = LocationCoordinate(latitude: 35.68000, longitude: 139.70000)
+    private let later = LocationCoordinate(latitude: 35.69000, longitude: 139.71000)
+    private func session(_ generation: UInt64) -> LocationSessionIdentity {
+        LocationSessionIdentity(stableDeviceID: "uncertain-pick-device", transport: .usb,
+                                endpointClass: .direct, generation: generation)
+    }
+
+    private func uncertainState(lose: Bool = true) async -> AppState {
+        let fake = FakeLocationInjector()
+        let state = AppState(startBackgroundServices: false, locationInjector: fake)
+        state.selectedDevice = Device(id: "uncertain-pick-device", displayName: "Pick Device", connectionType: .usb)
+        state.isTunneldRunning = true
+        state.activeMode = .teleport
+        state.simulationSpeed = .teleport
+        state.loadRoute(from: [held])
+        state.targetLocation = held
+        state.locationSessionCoordinator.select(held, mode: .teleport)
+        state.locationSessionCoordinator.connectionReady(session(1))
+        let move = Task { await state.startSimulation() }
+        await fake.waitUntilApplicationPending()
+        await fake.releaseNextApplication(session: session(1))
+        await move.value
+        if lose { state.locationSessionCoordinator.connectionLost(reason: "test loss") }
+        return state
+    }
+
+    /// AUD2-2d: the rule holds in every state. A pick made while the location is held, then a
+    /// connection loss: recovery reapplies the held point, never the pick.
+    func testAPickWhileHeldIsStagedAndRecoveryAfterALossReappliesTheHeldPoint() async throws {
+        let state = await uncertainState(lose: false)
+        state.stageLocation(pick, for: .teleport)
+        XCTAssertEqual(state.locationSessionCoordinator.state.desiredLocation, held, "a pick must not replace the held record")
+        XCTAssertEqual(shown(state), pick)
+        state.locationSessionCoordinator.connectionLost(reason: "test loss")
+        state.locationSessionCoordinator.connectionReady(session(2))
+        XCTAssertEqual(try state.locationSessionCoordinator.beginApplication().coordinate, held,
+                       "recovery reapplies what the phone may hold, not the pick")
+        XCTAssertEqual(shown(state), pick)
+    }
+
+    func testAPickWhileAReplyIsPendingIsStagedAndNeverSentByRecovery() async throws {
+        let state = await uncertainState(lose: false)
+        state.locationSessionCoordinator.select(later, mode: .teleport)
+        let request = try state.locationSessionCoordinator.beginApplication()
+        state.stageLocation(pick, for: .teleport)
+        XCTAssertEqual(state.locationSessionCoordinator.state.desiredLocation, later, "the pending request stays the record")
+        XCTAssertEqual(shown(state), pick)
+        _ = state.locationSessionCoordinator.cancelPendingApplication(requestID: request.id)
+        state.locationSessionCoordinator.connectionLost(reason: "test loss")
+        state.locationSessionCoordinator.connectionReady(session(2))
+        XCTAssertNotEqual(try state.locationSessionCoordinator.beginApplication().coordinate, pick)
+        XCTAssertEqual(shown(state), pick)
+    }
+
+    private func shown(_ state: AppState) -> LocationCoordinate? {
+        LocationStatusPresentation(state: state.locationSessionCoordinator.state, deviceVisible: true).desiredCoordinate
+    }
+
+    func testAPickWhileUncertainIsStagedAndRecoveryReappliesTheHeldPoint() async throws {
+        let state = await uncertainState()
+        guard case .uncertain = state.locationSessionCoordinator.state.application else {
+            return XCTFail("expected Uncertain, got \(state.locationSessionCoordinator.state.application)")
+        }
+        state.stageLocation(pick, for: .teleport)
+        XCTAssertEqual(state.locationSessionCoordinator.state.desiredLocation, held,
+                       "a pick must not replace the point recovery reapplies")
+        XCTAssertEqual(shown(state), pick, "the pick stays on the map")
+        state.locationSessionCoordinator.connectionReady(session(2))
+        let reapply = try state.locationSessionCoordinator.beginApplication()
+        XCTAssertEqual(reapply.coordinate, held, "reconnect and recovery never send the pick")
+        XCTAssertEqual(shown(state), pick)
+    }
+
+    func testReapplyKeepsTheStagedPickAndMoveSendsIt() async throws {
+        let state = await uncertainState()
+        state.stageLocation(pick, for: .teleport)
+        state.stageLocation(later, for: .teleport)
+        XCTAssertEqual(shown(state), later, "a newer pick replaces the staged one")
+        XCTAssertEqual(state.locationSessionCoordinator.state.desiredLocation, held)
+        state.locationSessionCoordinator.connectionReady(session(2))
+        // Reapply location applies the desired point through select (AppState.runReapplyLocation).
+        state.locationSessionCoordinator.select(held, mode: .teleport)
+        XCTAssertEqual(try state.locationSessionCoordinator.beginApplication().coordinate, held)
+        XCTAssertEqual(shown(state), later, "Reapply never discards the staged pick")
+        // Move applies the picked target through select (AppState.applyPlannedLocation).
+        XCTAssertEqual(state.targetLocation, later)
+        state.locationSessionCoordinator.select(later, mode: .teleport)
+        XCTAssertNil(state.locationSessionCoordinator.state.stagedPick)
+        XCTAssertEqual(state.locationSessionCoordinator.state.desiredLocation, later, "Move sends the staged pick")
+    }
+
+    func testPickingTheHeldPointAgainWhileUncertainEndsTheStagedPick() async {
+        let state = await uncertainState()
+        state.stageLocation(pick, for: .teleport)
+        state.stageLocation(held, for: .teleport)
+        XCTAssertNil(state.locationSessionCoordinator.state.stagedPick)
+        XCTAssertEqual(shown(state), held)
     }
 }

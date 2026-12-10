@@ -14,7 +14,7 @@
 //  `RouteInterpolator` returns 0 for invalid input, whereas `RouteRecorder` assumes it has
 //  already filtered). Validate before calling if the result matters.
 //
-//  Note: `MapService` and `GPXParser` use `CLLocation.distance(from:)` instead, which is
+//  Note: `GPXParser` uses `CLLocation.distance(from:)` instead, which is
 //  ellipsoidal rather than spherical and therefore returns slightly different values for
 //  the same pair of points. Unifying those two is tracked separately.
 //
@@ -29,14 +29,23 @@ enum Geo {
     }
 
     /// Great-circle distance between two coordinates, in meters (haversine).
+    /// A non-finite coordinate is infinitely far, not zero: NaN comparisons are all
+    /// false, so returning NaN (or a clamped 0) would read as "same point" to callers.
     static func distance(from: LocationCoordinate, to: LocationCoordinate) -> Double {
+        guard from.latitude.isFinite, from.longitude.isFinite,
+              to.latitude.isFinite, to.longitude.isFinite else {
+            return .infinity
+        }
         let lat1 = from.latitude * .pi / 180
         let lat2 = to.latitude * .pi / 180
         let deltaLat = (to.latitude - from.latitude) * .pi / 180
         let deltaLon = (to.longitude - from.longitude) * .pi / 180
 
-        let haversineTerm = sin(deltaLat / 2) * sin(deltaLat / 2)
+        var haversineTerm = sin(deltaLat / 2) * sin(deltaLat / 2)
             + cos(lat1) * cos(lat2) * sin(deltaLon / 2) * sin(deltaLon / 2)
+        // Rounding can push the term a hair past 1.0 (near-antipodal points), which
+        // makes sqrt(1 - term) NaN and the whole distance NaN.
+        haversineTerm = min(1, max(0, haversineTerm))
         let angularDistance = 2 * atan2(sqrt(haversineTerm), sqrt(1 - haversineTerm))
 
         return earthRadiusMeters * angularDistance
@@ -77,9 +86,9 @@ enum Geo {
         let lat1 = from.latitude * .pi / 180
         let lon1 = from.longitude * .pi / 180
 
-        let lat2 = asin(
-            sin(lat1) * cos(angularDistance) + cos(lat1) * sin(angularDistance) * cos(bearing)
-        )
+        // asin's domain is [-1, 1]; rounding can push the argument a hair outside it.
+        let sinLat2 = sin(lat1) * cos(angularDistance) + cos(lat1) * sin(angularDistance) * cos(bearing)
+        let lat2 = asin(min(1, max(-1, sinLat2)))
         let lon2 = lon1 + atan2(
             sin(bearing) * sin(angularDistance) * cos(lat1),
             cos(angularDistance) - sin(lat1) * sin(lat2)

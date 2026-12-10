@@ -47,12 +47,7 @@ extension DiagnosticsSnapshot {
     static func live(appState: AppState) -> DiagnosticsSnapshot {
         let tunnel = TunneldManager.shared
         let selected = appState.selectedDevice.map { device in
-            SelectedDevice(
-                id: device.id,
-                displayName: device.displayName,
-                transport: appState.deviceManager.helperConnectTransport(for: device.id),
-                productVersion: device.productVersion
-            )
+            SelectedDevice(device: device, transport: appState.deviceManager.helperConnectTransport(for: device.id))
         }
         let coordinatorState = appState.locationSessionCoordinator.state
         let heldReceipt: LocationInjectionReceipt? = {
@@ -90,9 +85,17 @@ struct SystemDiagnostics {
     let runner: any DiagnosticsCommandRunning
     let diskImageStatus: DiskImageStatusQuery
 
-    init(runner: any DiagnosticsCommandRunning, diskImageStatus: @escaping DiskImageStatusQuery) {
+    /// The bundled tested lock's text (P1-2b); nil when the app carries none.
+    let lockText: String?
+
+    init(
+        runner: any DiagnosticsCommandRunning,
+        diskImageStatus: @escaping DiskImageStatusQuery,
+        lockText: String? = nil
+    ) {
         self.runner = runner
         self.diskImageStatus = diskImageStatus
+        self.lockText = lockText
     }
 
     /// The production checks: the bounded runner and the shared helper's read-only query.
@@ -101,7 +104,8 @@ struct SystemDiagnostics {
             runner: BoundedProcessRunner(),
             diskImageStatus: { deviceID, transport in
                 await PersistentLocationBridge.shared.ddiStatus(deviceId: deviceID, transport: transport)
-            }
+            },
+            lockText: ManagedRuntimeLock.bundledLockURL.flatMap { try? String(contentsOf: $0, encoding: .utf8) }
         )
     }
 
@@ -111,6 +115,7 @@ struct SystemDiagnostics {
         let checks: [@MainActor () async -> DiagnosticResult] = [
             { await checkPython(snapshot) },
             { await checkCapabilities(snapshot) },
+            { await checkRuntimeLock(snapshot) },
             { checkHelper(snapshot) },
             { checkConnection(snapshot) },
             { await checkDiskImage(snapshot) },
@@ -188,6 +193,59 @@ struct SystemDiagnostics {
             message: "Version \(report.version), all \(count) required capabilities present",
             recoveryAction: nil
         )
+    }
+
+    /// The read-only package inventory (P1-2b): `importlib.metadata` names and versions.
+    nonisolated static let runtimeInventoryArguments = ["-c", ManagedRuntimeLock.installedDistributionsScript]
+
+    /// P1-2b: compare the runtime with the bundled tested lock. A difference is only a
+    /// warning recommending a rebuild; this check never installs, rebuilds or blocks.
+    private func checkRuntimeLock(_ snapshot: DiagnosticsSnapshot) async -> DiagnosticResult {
+        let name = "Tested lock"
+        let rebuild = "Press Install pymobiledevice3 to rebuild the runtime from the tested lock. "
+            + "Until then PathChanger keeps using the current runtime."
+        guard let lockText, let lock = try? ManagedRuntimeLock.parse(lockText) else {
+            return DiagnosticResult(
+                name: name,
+                status: .warning,
+                message: "The app's tested lock is missing or unreadable, so the runtime could not be compared.",
+                recoveryAction: "Reinstall PathChanger"
+            )
+        }
+        let result = await runner.run(executable: snapshot.pythonPath, arguments: Self.runtimeInventoryArguments)
+        guard result.succeeded, let installed = Self.decodeInventory(result.output) else {
+            return DiagnosticResult(
+                name: name,
+                status: .warning,
+                message: "The runtime's packages could not be listed (\(result.failureDescription ?? "unreadable output")).",
+                recoveryAction: rebuild
+            )
+        }
+        let differences = lock.differences(installed: installed)
+        guard differences.isEmpty else {
+            let shown = differences.prefix(6).joined(separator: "; ")
+            let more = differences.count > 6 ? " and \(differences.count - 6) more" : ""
+            return DiagnosticResult(
+                name: name,
+                status: .warning,
+                message: "Rebuild recommended: the runtime differs from the tested lock: \(shown)\(more).",
+                recoveryAction: rebuild
+            )
+        }
+        return DiagnosticResult(
+            name: name,
+            status: .success,
+            message: "Matches the tested lock (pymobiledevice3 \(lock.pinnedPymobiledevice3Version), \(installed.count) packages)",
+            recoveryAction: nil
+        )
+    }
+
+    /// The last output line that decodes as a name-to-version map (stderr shares the output).
+    nonisolated static func decodeInventory(_ output: String) -> [String: String]? {
+        for line in output.split(separator: "\n").reversed() where line.hasPrefix("{") {
+            if let map = try? JSONDecoder().decode([String: String].self, from: Data(line.utf8)) { return map }
+        }
+        return nil
     }
 
     private func checkHelper(_ snapshot: DiagnosticsSnapshot) -> DiagnosticResult {
@@ -402,5 +460,12 @@ struct SystemDiagnostics {
             return nil
         }
         return items.compactMap { $0 as? String }
+    }
+}
+
+extension DiagnosticsSnapshot.SelectedDevice {
+    /// The selected phone as Diagnostics names it: its plain name; the check appends the version once.
+    init(device: Device, transport: LocationTransport) {
+        self.init(id: device.id, displayName: device.chromeTitle, transport: transport, productVersion: device.productVersion)
     }
 }

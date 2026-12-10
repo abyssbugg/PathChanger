@@ -9,8 +9,15 @@ on:
         default: "v1.0.0"
 
 env:
+  # CI-1: GitHub retired macos-14 on 2026-11-02 (jobs were cancelled before start).
+  # Pin one GA Xcode on the xcode-27 Apple Silicon image so an image default change
+  # can never silently change the toolchain.
+  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
   APP_NAME: PathChanger
-  SPARKLE_VERSION: "2.8.1"
+  SPARKLE_VERSION: "2.10.1"
+  # SHA-256 of the official Sparkle-2.10.1.tar.xz release asset; the Setup Sparkle
+  # step verifies the download against it (F-04).
+  SPARKLE_SHA256: "1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27"
 
 defaults:
   run:
@@ -23,7 +30,7 @@ concurrency:
 jobs:
   validate-release-artifacts:
     name: Validate Release Artifacts
-    runs-on: macos-14
+    runs-on: xcode-27
 
     permissions:
       contents: read
@@ -39,9 +46,14 @@ jobs:
         git -C "$GITHUB_WORKSPACE" config gc.auto 0
         git -C "$GITHUB_WORKSPACE" config advice.detachedHead false
         git config --global --add safe.directory "$GITHUB_WORKSPACE"
+        # F-04: credentials via GIT_CONFIG_* env, never -c argv (argv leaks to ps).
         AUTH_HEADER=$(printf "x-access-token:%s" "$GITHUB_TOKEN" | base64 | tr -d '\n')
-        git -C "$GITHUB_WORKSPACE" -c http.https://github.com/.extraheader="AUTHORIZATION: basic ${AUTH_HEADER}" fetch --no-tags --prune --depth=1 origin "$GITHUB_SHA"
+        export GIT_CONFIG_COUNT=1
+        export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+        export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${AUTH_HEADER}"
+        git -C "$GITHUB_WORKSPACE" fetch --no-tags --prune --depth=1 origin "$GITHUB_SHA"
         git -C "$GITHUB_WORKSPACE" checkout --force FETCH_HEAD
+        unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 AUTH_HEADER
 
     - name: Toolchain Diagnostics
       run: |
@@ -117,18 +129,23 @@ jobs:
       env:
         MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
         MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
-        KEYCHAIN_PASSWORD: ${{ github.run_id }}-${{ github.run_attempt }}
       run: |
         set -euo pipefail
         KEYCHAIN_PATH="$RUNNER_TEMP/pathchanger-signing.keychain-db"
         CERTIFICATE_PATH="$RUNNER_TEMP/developer-id-application.p12"
         trap 'rm -f "$CERTIFICATE_PATH"' EXIT
 
+        # F-04: randomly generated per-run keychain password (was the
+        # predictable run_id-run_attempt pair).
+        KEYCHAIN_PASSWORD="$(openssl rand -hex 16)"
+
         printf "%s" "$MACOS_CERTIFICATE_P12_BASE64" | base64 --decode > "$CERTIFICATE_PATH"
         security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
         security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
         security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
-        security import "$CERTIFICATE_PATH" -P "$MACOS_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+        # F-04: no -A any-application ACL; the partition list below is the
+        # only access grant.
+        security import "$CERTIFICATE_PATH" -P "$MACOS_CERTIFICATE_PASSWORD" -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
         security list-keychains -d user -s "$KEYCHAIN_PATH"
         security default-keychain -d user -s "$KEYCHAIN_PATH"
         security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
@@ -141,7 +158,9 @@ jobs:
     - name: Setup Sparkle
       run: |
         set -euo pipefail
+        # F-04: verify the pinned SHA-256 before extraction.
         curl --fail --location --retry 3 -o sparkle.tar.xz "https://github.com/sparkle-project/Sparkle/releases/download/${SPARKLE_VERSION}/Sparkle-${SPARKLE_VERSION}.tar.xz"
+        echo "${SPARKLE_SHA256}  sparkle.tar.xz" | shasum -a 256 -c -
         mkdir -p sparkle-tools
         tar -xf sparkle.tar.xz -C sparkle-tools
         test -x "sparkle-tools/bin/sign_update"
@@ -181,6 +200,21 @@ jobs:
           echo "Forbidden extended attributes remain in CI app bundle" >&2
           exit 1
         fi
+
+    - name: Verify App Bundle Localizations
+      run: |
+        set -euo pipefail
+        # AUD2-1: the app reads every string from its own bundle; a bundle without both
+        # compiled tables would show raw keys. Fail closed before the DMG is made.
+        APP="${APP_BUNDLE_BUILD_ROOT}/PathChanger.app"
+        for lang in en ja; do
+          TABLE="${APP}/Contents/Resources/${lang}.lproj/Localizable.strings"
+          test -f "$TABLE" || { echo "Missing ${lang}.lproj/Localizable.strings in the app bundle" >&2; exit 1; }
+          plutil -lint "$TABLE"
+        done
+        resolve() { plutil -convert json -o - "${APP}/Contents/Resources/$1.lproj/Localizable.strings" | python3 -c 'import json,sys; print(json.load(sys.stdin)["settings.title"])'; }
+        test "$(resolve en)" = "Settings" || { echo "en settings.title does not resolve to Settings" >&2; exit 1; }
+        test "$(resolve ja)" = "設定" || { echo "ja settings.title does not resolve to 設定" >&2; exit 1; }
 
     - name: Create DMG
       run: |
@@ -270,7 +304,9 @@ jobs:
 
         output = os.environ["SIGN_UPDATE_OUTPUT"].strip()
         match = re.search(r'sparkle:edSignature="([^"]+)"', output)
-        print(match.group(1) if match else output)
+        if not match:
+            raise SystemExit("sign_update output lacks sparkle:edSignature")
+        print(match.group(1))
         PY
         )"
         trap - EXIT

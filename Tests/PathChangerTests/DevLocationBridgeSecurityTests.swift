@@ -10,22 +10,6 @@ import XCTest
 
 final class DevLocationBridgeSecurityTests: XCTestCase {
 
-    func testConnectionArgumentsClassifyTunnelDependency() {
-        XCTAssertFalse(DevLocationBridge.connectionRequiresTunnel([
-            "-m", "pymobiledevice3", "developer", "dvt", "simulate-location",
-            "set", "--udid", "00000000-0000000000000001",
-        ]))
-        XCTAssertTrue(DevLocationBridge.connectionRequiresTunnel([
-            "-m", "pymobiledevice3", "developer", "dvt", "simulate-location",
-            "set", "--rsd", "fd00::1", "58783",
-        ]))
-        // The daemon's --tunnel flag is gone (2026-11-06); it no longer marks a dependency.
-        XCTAssertFalse(DevLocationBridge.connectionRequiresTunnel([
-            "-m", "pymobiledevice3", "developer", "dvt", "simulate-location",
-            "set", "--tunnel", "00000000-0000000000000001",
-        ]))
-    }
-
     // MARK: - Provider Output Connection-Loss Classification (pymobiledevice3 11.4x)
 
     func testClassifyProviderOutputRecognizesModernUnreachableSignatures() {
@@ -52,7 +36,7 @@ final class DevLocationBridgeSecurityTests: XCTestCase {
 
     func testClassifyProviderOutputRecognizesModernDeviceGoneWording() {
         guard case .deviceNotFound? = DevLocationBridge.classifyProviderOutput(
-            "Device not found: usbmux has no device matching udid 00008130-000C5144019A001C"
+            "Device not found: usbmux has no device matching udid 00000000-0000000000000002"
         ) else {
             return XCTFail("Expected deviceNotFound for usbmux-has-no-device wording")
         }
@@ -65,59 +49,7 @@ final class DevLocationBridgeSecurityTests: XCTestCase {
         XCTAssertNil(DevLocationBridge.classifyProviderOutput("location set"))
     }
 
-    func testExplicitClearAwaitsHeldSimulationTermination() throws {
-        let sourceURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("PathChanger/Device/DevLocationBridge.swift")
-        let source = try String(contentsOf: sourceURL, encoding: .utf8)
-        XCTAssertTrue(source.contains("func stopHeldSimulation() async"))
-        XCTAssertTrue(source.contains("await stopHeldSimulation()"))
-    }
-
-    // MARK: - Output Size Limit Tests
-
-    func testMaxOutputSizeLimitIsConfigured() {
-        // Verify output size limit is set to a reasonable value
-        let limit = DevLocationBridge.maxOutputSizeLimit
-
-        // Should be at least 1KB (practical minimum for any useful output)
-        XCTAssertGreaterThanOrEqual(limit, 1024, "Output size limit should be at least 1KB")
-
-        // Should be at most 10MB (prevent memory exhaustion)
-        XCTAssertLessThanOrEqual(limit, 10_485_760, "Output size limit should be at most 10MB")
-
-        // Default is 1MB - verify it's set correctly
-        XCTAssertEqual(limit, 1_048_576, "Default output size limit should be 1MB")
-    }
-
     // MARK: - Error Type Tests
-
-    func testSubprocessSecurityErrorDescriptions() {
-        // Test that all error cases have meaningful descriptions
-
-        let outputExceededError = SubprocessSecurityError.outputSizeExceeded(actualSize: 2_000_000, maxSize: 1_000_000)
-        XCTAssertNotNil(outputExceededError.errorDescription)
-        XCTAssertTrue(outputExceededError.errorDescription!.contains("exceeded"))
-        XCTAssertTrue(outputExceededError.errorDescription!.contains("2000000"))
-        XCTAssertTrue(outputExceededError.errorDescription!.contains("1000000"))
-
-        let executionFailedError = SubprocessSecurityError.subprocessExecutionFailed(reason: "Test failure reason")
-        XCTAssertNotNil(executionFailedError.errorDescription)
-        XCTAssertTrue(executionFailedError.errorDescription!.contains("Test failure reason"))
-    }
-
-    func testLocationInjectionOutputSizeExceededError() {
-        // Test the new outputSizeExceeded case in LocationInjectionError
-        let error = LocationInjectionError.outputSizeExceeded
-
-        XCTAssertNotNil(error.errorDescription)
-        XCTAssertTrue(error.errorDescription!.contains("exceeded"))
-
-        XCTAssertNotNil(error.recoverySuggestion)
-        XCTAssertTrue(error.recoverySuggestion!.contains("pymobiledevice3"))
-    }
 
     // MARK: - Location Injection Error Coverage Tests
 
@@ -129,9 +61,7 @@ final class DevLocationBridgeSecurityTests: XCTestCase {
             .injectionFailed("test reason"),
             .clearFailed("test reason"),
             .rateLimited,
-            .timeout,
             .developerModeRequired,
-            .outputSizeExceeded,
             .endpointUnreachable
         ]
 
@@ -146,8 +76,7 @@ final class DevLocationBridgeSecurityTests: XCTestCase {
         let errorsWithSuggestions: [LocationInjectionError] = [
             .tunneldNotRunning,
             .developerModeRequired,
-            .deviceNotFound,
-            .outputSizeExceeded
+            .deviceNotFound
         ]
 
         for error in errorsWithSuggestions {
@@ -159,8 +88,7 @@ final class DevLocationBridgeSecurityTests: XCTestCase {
             .invalidCoordinates,
             .injectionFailed("test"),
             .clearFailed("test"),
-            .rateLimited,
-            .timeout
+            .rateLimited
         ]
 
         for error in errorsWithoutSuggestions {
@@ -252,176 +180,7 @@ final class DevLocationBridgeSecurityTests: XCTestCase {
         XCTAssertTrue(pathError.errorDescription!.contains("traversal"))
     }
 
-    // MARK: - Command Validation Error Tests
-
-    func testCommandValidationErrorDescriptions() {
-        let subcommandError = CommandValidationError.invalidSubcommand("malicious")
-        XCTAssertNotNil(subcommandError.errorDescription)
-        XCTAssertTrue(subcommandError.errorDescription!.contains("malicious"))
-        XCTAssertTrue(subcommandError.errorDescription!.contains("allowlist"))
-
-        let flagError = CommandValidationError.invalidFlag("--evil")
-        XCTAssertNotNil(flagError.errorDescription)
-        XCTAssertTrue(flagError.errorDescription!.contains("--evil"))
-        XCTAssertTrue(flagError.errorDescription!.contains("allowlist"))
-
-        let positionError = CommandValidationError.invalidArgumentPosition("badarg")
-        XCTAssertNotNil(positionError.errorDescription)
-        XCTAssertTrue(positionError.errorDescription!.contains("badarg"))
-
-        let countError = CommandValidationError.unexpectedArgumentCount(expected: 5, actual: 10)
-        XCTAssertNotNil(countError.errorDescription)
-        XCTAssertTrue(countError.errorDescription!.contains("5"))
-        XCTAssertTrue(countError.errorDescription!.contains("10"))
-    }
-
-    // MARK: - SubprocessCommandValidator Tests
-
-    /// The remote tunneld daemon's `--tunnel` flag left with daemon mode (2026-11-06).
-    func testTheRetiredDaemonTunnelFlagIsRejected() {
-        let args = ["-m", "pymobiledevice3", "developer", "dvt", "simulate-location", "set",
-                    "--tunnel", "00008030001234567890123456789012345678ab", "--", "35.6762", "139.6503"]
-        XCTAssertThrowsError(try SubprocessCommandValidator.validateCommandStructure(args))
-    }
-
-    func testValidCommandStructure() {
-        // Valid location set command
-        let setLocationArgs = ["-m", "pymobiledevice3", "developer", "dvt", "simulate-location", "set", "--udid", "00008030001234567890123456789012345678ab", "--", "35.6762", "139.6503"]
-        XCTAssertNoThrow(try SubprocessCommandValidator.validateCommandStructure(setLocationArgs))
-
-        // Valid location clear command
-        let clearArgs = ["-m", "pymobiledevice3", "developer", "dvt", "simulate-location", "clear", "--udid", "00008030001234567890123456789012345678ab"]
-        XCTAssertNoThrow(try SubprocessCommandValidator.validateCommandStructure(clearArgs))
-
-        // Valid DVT list command
-        let listArgs = ["-m", "pymobiledevice3", "developer", "dvt", "ls", "--udid", "00008030001234567890123456789012345678ab"]
-        XCTAssertNoThrow(try SubprocessCommandValidator.validateCommandStructure(listArgs))
-    }
-
-    func testValidCommandWithRSD() {
-        // Valid RSD connection command
-        let rsdArgs = ["-m", "pymobiledevice3", "developer", "dvt", "simulate-location", "set", "--rsd", "fe80::1", "62078", "--", "35.6762", "139.6503"]
-        XCTAssertNoThrow(try SubprocessCommandValidator.validateCommandStructure(rsdArgs))
-    }
-
-    func testInvalidSubcommandBlocked() {
-        // Attempt to inject unknown subcommand
-        let maliciousArgs = ["-m", "pymobiledevice3", "evil", "command"]
-        XCTAssertThrowsError(try SubprocessCommandValidator.validateCommandStructure(maliciousArgs)) { error in
-            XCTAssertTrue(error is CommandValidationError)
-            if case CommandValidationError.invalidSubcommand(let cmd) = error {
-                XCTAssertEqual(cmd, "evil")
-            } else {
-                XCTFail("Expected invalidSubcommand error")
-            }
-        }
-    }
-
-    func testInvalidFlagBlocked() {
-        // Attempt to use unknown flag
-        let maliciousArgs = ["-m", "pymobiledevice3", "developer", "dvt", "ls", "--execute-malware"]
-        XCTAssertThrowsError(try SubprocessCommandValidator.validateCommandStructure(maliciousArgs)) { error in
-            XCTAssertTrue(error is CommandValidationError)
-            if case CommandValidationError.invalidFlag(let flag) = error {
-                XCTAssertEqual(flag, "--execute-malware")
-            } else {
-                XCTFail("Expected invalidFlag error")
-            }
-        }
-    }
-
-    func testInvalidModulePrefixBlocked() {
-        // Command must start with -m pymobiledevice3
-        let wrongModuleArgs = ["-m", "evil_module", "command"]
-        XCTAssertThrowsError(try SubprocessCommandValidator.validateCommandStructure(wrongModuleArgs))
-
-        // Command missing -m flag
-        let noModuleFlagArgs = ["pymobiledevice3", "developer", "dvt", "ls"]
-        XCTAssertThrowsError(try SubprocessCommandValidator.validateCommandStructure(noModuleFlagArgs))
-    }
-
-    func testCommandInjectionViaCoordinatesBlocked() {
-        // Even though ArgumentSanitizer would catch this, validator adds defense-in-depth
-        // Non-numeric data after -- should be blocked if it's not a valid data type
-        let injectionAttempt = ["-m", "pymobiledevice3", "developer", "dvt", "simulate-location", "set", "--udid", "00008030001234567890123456789012345678ab", "--", "35.6762; rm -rf /", "139.6503"]
-        XCTAssertThrowsError(try SubprocessCommandValidator.validateCommandStructure(injectionAttempt)) { error in
-            XCTAssertTrue(error is CommandValidationError)
-        }
-    }
-
-    func testValidDataArgumentDetection() {
-        // Test coordinate detection
-        XCTAssertTrue(SubprocessCommandValidator.isValidDataArgument("35.6762"))
-        XCTAssertTrue(SubprocessCommandValidator.isValidDataArgument("-122.6503"))
-        XCTAssertTrue(SubprocessCommandValidator.isValidDataArgument("0.0"))
-
-        // Test UDID detection
-        XCTAssertTrue(SubprocessCommandValidator.isValidDataArgument("00008030001234567890123456789012345678ab"))
-
-        // Test IPv6 detection
-        XCTAssertTrue(SubprocessCommandValidator.isValidDataArgument("fe80::1"))
-        XCTAssertTrue(SubprocessCommandValidator.isValidDataArgument("::1"))
-
-        // Test port detection
-        XCTAssertTrue(SubprocessCommandValidator.isValidDataArgument("62078"))
-        XCTAssertTrue(SubprocessCommandValidator.isValidDataArgument("8080"))
-
-        // Test invalid data
-        XCTAssertFalse(SubprocessCommandValidator.isValidDataArgument("malicious"))
-        XCTAssertFalse(SubprocessCommandValidator.isValidDataArgument("rm -rf /"))
-
-        XCTAssertTrue(SubprocessCommandValidator.isValidDataArgument("/"))
-        XCTAssertNoThrow(try SubprocessCommandValidator.validateCommandStructure([
-            "-m", "pymobiledevice3", "developer", "dvt", "ls",
-            "--rsd", "fddf:4f3f:cd60::1", "52569", "/",
-        ]))
-    }
-
-    func testNegativeCoordinatesAllowed() {
-        // Negative coordinates must work (they're valid GPS coordinates)
-        let negativeCoordArgs = ["-m", "pymobiledevice3", "developer", "dvt", "simulate-location", "set", "--udid", "00008030001234567890123456789012345678ab", "--", "-33.8688", "151.2093"]
-        XCTAssertNoThrow(try SubprocessCommandValidator.validateCommandStructure(negativeCoordArgs))
-    }
-
-    func testAllAllowedFlagsAreAccepted() {
-        // Test each allowed flag is accepted
-        let flags = ["-m", "--udid", "--rsd", "--no-color", "--", "-h", "--help"]
-        for flag in flags {
-            let args: [String]
-            if flag == "-m" {
-                args = ["-m", "pymobiledevice3", "developer", "dvt", "ls"]
-            } else if flag == "--" {
-                args = ["-m", "pymobiledevice3", "developer", "dvt", "simulate-location", "set", "--udid", "00008030001234567890123456789012345678ab", "--", "35.0", "139.0"]
-            } else {
-                args = ["-m", "pymobiledevice3", "developer", "dvt", "ls", flag, "00008030001234567890123456789012345678ab"]
-            }
-            XCTAssertNoThrow(try SubprocessCommandValidator.validateCommandStructure(args), "Flag \(flag) should be allowed")
-        }
-    }
-
-    func testAllAllowedSubcommandsAreAccepted() {
-        // Test key subcommands are accepted
-        let subcommands = ["developer", "dvt", "simulate-location", "set", "clear", "ls"]
-        for cmd in subcommands {
-            // Build a minimal valid command with this subcommand
-            var args = ["-m", "pymobiledevice3"]
-            if cmd == "developer" || cmd == "dvt" {
-                args.append(contentsOf: ["developer", "dvt", "ls", "--udid", "00008030001234567890123456789012345678ab"])
-            } else if cmd == "simulate-location" {
-                args.append(contentsOf: ["developer", "dvt", "simulate-location", "set", "--udid", "00008030001234567890123456789012345678ab", "--", "35.0", "139.0"])
-            } else if cmd == "set" || cmd == "clear" {
-                args.append(contentsOf: ["developer", "dvt", "simulate-location", cmd, "--udid", "00008030001234567890123456789012345678ab"])
-                if cmd == "set" {
-                    args.append(contentsOf: ["--", "35.0", "139.0"])
-                }
-            } else if cmd == "ls" {
-                args.append(contentsOf: ["developer", "dvt", "ls", "--udid", "00008030001234567890123456789012345678ab"])
-            }
-            XCTAssertNoThrow(try SubprocessCommandValidator.validateCommandStructure(args), "Subcommand \(cmd) should be allowed")
-        }
-    }
-
-    func testHeldProcessQueueAndInterruptOwnershipAreBounded() throws {
+    func testQueueAndInFlightOwnershipAreBounded() throws {
         let repositoryRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -435,11 +194,6 @@ final class DevLocationBridgeSecurityTests: XCTestCase {
             encoding: .utf8
         )
 
-        XCTAssertTrue(source.contains("stableDeviceID: device?.id"))
-        XCTAssertTrue(source.contains("heldSessionDeviceID = stableDeviceID"))
-        XCTAssertTrue(source.contains("let interruptDeadline"))
-        XCTAssertTrue(source.contains("Task.isCancelled"))
-        XCTAssertTrue(source.contains("SIGKILL"))
         XCTAssertTrue(queueSource.contains("func queuedRequestIDs()"))
         XCTAssertTrue(source.contains("queuedApplicationContexts = queuedApplicationContexts.filter"))
         XCTAssertTrue(queueSource.contains("func inFlightRequestID(forDeviceID"))
@@ -447,5 +201,196 @@ final class DevLocationBridgeSecurityTests: XCTestCase {
         XCTAssertTrue(queueSource.contains("func finishInFlightRequest"))
         XCTAssertTrue(source.contains("await requestQueue.waitForInFlightRequest"))
         XCTAssertFalse(source.contains("if let queueProcessingTask {\n            await queueProcessingTask.value\n        }"))
+    }
+}
+
+/// P2-3 (audit #14, R-13): production applies a location only through an acknowledged
+/// persistent-helper request. The legacy fire-and-forget surface (AppState and
+/// SimulationStateManager `setLocation`, `LocationBridgeManager`, `injectRoute`) and the
+/// keep-alive path that counted a still-running subprocess as success are gone.
+final class LegacyInjectionSurfaceTests: XCTestCase {
+    private struct SourceLine: Equatable, CustomStringConvertible {
+        let file: String
+        let number: Int
+        let text: String
+        var description: String { "\(file):\(number): \(text)" }
+    }
+
+    /// Every non-comment line of every production Swift file.
+    private func productionLines() throws -> [SourceLine] {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let production = root.appendingPathComponent("PathChanger")
+        let files = FileManager.default.enumerator(at: production, includingPropertiesForKeys: nil)?
+            .compactMap { $0 as? URL }
+            .filter { $0.pathExtension == "swift" }
+            .sorted { $0.path < $1.path } ?? []
+        XCTAssertGreaterThan(files.count, 50, "production sources not found under \(production.path)")
+        return try files.flatMap { url -> [SourceLine] in
+            let name = String(url.path.dropFirst(root.path.count + 1))
+            return try String(contentsOf: url, encoding: .utf8)
+                .components(separatedBy: "\n").enumerated()
+                .filter { !$0.element.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
+                .map { SourceLine(file: name, number: $0.offset + 1, text: $0.element.trimmingCharacters(in: .whitespaces)) }
+        }
+    }
+
+    func testProductionHasNoLegacyFireAndForgetInjectionSurface() throws {
+        let retired = [
+            "LocationBridgeManager", "injectRoute(", "keepAlive", "setPerformanceMode",
+            "usePersistentBridge", "heldSimulationProcess", "stopHeldSimulation"
+        ]
+        let hits = try productionLines().filter { line in retired.contains { line.text.contains($0) } }
+        XCTAssertEqual(hits, [], "retired legacy injection surface is back in production")
+    }
+
+    func testOnlyTheAcknowledgedPersistentPathCallsSetLocation() throws {
+        let lines = try productionLines().filter { $0.text.range(of: #"\bsetLocation\("#, options: .regularExpression) != nil }
+        let definition = lines.filter { $0.file == "PathChanger/Device/PersistentLocationBridge.swift" && $0.text.hasPrefix("func setLocation(") }
+        let deviceCall = lines.filter { $0.file == "PathChanger/Device/DevLocationBridge.swift" && $0.text.contains("PersistentLocationBridge.shared.setLocation(") }
+        XCTAssertEqual(definition.count, 1, "the helper's acknowledged setLocation must be the only definition")
+        XCTAssertEqual(deviceCall.count, 1, "DevLocationBridge must reach the helper from exactly one place")
+        XCTAssertEqual(lines.filter { !definition.contains($0) && !deviceCall.contains($0) }, [],
+                       "a production caller or definition outside the acknowledged persistent path")
+    }
+
+    func testApplyReachesTheDeviceOnlyThroughTheAcknowledgedPersistentRequest() throws {
+        let bridge = try productionLines().filter { $0.file == "PathChanger/Device/DevLocationBridge.swift" }
+        XCTAssertEqual(bridge.filter { $0.text.contains(#"subcommand: "set""#) }, [],
+                       "a subprocess simulate-location set is a fire-and-forget application")
+        let apply = bridge.drop { !$0.text.hasPrefix("func apply(_ request: LocationApplicationRequest)") }
+            .prefix { !$0.text.hasPrefix("func clear(target:") }
+        XCTAssertFalse(apply.isEmpty, "apply(_:) not found")
+        XCTAssertTrue(apply.contains { $0.text.contains("try await applyViaPersistentBridge(") },
+                      "apply(_:) must send through the acknowledged persistent request")
+    }
+}
+
+/// P2-4b (F-26): DevLocationBridge's own one-shot Python subprocess path (`runPython`, its
+/// command-structure validator, its output-size constants and the Python-path test hook)
+/// had no production caller after P2-3/P2-4, and AppState's "held subprocess exited" loss
+/// branch had no producer. They stay gone. The live subprocess paths (DeviceManager,
+/// TunneldManager, the bounded runner) and the generic termination handling remain.
+final class DeadSubprocessPathTests: XCTestCase {
+    private static let root = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+
+    /// The non-comment lines of one repository file, trimmed.
+    private func productionLines(_ relativePath: String) throws -> [String] {
+        try String(contentsOf: Self.root.appendingPathComponent(relativePath), encoding: .utf8)
+            .components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.hasPrefix("//") }
+    }
+
+    private func hits(_ patterns: [String], in lines: [String]) -> [String] {
+        lines.filter { line in patterns.contains { line.range(of: $0, options: .regularExpression) != nil } }
+    }
+
+    private static let retiredTypes = [
+        #"\bSubprocessCommandValidator\b"#, #"\bCommandValidationError\b"#, #"\bSubprocessSecurityError\b"#
+    ]
+
+    func testDevLocationBridgeRunsNoSubprocessOfItsOwn() throws {
+        let bridge = try productionLines("PathChanger/Device/DevLocationBridge.swift")
+        let retired = Self.retiredTypes + [
+            #"func runPython\("#, #"\brunPythonForTesting\b"#, #"\bBoundedProcessRunner\b"#,
+            #"\bmaxOutputSize\b"#, #"\bminOutputSize\b"#, #"\bmaxOutputSizeLimit\b"#,
+            #"\bpythonExecutablePath\b"#, #"\bpython3Path\b"#
+        ]
+        XCTAssertEqual(hits(retired, in: bridge), [], "DevLocationBridge has its own subprocess path again")
+        XCTAssertFalse(hits([#"PersistentLocationBridge\.shared\."#], in: bridge).isEmpty,
+                       "the managed-helper path is missing")
+    }
+
+    func testNoProductionFileUsesTheRetiredValidatorTypes() throws {
+        let enumerator = try XCTUnwrap(FileManager.default.enumerator(
+            at: Self.root.appendingPathComponent("PathChanger"), includingPropertiesForKeys: nil
+        ))
+        var found: [String] = []
+        for case let url as URL in enumerator where ["swift", "md"].contains(url.pathExtension) {
+            let relative = String(url.path.dropFirst(Self.root.path.count + 1))
+            found += try hits(Self.retiredTypes, in: productionLines(relative)).map { "\(relative): \($0)" }
+        }
+        XCTAssertEqual(found, [], "a retired subprocess validator type is back")
+        let deviceManager = try productionLines("PathChanger/Device/DeviceManager.swift")
+        XCTAssertFalse(hits([#"func runPython\(arguments"#], in: deviceManager).isEmpty,
+                       "the live DeviceManager subprocess path is missing")
+        let tunnel = try productionLines("PathChanger/Device/TunneldManager.swift")
+        XCTAssertFalse(hits([#"static let maxOutputSize"#], in: tunnel).isEmpty,
+                       "the live TunneldManager output limit is missing")
+    }
+
+    func testAppStateHasNoHeldSubprocessLossPath() throws {
+        let app = try productionLines("PathChanger/PathChangerApp.swift")
+        XCTAssertEqual(hits([#"\bheldSubprocessSource\b"#, #"\bheldProcessExited\b"#], in: app), [],
+                       "AppState has a held-subprocess loss path again")
+        let coordinator = try productionLines("PathChanger/Core/StateManagers/LocationSessionCoordinator.swift")
+        XCTAssertEqual(hits([#"\bheldProcessExited\b"#], in: coordinator), [],
+                       "the held-subprocess loss event is back")
+        XCTAssertFalse(hits([#"bridgeTerminated\(exitCode: exitCode\)"#], in: app).isEmpty,
+                       "the generic bridge-termination handling is missing")
+    }
+
+    /// P2-4c: nothing produced `LocationInjectionError.timeout` or `.outputSizeExceeded`
+    /// once the bridge's own subprocess path was removed (P2-4b); the cases were removed.
+    func testLocationInjectionErrorDeclaresNoRetiredCases() throws {
+        let bridge = try productionLines("PathChanger/Device/DevLocationBridge.swift")
+        XCTAssertEqual(hits([#"^case timeout$"#, #"^case outputSizeExceeded$"#], in: bridge), [],
+                       "a retired LocationInjectionError case is back")
+        XCTAssertFalse(hits([#"^case endpointUnreachable$"#], in: bridge).isEmpty,
+                       "the LocationInjectionError declaration is missing")
+    }
+
+    func testNoProductionCodeUsesTheRetiredLocationInjectionErrorCases() throws {
+        let enumerator = try XCTUnwrap(FileManager.default.enumerator(
+            at: Self.root.appendingPathComponent("PathChanger"), includingPropertiesForKeys: nil
+        ))
+        var found: [String] = []
+        for case let url as URL in enumerator where url.pathExtension == "swift" {
+            let relative = String(url.path.dropFirst(Self.root.path.count + 1))
+            found += try hits([#"\.outputSizeExceeded\b"#, #"LocationInjectionError\.timeout\b"#],
+                              in: productionLines(relative)).map { "\(relative): \($0)" }
+        }
+        XCTAssertEqual(found, [], "a retired LocationInjectionError case is used again")
+    }
+}
+
+/// P2-5: `FakeLocationInjector.failNextApplication(code:)` throws `FakeError.applicationFailed`,
+/// which the coordinator treats as a one-off failure, never a connection loss. A test must not
+/// label that failure with text the bridge classifies as a connection loss ("No route to host");
+/// a connection loss is modelled with `failNextApplication(with: LocationInjectionError…)`.
+final class HonestFailureFixtureTests: XCTestCase {
+    private static let tests = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+
+    func testNoRouteToHostIsAConnectionLossForTheBridge() {
+        XCTAssertEqual(DevLocationBridge.classifyProviderOutput("No route to host")?.isConnectionLoss, true)
+    }
+
+    func testGenericFailureCodesAreNotConnectionLossText() throws {
+        let call = try NSRegularExpression(pattern: #"failNextApplication\(code:\s*"([^"]*)"\)"#)
+        let enumerator = try XCTUnwrap(FileManager.default.enumerator(at: Self.tests, includingPropertiesForKeys: nil))
+        var mislabelled: [String] = []
+        var checked = 0
+        for case let url as URL in enumerator where url.pathExtension == "swift" {
+            let text = try String(contentsOf: url, encoding: .utf8)
+            for match in call.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+                guard let range = Range(match.range(at: 1), in: text) else { continue }
+                let code = String(text[range])
+                checked += 1
+                if DevLocationBridge.classifyProviderOutput(code)?.isConnectionLoss == true {
+                    mislabelled.append("\(url.lastPathComponent): \(code)")
+                }
+            }
+        }
+        XCTAssertGreaterThan(checked, 0, "no failNextApplication(code:) call was found; the scan is broken")
+        XCTAssertEqual(mislabelled, [], "a generic fake failure is labelled as a connection loss")
+    }
+
+    func testTheNamedGenericFailureCodeIsNotConnectionLossText() {
+        XCTAssertNotEqual(
+            DevLocationBridge.classifyProviderOutput(FakeLocationInjector.genericFailureCode)?.isConnectionLoss, true,
+            "FakeLocationInjector.genericFailureCode reads as a connection loss"
+        )
     }
 }

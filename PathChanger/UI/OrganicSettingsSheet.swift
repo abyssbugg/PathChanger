@@ -7,15 +7,32 @@
 
 import SwiftUI
 
+/// Whether Forget may clear the selected iPhone. Forgetting while the tunnel is live —
+/// running, starting, waiting for the device, or auto-reconnecting — or while a
+/// location is still held would strand the session on a device the GUI no longer names,
+/// so the action stays disabled with the reason until the session is stopped (F-15.2).
+enum ForgetDeviceAvailability {
+    static func disabledReason(
+        tunnelRunning: Bool, tunnelStarting: Bool, waitingForDevice: Bool,
+        autoReconnecting: Bool, locationHeld: Bool
+    ) -> String? {
+        if locationHeld {
+            return "Clear the held location before forgetting this iPhone"
+        }
+        if tunnelRunning || tunnelStarting || waitingForDevice || autoReconnecting {
+            return "Stop the tunnel before forgetting this iPhone"
+        }
+        return nil
+    }
+}
+
 struct OrganicSettingsSheet: View {
     @EnvironmentObject var appState: AppState
     @EnvironmentObject var tunneldManager: TunneldManager
     @ObservedObject private var favorites = LocationFavoritesManager.shared
     @Binding var isPresented: Bool
-    @Binding var appearanceRaw: String
 
     @AppStorage("showCoordinatesOnMap") private var showCoordinatesOnMap: Bool = true
-    @AppStorage("autoReconnectDevice") private var autoReconnect: Bool = true
     @AppStorage("keepLocationCentered") private var keepCentered: Bool = true
     @AppStorage("unitsMetric") private var unitsMetric: Bool = true
     // The map preferences (owner decision 2026-11-07): the same keys and defaults the map
@@ -24,6 +41,10 @@ struct OrganicSettingsSheet: View {
     @AppStorage(MapLayerConfiguration.elevationKey) private var mapElevation3D: Bool = false
     @AppStorage(MapLayerConfiguration.trafficKey) private var mapShowsTraffic: Bool = false
     @AppStorage(MapLayerConfiguration.placesKey) private var mapShowsPlaces: Bool = true
+    // The sections moved from the removed Settings window (UX-4) read these.
+    @ObservedObject var appSettings = AppSettings.shared
+    @State var confirmTunnelStop = false
+    @State var showDiagnostics = false
 
     // MARK: Placement
 
@@ -65,18 +86,20 @@ struct OrganicSettingsSheet: View {
             header
             Rectangle().fill(Organic.neutral300).frame(height: 1)
             ContentHuggingLayout {
-                ScrollView {
+                PersistentScrollView {
                     VStack(alignment: .leading, spacing: 22) {
-                        appearanceSection
                         connectionSection
                         movementSection
                         mapSection
                         savedDataSection
-                        moreSettings
+                        tunnelSection
+                        advancedSection
+                        shortcutsSection
+                        troubleshootingSection
+                        aboutSection
                     }
                     .padding(20)
                 }
-                .scrollBounceBehavior(.basedOnSize)
             }
         }
         .background(
@@ -92,6 +115,7 @@ struct OrganicSettingsSheet: View {
         .accessibilityAddTraits(.isModal)
         .accessibilityLabel("Settings")
         .accessibilityIdentifier("settings.panel")
+        .recordsMapOverlayFrame("settingsPanel")
     }
 
     private var header: some View {
@@ -125,30 +149,23 @@ struct OrganicSettingsSheet: View {
 
     // MARK: Sections
 
-    private var appearanceSection: some View {
-        section("Appearance") {
-            row("Theme", "Light or dark, for the window and the map") {
-                OrganicSegmented(
-                    options: OrganicAppearance.allCases,
-                    selection: selectedAppearance,
-                    title: { $0 == .light ? "Light" : "Dark" },
-                    icon: { $0 == .light ? "sun.max" : "moon" },
-                    onSelect: { appearanceRaw = $0.rawValue }
-                )
-                .fixedSize()
-            }
-        }
-    }
-
     private var connectionSection: some View {
         section(
             "Connection",
             footnote: "Location changes become active only after the device acknowledges them."
         ) {
-            row("iPhone", appState.selectedDevice.map { "\($0.displayName) · iOS \($0.iosVersion)" } ?? "None selected") {
+            row("iPhone", OrganicDeviceChromeText.settingsSummary(appState.selectedDevice)) {
+                let forgetBlocked = ForgetDeviceAvailability.disabledReason(
+                    tunnelRunning: tunneldManager.isRunning,
+                    tunnelStarting: tunneldManager.isStarting,
+                    waitingForDevice: tunneldManager.isWaitingForDevice,
+                    autoReconnecting: appState.isTunnelAutoReconnecting,
+                    locationHeld: appState.requiresLocationQuitDecision
+                )
                 Button("Forget") { appState.selectedDevice = nil }
                     .buttonStyle(OrganicOutlineButtonStyle(tone: .accent))
-                    .disabled(appState.selectedDevice == nil)
+                    .disabled(appState.selectedDevice == nil || forgetBlocked != nil)
+                    .help(forgetBlocked ?? "Remove this iPhone from the selection")
             }
             divider
             SettingsConnectionChoiceRow(
@@ -168,8 +185,6 @@ struct OrganicSettingsSheet: View {
                 )
                 .fixedSize()
             }
-            divider
-            toggleRow("Reconnect automatically", "Re-handshake when the device or transport switches", $autoReconnect)
         }
     }
 
@@ -264,29 +279,14 @@ struct OrganicSettingsSheet: View {
         }
     }
 
-    /// The tunnel mode, diagnostics and the rest live in the app's Settings window.
-    private var moreSettings: some View {
-        HStack(spacing: 10) {
-            Text("Tunnel mode, diagnostics and keyboard shortcuts are in the Settings window.")
-                .font(Organic.body(11.5))
-                .foregroundStyle(Organic.neutral600)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 8)
-            SettingsLink {
-                Text("Open Settings window…")
-            }
-            .buttonStyle(OrganicOutlineButtonStyle(tone: .neutral))
-        }
-    }
-
     // MARK: Building blocks
 
-    private var divider: some View {
+    var divider: some View {
         Rectangle().fill(Organic.neutral300).frame(height: 1).padding(.leading, 14).accessibilityHidden(true)
     }
 
     /// A titled group of rows on one panel, with an optional note under it.
-    private func section(_ title: String, footnote: String? = nil, @ViewBuilder content: () -> some View) -> some View {
+    func section(_ title: String, footnote: String? = nil, @ViewBuilder content: () -> some View) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title)
                 .font(Organic.body(13, weight: .bold))
@@ -305,13 +305,13 @@ struct OrganicSettingsSheet: View {
             if let footnote {
                 Label(footnote, systemImage: "checkmark.shield")
                     .font(Organic.body(11.5))
-                    .foregroundStyle(Organic.neutral600)
+                    .foregroundStyle(Organic.neutral700)
                     .padding(.horizontal, 4)
             }
         }
     }
 
-    private func row(_ title: String, _ subtitle: String?, @ViewBuilder trailing: () -> some View) -> some View {
+    func row(_ title: String, _ subtitle: String?, @ViewBuilder trailing: () -> some View) -> some View {
         HStack(spacing: 14) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
@@ -320,7 +320,7 @@ struct OrganicSettingsSheet: View {
                 if let subtitle {
                     Text(subtitle)
                         .font(Organic.body(11))
-                        .foregroundStyle(Organic.neutral600)
+                        .foregroundStyle(Organic.neutral700)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -354,10 +354,6 @@ struct OrganicSettingsSheet: View {
                 .buttonStyle(OrganicOutlineButtonStyle(tone: tone))
                 .accessibilityLabel("\(actionLabel) \(title.lowercased())")
         }
-    }
-
-    private var selectedAppearance: OrganicAppearance {
-        OrganicAppearance.persisted(appearanceRaw)
     }
 
     private var historyDetail: String {
@@ -406,7 +402,7 @@ struct MapFollowStatusRow: View {
             Spacer(minLength: 8)
             Text(text)
                 .font(Organic.body(12))
-                .foregroundStyle(status.mode == .following ? Organic.sage600 : Organic.neutral600)
+                .foregroundStyle(status.mode == .following ? Organic.sage700 : Organic.neutral700)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)

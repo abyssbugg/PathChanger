@@ -1,222 +1,79 @@
-# Tunnel Mode Selection Guide
+# Connection and Transport Guide
 
-PathChanger supports four tunnel modes for connecting to iOS devices. This guide helps you choose the right mode for your use case.
+How PathChanger connects to iOS devices and which settings to use.
 
-## Quick Reference
+> **Status note (2026-11, production remediation):** this document was rewritten
+> for the remediated state. Earlier revisions described Auto/USB/WiFi/**Daemon**
+> tunnel modes and a privileged `tunneld` service — all removed. The product now
+> has exactly two user-facing connection choices and one unprivileged managed
+> helper. See `PRODUCT_REQUIREMENTS.md` §7 for the binding contract.
 
-| Mode | Connection | Best For | Speed | Reliability |
-|------|------------|----------|-------|-------------|
-| **Auto** | Automatic | General use | ⭐⭐⭐ | ⭐⭐⭐⭐ |
-| **USB** | Lightning/USB-C | Development | ⭐⭐⭐⭐ | ⭐⭐⭐⭐⭐ |
-| **WiFi** | Same network | Untethered use | ⭐⭐ | ⭐⭐⭐ |
-| **Daemon** | Background service | Always-on | ⭐⭐⭐ | ⭐⭐⭐⭐ |
+## Preferred Connection (the only user choice)
 
-## Mode Details
+Settings offer exactly two options:
 
-### Auto Mode (Recommended)
+| Preferred Connection | Best for | Notes |
+|---|---|---|
+| **Wi-Fi** (default) | Untethered use, walking/running routes | Phone must stay unlocked, awake, and on the same network; prepare once over USB (below) |
+| **USB** | Maximum reliability, development | Cable required; survives nothing the cable doesn't |
 
-**Description:** Automatically selects the best available mode based on device connectivity.
+Auto, Random, and Background Daemon are **not** user choices anymore. Saved settings from earlier builds migrate once (`ConnectionSettingsMigration`, rules in `PRODUCT_REQUIREMENTS.md` §7.5).
 
-**Requirements:**
-- No additional setup required
-- Works with USB or WiFi connections
+The **Preferred Connection** is a saved preference, separate from the **active connection** actually carrying the session. During recovery PathChanger may carry the session over the other transport, but it never rewrites the preference and always reports the transport actually in use.
 
-**When to use:**
-- First-time users
-- General testing and development
-- When you want "just works" behavior
+## Transport vs. DVT channel
 
-**Behavior:**
-1. Checks for USB-connected devices first
-2. Falls back to WiFi discovery if no USB device
-3. Automatically reconnects on connection loss
+Two different facts are tracked independently:
 
----
+- **Physical transport** — how the phone is reached: USB (lockdown) or Wi-Fi (a "Network" device through usbmux / RemotePairing Bonjour).
+- **DVT service channel** — how the location service is actually reached: direct lockdown, explicit RSD, native RSD, or userspace RSD. Normal use applies the hybrid capability policy; strict diagnostics never silently substitute a requested channel.
 
-### USB Mode
+A phone being *visible* never proves an injection channel exists — the GUI reports these as separate dimensions.
 
-**Description:** Direct connection via Lightning or USB-C cable.
+## The managed helper (no daemon, no admin)
 
-**Requirements:**
-- iOS device connected via cable
-- Device trusted on Mac
-- Developer Mode enabled on iOS 16+
+All device connections are owned by PathChanger's managed location helper — an unprivileged Python process the app starts and supervises. There is no background `tunneld` service, no privileged tunnel start, and the app never asks for your password. Stopping everything PathChanger started is a normal, supported operation.
 
-**When to use:**
-- Maximum reliability needed
-- Low-latency simulation (gaming, AR)
-- Development and testing
-- When WiFi is unstable or unavailable
+## Wi-Fi preparation (one-time, over USB)
 
-**Pros:**
-- Fastest and most reliable
-- Works offline
-- No network configuration
+1. Connect the phone by cable and trust this Mac.
+2. Select the device and run **Prepare for Wi-Fi**.
+3. The phone is paired for wireless connections; afterwards the cable can stay unplugged.
 
-**Cons:**
-- Device must be tethered
-- Cable limits mobility
+Wi-Fi pairing records are matched by the phone's `peer_alt_irk`; iOS refuses to create a RemotePairing pairing over Wi-Fi itself, so the one-time cable step is required.
 
-**Troubleshooting:**
-- Verify cable is working (try charging)
-- Check `System Settings > Privacy & Security > Developer Mode`
-- Re-trust the Mac if prompted
+## Recovery and failover
 
----
+- A lost connection stops movement, preserves the desired coordinate, and reports reconnecting/uncertain — never false "active".
+- Current implementation: the helper auto-reconnects in helper modes whether or not a location is held, with bounded backoff (5→30 s), never stops a live tunnel, stays cancelable, and a RemotePairing advert can wake it sooner.
+- Approved next step (design r5, `docs/superpowers/specs/2026-11-07-part-c-transport-recovery-design.md`): recovery retries the **Preferred Connection** first within a bounded burst/budget policy, then the alternate transport; failover counts only after the new channel acknowledges reapplication. Its stages merge incrementally — check `AGENTS.md` open items for what is live before relying on any specific behavior.
 
-### WiFi Mode
+## Known limitations (honest status)
 
-**Description:** Wireless connection over local network.
+- **Wi-Fi discovery visibility is unstable in bursts.** Device-acceptance gates G1–G3 are **not passed**; the owner accepted Stage 2 closeout with this real-device limitation documented (decision 2026-11-23). Observed: the phone can flicker in and out of usbmux visibility for seconds at a time; a cross-band (2.4 GHz vs 5 GHz) cause is a hypothesis, not confirmed.
+- An idle, locked, or off-network phone drops out of discovery — keep it unlocked and awake for Wi-Fi sessions.
+- The macOS Local Network permission prompt/denial path for in-app Bonjour browsing has not been fully verified on hardware.
 
-**Requirements:**
-- iOS device and Mac on same network
-- WiFi must allow device discovery (no AP isolation)
-- Device previously paired via USB
-
-**When to use:**
-- Untethered device testing
-- Multiple device testing
-- Physical mobility needed
-
-**Pros:**
-- No cable required
-- Free movement with device
-- Multiple devices simultaneously
-
-**Cons:**
-- Higher latency than USB
-- Network-dependent reliability
-- Initial USB pairing required
-
-**Troubleshooting:**
-- Verify both devices on same network
-- Check router for AP isolation settings
-- Pair device via USB first, then disconnect
-- Try `killall usbmuxd` and retry
-
----
-
-### Daemon Mode
-
-**Description:** Runs tunneld as a background service for persistent connections.
-
-**Requirements:**
-- Administrator privileges (first launch)
-- pymobiledevice3 installed
-
-**When to use:**
-- Long-running simulations
-- Server/automation scenarios
-- Multiple app sessions
-- Background location simulation
-
-**Pros:**
-- Survives app restarts
-- Shared between multiple apps
-- Persistent connection
-
-**Cons:**
-- Requires admin privileges to start
-- Uses system resources continuously
-- Must be manually stopped
-
-**Troubleshooting:**
-- Check `ps aux | grep tunneld` for running process
-- View logs at `~/Library/Logs/PathChanger/tunneld.log`
-- Kill orphan processes: `pkill -f pymobiledevice3`
-
----
-
-## Comparison Matrix
-
-### By Reliability
-
-| Scenario | Recommended Mode |
-|----------|-----------------|
-| Demo/presentation | USB |
-| QA testing | Auto |
-| Long-duration test | Daemon |
-| Multi-device test | WiFi |
-
-### By Latency
-
-| Requirement | Mode | Expected Latency |
-|-------------|------|------------------|
-| Real-time | USB | <50ms |
-| Interactive | Auto/Daemon | 50-150ms |
-| Background | WiFi | 100-300ms |
-
-### By Setup Complexity
-
-| Mode | Setup Steps |
-|------|-------------|
-| USB | 1. Connect cable |
-| Auto | 0. Just launch |
-| WiFi | 1. USB pair → 2. Disconnect → 3. Same network |
-| Daemon | 1. Launch → 2. Enter admin password |
-
----
-
-## Common Issues
+## Troubleshooting
 
 ### "No devices found"
 
-1. **USB Mode:**
-   - Check cable connection
-   - Trust Mac on device (unlock device)
-   - Enable Developer Mode in Settings
+- **USB:** check the cable (must carry data), unlock the phone, re-trust the Mac, confirm Developer Mode is on.
+- **Wi-Fi:** confirm same network, no client isolation on the router, and that Prepare for Wi-Fi ran successfully over USB first.
 
-2. **WiFi Mode:**
-   - Verify same network
-   - USB-pair device first
-   - Check firewall settings
+### "Connection lost" / repeated reconnecting
 
-3. **Daemon Mode:**
-   - Ensure daemon started successfully
-   - Check for port conflicts on 49151
+- Check phone state first: unlocked, awake, same network, screen not auto-locked.
+- Look at Diagnostics for which transport and DVT channel are in use.
+- If the phone is paired but invisible, try Prepare for Wi-Fi again over USB.
 
-### "Tunnel connection failed"
+### What NOT to do
 
-- Restart PathChanger
-- Kill existing tunnel processes
-- Update pymobiledevice3: `pip3 install -U pymobiledevice3`
-
-### "Permission denied"
-
-- Daemon mode requires admin privileges
-- Check macOS Privacy settings for Terminal/app
-
----
-
-## Performance Tips
-
-1. **For lowest latency:** Use USB mode
-2. **For battery efficiency:** Daemon mode (one process for all)
-3. **For debugging:** USB mode with Console.app monitoring
-4. **For testing:** Auto mode with multiple retry enabled
-
----
-
-## Technical Details
-
-### Port Usage
-
-| Port | Purpose |
-|------|---------|
-| 49151 | Tunneld HTTP API |
-| 49152+ | Individual device tunnels |
-| 62078 | Lockdown service |
-
-### Process Names
-
-- `pymobiledevice3` - Main tunnel process
-- `tunneld` - Daemon mode service
-- `usbmuxd` - USB multiplexer (system)
-
----
+- Do not run `killall usbmuxd`, `pkill -f pymobiledevice3`, or any `sudo`/`launchctl` cleanup — these kill system or managed processes other apps may depend on, and PathChanger needs no elevated commands.
+- Do not `pip install` pymobiledevice3 into system Python — the app manages its own runtime; use the dependency check's **Install in PathChanger** if the runtime is broken.
 
 ## See Also
 
-- [Troubleshooting Guide](../README.md#troubleshooting)
-- [Security Verification](03_SECURITY_VERIFICATION_CHECKLIST.md)
-- [Performance Baseline](04_PERFORMANCE_BASELINE.md)
+- `PRODUCT_REQUIREMENTS.md` §7 — binding transport/recovery contract
+- `03_SECURITY_VERIFICATION_CHECKLIST.md` — security review
+- `04_PERFORMANCE_BASELINE.md` — measurement template (historical numbers; re-measure on the release candidate)

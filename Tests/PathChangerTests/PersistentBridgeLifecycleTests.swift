@@ -19,84 +19,10 @@ final class PersistentBridgeLifecycleTests: XCTestCase {
         XCTAssertNoThrow(try gate.begin(requestID: second, generation: 8))
     }
 
-    func testReadinessRequiresReadyProtocolMessage() {
-        var gate = PersistentBridgeReadinessGate()
-        XCTAssertFalse(gate.consume(ready: false))
-        XCTAssertFalse(gate.isReady)
-        XCTAssertTrue(gate.consume(ready: true))
-        XCTAssertTrue(gate.isReady)
-    }
-
-    func testTerminationEventsAreOrderedExactlyOnce() {
-        let session = LocationSessionIdentity(
-            stableDeviceID: "persistent-device",
-            transport: .wifi,
-            endpointClass: .remoteServiceDiscovery,
-            generation: 4
-        )
-        var events = PersistentBridgeTerminationEvents()
-
-        XCTAssertEqual(
-            events.consume(exitCode: 9, intentional: false, session: session),
-            [.processTerminated(exitCode: 9), .sessionLost(session, reason: "unexpected process exit")]
-        )
-        XCTAssertTrue(events.consume(exitCode: 9, intentional: false, session: session).isEmpty)
-
-        var intentional = PersistentBridgeTerminationEvents()
-        XCTAssertEqual(
-            intentional.consume(exitCode: 0, intentional: true, session: session),
-            [.processTerminated(exitCode: 0), .sessionLost(session, reason: "intentional stop")]
-        )
-    }
-
-    func testEventHubPublishesTerminationThenSessionLoss() async {
-        let session = LocationSessionIdentity(
-            stableDeviceID: "stream-device",
-            transport: .usb,
-            endpointClass: .direct,
-            generation: 2
-        )
-        let expected: [LocationBridgeEvent] = [
-            .processTerminated(exitCode: 7),
-            .sessionLost(session, reason: "unexpected process exit")
-        ]
-        let hub = PersistentBridgeEventHub()
-        let stream = hub.stream()
-        let collected = Task { () -> [LocationBridgeEvent] in
-            var result: [LocationBridgeEvent] = []
-            for await event in stream {
-                result.append(event)
-                if result.count == expected.count { break }
-            }
-            return result
-        }
-
-        hub.publish(expected)
-        let values = await collected.value
-        XCTAssertEqual(values, expected)
-    }
-
-    func testAnIntentionalStopReportsAnIntentionalSessionLoss() {
-        let session = LocationSessionIdentity(
-            stableDeviceID: "intent-device",
-            transport: .usb,
-            endpointClass: .direct,
-            generation: 5
-        )
-        var events = PersistentBridgeTerminationEvents()
-        let intentionalStop = events.consume(exitCode: 0, intentional: true, session: session)
-        XCTAssertTrue(intentionalStop.contains { event in
-            if case .sessionLost(_, reason: let reason) = event {
-                return reason == "intentional stop"
-            }
-            return false
-        })
-    }
-
     // MARK: - The live wait, termination and relaunch path (managed helper socket)
     //
     // The bridge talks to the managed helper over its authenticated socket; the old stdio
-    // cleanup()/waitForReady() path has no callers. These tests drive the real bridge and
+    // cleanup()/waitForReady() path was removed (P2-4). These tests drive the real bridge and
     // controller against a local fake helper (no device, no tunnel): a command waiting for
     // the slot is cancelled, the helper dies under the command in flight, and the next
     // start launches a new helper that answers.
@@ -219,9 +145,7 @@ final class PersistentBridgeLifecycleTests: XCTestCase {
     }
 
     private func makeFakeHelper(_ label: String) throws -> FakeHelper {
-        guard FileManager.default.isExecutableFile(atPath: PythonPathResolver.managedPythonPath) else {
-            throw XCTSkip("Managed Python runtime is unavailable")
-        }
+        try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         // A short /private/tmp path: a Unix socket path is limited to 104 bytes.
         let root = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
             .appendingPathComponent("pathchanger-\(label)-\(UUID().uuidString.prefix(8))")
@@ -354,5 +278,213 @@ final class PersistentBridgeLifecycleTests: XCTestCase {
         XCTAssertTrue(source.contains("connect_read_pipe"))
         XCTAssertTrue(source.contains("return_when=asyncio.FIRST_COMPLETED"))
         XCTAssertTrue(source.contains("read_task.cancel()"))
+    }
+}
+
+/// P2-1 follow-up: the app deletes a dead helper's helper.json only under the same
+/// helper.json.lock the helper's writers take, re-checking the record under the lock, so
+/// a successor's publish can never land between the check and the delete.
+@MainActor
+final class HelperRecordLockTests: XCTestCase {
+    private final class LockProbingFileManager: FileManager {
+        var lockPath = ""
+        private(set) var removalsUnderLock: [String: Bool] = [:]
+
+        override func removeItem(at url: URL) throws {
+            removalsUnderLock[url.lastPathComponent] = Self.lockIsHeld(lockPath)
+            try super.removeItem(at: url)
+        }
+
+        static func lockIsHeld(_ path: String) -> Bool {
+            let descriptor = open(path, O_RDWR | O_CREAT | O_NOFOLLOW, 0o600)
+            guard descriptor >= 0 else { return false }
+            defer { close(descriptor) }
+            if flock(descriptor, LOCK_EX | LOCK_NB) == 0 {
+                flock(descriptor, LOCK_UN)
+                return false
+            }
+            return errno == EWOULDBLOCK
+        }
+    }
+
+    private var root: URL!
+
+    override func setUp() async throws {
+        root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pathchanger-record-lock-\(UUID().uuidString.prefix(8))")
+    }
+
+    override func tearDown() async throws {
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    private func makeController(_ fileManager: FileManager = .default) throws
+        -> (ManagedLocationHelperController, ManagedLocationHelperPaths) {
+        let paths = ManagedLocationHelperPaths(baseDirectory: root)
+        _ = try paths.prepare()
+        let controller = ManagedLocationHelperController(
+            paths: paths, pythonPath: "/usr/bin/false", bridgePath: "/dev/null", fileManager: fileManager
+        )
+        return (controller, paths)
+    }
+
+    private func deadPID() throws -> Int32 {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+        try process.run()
+        process.waitUntilExit()
+        return process.processIdentifier
+    }
+
+    @discardableResult
+    private func writeRecord(_ paths: ManagedLocationHelperPaths, pid: Int32) throws -> ManagedLocationHelperRecord {
+        let record = ManagedLocationHelperRecord(
+            protocolVersion: 1, helperID: UUID(), pid: pid, socketPath: paths.socketURL.path,
+            pythonPath: "/usr/bin/false", pythonSHA256: "0", bridgePath: "/dev/null", bridgeSHA256: "0",
+            tokenSHA256: "0", activeSessions: []
+        )
+        try JSONEncoder().encode(record).write(to: paths.recordURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: paths.recordURL.path)
+        return record
+    }
+
+    func testRemovingADeadHelpersRecordHoldsTheRecordLock() throws {
+        let fileManager = LockProbingFileManager()
+        let (controller, paths) = try makeController(fileManager)
+        fileManager.lockPath = paths.recordURL.path + ".lock"
+        let stale = try writeRecord(paths, pid: try deadPID())
+
+        try controller.removeStaleArtifacts(ifRecordStillNames: stale)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: paths.recordURL.path), "the dead helper's record stayed")
+        XCTAssertEqual(fileManager.removalsUnderLock["helper.json"], true, "helper.json was deleted without the record lock")
+    }
+
+    func testASocketWithNoRecordIsNeverDeleted() throws {
+        let (_, paths) = try makeController()
+        // A successor that has bound but whose record this cleanup cannot see is not
+        // a dead helper's: with no record naming anyone, nothing is deleted.
+        try Data().write(to: paths.socketURL)
+
+        try ManagedLocationHelperController.removeArtifactsUnderRecordLock(
+            paths: paths, fileManager: .default
+        ) { _ in true }
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: paths.socketURL.path), "a socket with no record was deleted")
+    }
+
+    func testTheSocketIsDeletedUnderTheLockOnlyWithTheRecordThatNamesIt() throws {
+        let fileManager = LockProbingFileManager()
+        let (controller, paths) = try makeController(fileManager)
+        fileManager.lockPath = paths.recordURL.path + ".lock"
+        let stale = try writeRecord(paths, pid: try deadPID())
+        try Data().write(to: paths.socketURL)
+
+        try controller.removeStaleArtifacts(ifRecordStillNames: stale)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: paths.socketURL.path), "the dead helper's socket stayed")
+        XCTAssertEqual(fileManager.removalsUnderLock[paths.socketURL.lastPathComponent], true,
+                       "the socket was deleted without the record lock")
+    }
+
+    func testASuccessorsRecordIsNeverRemoved() throws {
+        let (controller, paths) = try makeController()
+        let stale = try writeRecord(paths, pid: try deadPID())
+        let successor = try writeRecord(paths, pid: getpid())
+
+        try controller.removeStaleArtifacts(ifRecordStillNames: stale)
+
+        XCTAssertEqual(try controller.currentRecord(), successor, "a successor's record was removed")
+    }
+
+    func testTheRecordLockNeverFollowsASymlink() throws {
+        let (controller, paths) = try makeController()
+        let stale = try writeRecord(paths, pid: try deadPID())
+        let target = root.appendingPathComponent("lock-target")
+        try Data("keep".utf8).write(to: target)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: target.path)
+        try FileManager.default.createSymbolicLink(
+            atPath: paths.recordURL.path + ".lock", withDestinationPath: target.path
+        )
+
+        XCTAssertThrowsError(try controller.removeStaleArtifacts(ifRecordStillNames: stale))
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: paths.recordURL.path), "deleted through a symlinked lock")
+        XCTAssertEqual(try String(contentsOf: target, encoding: .utf8), "keep")
+    }
+
+    /// Every delete of the record goes through the one function that holds the lock.
+    func testTheRecordIsDeletedOnlyInsideTheLockedRemoval() throws {
+        let source = try String(
+            contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+                .deletingLastPathComponent().appendingPathComponent("PathChanger/Device/PersistentLocationBridge.swift"),
+            encoding: .utf8
+        )
+        let deletion = "removeItem(at: paths.recordURL)"
+        XCTAssertEqual(source.components(separatedBy: deletion).count - 1, 1, "helper.json is deleted in more than one place")
+        guard let deletionRange = source.range(of: deletion),
+              let functionRange = source.range(of: "func ", options: .backwards, range: source.startIndex..<deletionRange.lowerBound) else {
+            return XCTFail("no helper.json deletion found")
+        }
+        let signature = source[functionRange.lowerBound...].prefix(while: { $0 != "(" })
+        XCTAssertEqual(signature, "func removeArtifactsUnderRecordLock", "helper.json is deleted outside the locked removal")
+        XCTAssertTrue(source.contains("try HelperRecordLock.withLock(recordURL: paths.recordURL)"), "the removal does not take the record lock")
+    }
+}
+
+/// P2-4 (R-16, F-26): the stdio-pipe bridge machinery, its unused event surface and the
+/// legacy subprocess Clear/availability paths had no production caller. They stay gone:
+/// the managed helper socket (`sendCommandSerialized`) and `AppState.clearLocation` are
+/// the live paths, and both must still be present.
+final class DeadBridgeMachineryTests: XCTestCase {
+    /// The non-comment lines of one production file, trimmed.
+    private func productionLines(_ relativePath: String) throws -> [String] {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        return try String(contentsOf: root.appendingPathComponent(relativePath), encoding: .utf8)
+            .components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.hasPrefix("//") }
+    }
+
+    private func hits(_ patterns: [String], in lines: [String]) -> [String] {
+        lines.filter { line in patterns.contains { line.range(of: $0, options: .regularExpression) != nil } }
+    }
+
+    func testThePersistentBridgeHasNoStdioProcessMachinery() throws {
+        let bridge = try productionLines("PathChanger/Device/PersistentLocationBridge.swift")
+        let retired = [
+            #"private var process: Process"#, #"\bstdinPipe\b"#, #"\bstdoutPipe\b"#, #"\bstderrPipe\b"#,
+            #"\bresponseBuffer\b"#, #"\bpendingContinuation\b"#, #"\btimeoutTask\b"#,
+            #"\breadyContinuation\b"#, #"\breadyTimeoutTask\b"#, #"\bisIntentionalStop\b"#,
+            #"func waitForReady\("#, #"func handleOutput\("#, #"func handleTermination\("#, #"func cleanup\(\)"#,
+            #"PersistentBridgeReadinessGate"#, #"PersistentBridgeTerminationEvents"#, #"mutating func cancel\(\)"#
+        ]
+        XCTAssertEqual(hits(retired, in: bridge), [], "the dead stdio bridge machinery is back")
+        XCTAssertFalse(hits([#"requestGate\.begin\("#], in: bridge).isEmpty, "the live socket request gate is missing")
+    }
+
+    func testThePersistentBridgeHasNoUnusedEventSurface() throws {
+        let bridge = try productionLines("PathChanger/Device/PersistentLocationBridge.swift")
+        let retired = [#"func events\(\)"#, #"func emit\("#, #"\beventHub\b"#, #"PersistentBridgeEventHub"#]
+        XCTAssertEqual(hits(retired, in: bridge), [], "the bridge exposes an event stream nothing publishes to")
+    }
+
+    func testTheLegacySubprocessClearAndAvailabilityPathsAreGone() throws {
+        let bridge = try productionLines("PathChanger/Device/DevLocationBridge.swift")
+        let retired = [
+            #"func clearLocation\(for device: Device\)"#, #"func checkAvailability\("#,
+            #"func buildLocationArguments\("#, #"func buildDvtArguments\("#
+        ]
+        XCTAssertEqual(hits(retired, in: bridge), [], "a legacy subprocess Clear or availability path is back")
+        XCTAssertFalse(hits([#"PersistentLocationBridge\.shared\.clearLocation\("#], in: bridge).isEmpty,
+                       "the acknowledged Clear through the managed helper is missing")
+
+        let simulation = try productionLines("PathChanger/Core/StateManagers/SimulationStateManager.swift")
+        XCTAssertEqual(hits([#"func clearLocation\("#], in: simulation), [],
+                       "SimulationStateManager has its own unacknowledged Clear again")
+        let app = try productionLines("PathChanger/PathChangerApp.swift")
+        XCTAssertFalse(hits([#"func clearLocation\(reconcilingConnection"#], in: app).isEmpty,
+                       "the live AppState Clear is missing")
     }
 }

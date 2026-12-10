@@ -98,15 +98,6 @@ enum AppConstants {
 
         /// Maximum command timeout (seconds)
         static let commandTimeoutMax: TimeInterval = 120.0
-
-        /// Default tunnel timeout (seconds)
-        static let defaultTunnelTimeout: TimeInterval = 45.0
-
-        /// Minimum tunnel timeout (seconds)
-        static let tunnelTimeoutMin: TimeInterval = 15.0
-
-        /// Maximum tunnel timeout (seconds)
-        static let tunnelTimeoutMax: TimeInterval = 180.0
     }
 
     // MARK: - Tunnel Configuration
@@ -232,15 +223,6 @@ enum AppConstants {
 
         /// Jitter factor for randomizing delays (0.0-1.0)
         static let jitterFactor: Double = 0.25
-
-        /// Circuit breaker failure threshold
-        static let circuitBreakerFailureThreshold: Int = 5
-
-        /// Circuit breaker success threshold to close
-        static let circuitBreakerSuccessThreshold: Int = 2
-
-        /// Circuit breaker reset timeout (seconds)
-        static let circuitBreakerResetTimeout: TimeInterval = 30.0
 
         /// Failure monitoring window (seconds)
         static let monitoringWindowSeconds: TimeInterval = 60.0

@@ -139,7 +139,6 @@ final class TunnelHealthMonitorTests: XCTestCase {
             XCTFail("expected degraded below threshold, got \(monitor.healthStatus)")
         }
         XCTAssertEqual(failureCount, 0)
-        XCTAssertFalse(monitor.recommendUSBFallback)
 
         // The next unreachable endpoint crosses the threshold: same treatment as a
         // failed process-liveness check.
@@ -149,7 +148,6 @@ final class TunnelHealthMonitorTests: XCTestCase {
             XCTFail("expected critical at threshold, got \(monitor.healthStatus)")
         }
         XCTAssertEqual(failureCount, 1)
-        XCTAssertTrue(monitor.recommendUSBFallback)
         XCTAssertEqual(monitor.metrics.consecutiveFailures, monitor.maxConsecutiveFailures)
 
         // The endpoint prober ran once per check against the tunnel's RSD address.
@@ -165,7 +163,7 @@ final class TunnelHealthMonitorTests: XCTestCase {
         // the helper's own bounded DVT probe (Option A, 2026-11-01).
         let info = TunnelInfo(
             rsdAddress: "", rsdPort: 0, mode: .wifi, interface: nil, processId: nil,
-            channel: .helperUserspace, deviceId: "00008130-000C5144019A001C"
+            channel: .helperUserspace, deviceId: "00000000-0000000000000002"
         )
         makeSharedTunnelRunning(with: info)
         try await settleSharedManagerSync(expect: info)
@@ -202,12 +200,22 @@ final class TunnelHealthMonitorTests: XCTestCase {
     func testDeviceStateManagerDoesNotRunASecondHealthMonitor() {
         // TunneldManager's monitor is the only one wired to the state machine. A second,
         // handler-less monitor doubled every probe and could never change state.
-        let deviceManager = DeviceManager()
+        let deviceManager = DeviceManager(startBackgroundServices: false)
         deviceManager.stopAutoRefresh()
         let manager = DeviceStateManager(deviceManager: deviceManager, startBackgroundServices: false)
 
         let monitors = Mirror(reflecting: manager).children.filter { $0.value is TunnelHealthMonitor }
         XCTAssertTrue(monitors.isEmpty, "DeviceStateManager must not own a TunnelHealthMonitor")
+    }
+
+    func testEndpointProbeRejectsOutOfRangePortWithoutTrapping() async {
+        // UInt16(port) trapped on a corrupt RSD port (>65535 or negative); the
+        // checked conversion refuses it as unreachable before any socket opens.
+        let prober = NWConnectionEndpointProber()
+        let high = await prober.isReachable(host: "127.0.0.1", port: 70_000, timeoutSeconds: 0.05)
+        let negative = await prober.isReachable(host: "127.0.0.1", port: -1, timeoutSeconds: 0.05)
+        XCTAssertFalse(high)
+        XCTAssertFalse(negative)
     }
 
     func testReachableEndpointKeepsStatusHealthy() async throws {
@@ -225,7 +233,6 @@ final class TunnelHealthMonitorTests: XCTestCase {
         XCTAssertEqual(monitor.healthStatus, .healthy)
         XCTAssertEqual(monitor.metrics.consecutiveFailures, 0)
         XCTAssertEqual(failureCount, 0)
-        XCTAssertFalse(monitor.recommendUSBFallback)
 
         // Success-cadence contract: the first healthy probe answers the handshake; the
         // immediate follow-up checks must not open further sockets for a healthy endpoint.

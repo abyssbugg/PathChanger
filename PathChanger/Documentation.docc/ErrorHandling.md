@@ -25,22 +25,18 @@ PathChanger uses a consistent, type-safe error handling approach with:
 | ``DeviceError`` | DeviceManager | Device discovery and connection failures |
 | ``LocationInjectionError`` | DevLocationBridge | Location injection failures |
 | ``PersistentBridgeError`` | PersistentLocationBridge | Persistent bridge process errors |
-| ``PrivilegedCommandError`` | TunneldManager | Privileged command validation |
+| ``PrivilegedTunnelCommand/ValidationError`` | PrivilegedTunnelCommand | Privileged command validation |
 
 ### Validation Errors
 
 | Error Type | Module | Purpose |
 |-----------|--------|---------|
 | ``ValidationError`` | ArgumentSanitizer | Input validation failures |
-| ``CommandValidationError`` | DevLocationBridge | Command structure validation |
-| ``SubprocessSecurityError`` | DevLocationBridge | Subprocess security violations |
 
 ### Service Errors
 
 | Error Type | Module | Purpose |
 |-----------|--------|---------|
-| ``CloudSyncError`` | CloudSync | Cloud synchronization failures |
-| ``HealthCheckError`` | HealthCheckServer | Health endpoint errors |
 | ``QueueError`` | RateLimiter | Rate limiting queue errors |
 | ``PythonResolverError`` | PythonPathResolver | Python dependency errors |
 
@@ -158,7 +154,7 @@ do {
     Logger.error(
         "Operation failed: \(error.localizedDescription)",
         category: .device,
-        metadata: ["deviceId": device.id]
+        metadata: LogMetadata(deviceUDID: device.id, operationType: "inject")
     )
     throw error
 }
@@ -166,11 +162,12 @@ do {
 
 ## Error Recovery Strategies
 
-The ``ReliabilityManager`` implements automatic error recovery with:
+Automatic recovery after a lost connection is the location session's recovery burst
+(``LocationSessionCoordinator``): it rebuilds the session and reports the location active
+only after the reapply is acknowledged.
 
-- **Exponential Backoff**: Delays between retry attempts
-- **Circuit Breaker**: Prevents cascading failures
-- **Error Classification**: Different strategies per error type
+- **Exponential Backoff**: ``ReconnectionStrategy`` sets the attempts and the delays between them
+- **Error Classification**: ``ErrorClassifier`` sorts errors into transient, retryable, persistent and fatal
 
 ```swift
 let strategy = ReconnectionStrategy(
@@ -202,6 +199,6 @@ func testInvalidCoordinatesThrows() async throws {
 
 ## See Also
 
-- ``ReliabilityManager``
+- ``ReconnectionStrategy``
 - ``ErrorHandler``
 - ``Logger``

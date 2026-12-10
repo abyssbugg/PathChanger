@@ -56,3 +56,23 @@ final class AppPreferences {
         set { defaults.set(newValue, forKey: "onboardingCompleted") }
     }
 }
+
+/// Whether the welcome sheet and the map coach may appear (BUG-1). The app-hosted test
+/// process never shows them unless a test asks: its preferences are an emptied suite, so
+/// both read as never seen and opened over the owner's desktop.
+struct FirstRunGuidance: Equatable {
+    var presentsOnboarding: Bool
+    var allowsCoach: Bool
+
+    static let hidden = FirstRunGuidance(presentsOnboarding: false, allowsCoach: false)
+
+    static func resolved(store: UserDefaults, isHostingTests: Bool) -> FirstRunGuidance {
+        guard !isHostingTests else { return .hidden }
+        return FirstRunGuidance(presentsOnboarding: !store.bool(forKey: "onboardingCompleted"), allowsCoach: true)
+    }
+
+    /// The coach waits until the welcome sheet is finished.
+    func showsCoach(dismissed: Bool, onboardingShown: Bool, standardLayout: Bool) -> Bool {
+        allowsCoach && !dismissed && !onboardingShown && standardLayout
+    }
+}

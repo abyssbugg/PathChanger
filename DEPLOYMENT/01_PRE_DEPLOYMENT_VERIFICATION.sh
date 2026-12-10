@@ -1,9 +1,22 @@
-#!/bin/zsh
+#!/bin/bash
 # PathChanger Pre-Deployment Verification Script
 # Purpose: Automated verification of all deployment requirements
 # Usage: ./01_PRE_DEPLOYMENT_VERIFICATION.sh
+#
+# Repaired under production remediation F-22 (lane l-release):
+#   * shebang is now bash — the script uses ${BASH_SOURCE[0]}, which zsh does
+#     not populate (the previous #!/bin/zsh made PROJECT_ROOT resolve wrong).
+#   * PathChanger/Info.plist references updated to Resources/Info.plist — the
+#     former was deleted; Resources/Info.plist is the only shipped plist.
+#   * set -euo pipefail; arithmetic and command substitutions hardened.
+#   * Entitlements section now asserts the F-21 unsandboxed contract.
+#
+# NOTE: the authoritative release gate is the GitHub "Release Validation"
+# workflow (.github/workflows/release-validation.yml), which performs signed
+# bundle, notarization, stapling, Gatekeeper and Sparkle-signature checks this
+# script cannot. Run this script for a quick local pre-flight only.
 
-set -e
+set -euo pipefail
 
 # Color codes for output
 RED='\033[0;31m'
@@ -101,10 +114,11 @@ echo ""
 echo "${BLUE}3. File Structure Verification${NC}"
 echo "───────────────────────────────────────────────────────"
 
-# Check essential files
+# Check essential files — Resources/Info.plist is the only shipped plist
+# (PathChanger/Info.plist was deleted; see validate-xcode-wrapper.py).
 REQUIRED_FILES=(
     "Package.swift"
-    "PathChanger/Info.plist"
+    "Resources/Info.plist"
     "PathChanger/PathChangerApp.swift"
     "Resources/PathChanger.entitlements"
     "Tests/PathChangerTests/PerformanceTests.swift"
@@ -130,8 +144,16 @@ echo "────────────────────────�
 
 ENTITLEMENTS_FILE="$PROJECT_ROOT/Resources/PathChanger.entitlements"
 
+if ! /usr/bin/plutil -lint "$ENTITLEMENTS_FILE" &>/dev/null; then
+    echo "${RED}✗ FAIL${NC}: Entitlements file does not parse"
+    FAILED_CHECKS=$((FAILED_CHECKS + 1))
+else
+    echo "${GREEN}✓ PASS${NC}: Entitlements file parses"
+    PASSED_CHECKS=$((PASSED_CHECKS + 1))
+fi
+
 # Check for problematic entitlements
-if grep -q "get-task-allow" "$ENTITLEMENTS_FILE" 2>/dev/null; then
+if grep -q "<key>get-task-allow</key>" "$ENTITLEMENTS_FILE" 2>/dev/null; then
     echo "${RED}✗ FAIL${NC}: Found get-task-allow entitlement (must be removed for distribution)"
     FAILED_CHECKS=$((FAILED_CHECKS + 1))
 else
@@ -139,12 +161,22 @@ else
     PASSED_CHECKS=$((PASSED_CHECKS + 1))
 fi
 
-# Check for Hardened Runtime entitlements
-if grep -q "com.apple.security.cs.allow-jit\|hardened-runtime\|allow-unsigned-executable-memory" "$ENTITLEMENTS_FILE" 2>/dev/null; then
-    echo "${GREEN}✓ PASS${NC}: Hardened Runtime entitlements present"
-    PASSED_CHECKS=$((PASSED_CHECKS + 1))
+# F-21: the app is deliberately unsandboxed — no app-sandbox master key, no
+# inert sandbox category keys, no apple-events automation entitlement.
+if grep -q '<key>com\.apple\.security\.app-sandbox' "$ENTITLEMENTS_FILE" 2>/dev/null; then
+    echo "${RED}✗ FAIL${NC}: app-sandbox entitlement present (app is deliberately unsandboxed, F-21)"
+    FAILED_CHECKS=$((FAILED_CHECKS + 1))
 else
-    echo "${YELLOW}⚠ WARNING${NC}: Review Hardened Runtime entitlements in $ENTITLEMENTS_FILE"
+    echo "${GREEN}✓ PASS${NC}: no app-sandbox entitlement (unsandboxed contract holds)"
+    PASSED_CHECKS=$((PASSED_CHECKS + 1))
+fi
+
+if grep -qE '<key>com\.apple\.security\.(network|device|files|personal-information|automation|temporary-exception)\.' "$ENTITLEMENTS_FILE" 2>/dev/null; then
+    echo "${RED}✗ FAIL${NC}: inert App Sandbox category keys present without app-sandbox (F-21)"
+    FAILED_CHECKS=$((FAILED_CHECKS + 1))
+else
+    echo "${GREEN}✓ PASS${NC}: no inert sandbox category keys"
+    PASSED_CHECKS=$((PASSED_CHECKS + 1))
 fi
 
 echo ""
@@ -159,7 +191,7 @@ echo "────────────────────────�
 if git rev-parse --git-dir > /dev/null 2>&1; then
     echo "${GREEN}✓ PASS${NC}: Inside Git repository"
     PASSED_CHECKS=$((PASSED_CHECKS + 1))
-    
+
     # Check for uncommitted changes
     if [ -z "$(git status --porcelain)" ]; then
         echo "${GREEN}✓ PASS${NC}: All changes committed"
@@ -168,7 +200,7 @@ if git rev-parse --git-dir > /dev/null 2>&1; then
         echo "${YELLOW}⚠ WARNING${NC}: Uncommitted changes detected:"
         git status --porcelain | head -10
     fi
-    
+
     # Get last commit info
     LAST_COMMIT=$(git log -1 --oneline)
     echo "${GREEN}✓ PASS${NC}: Last commit: $LAST_COMMIT"
@@ -191,8 +223,9 @@ if swift build -c release 2>&1 | grep -q "DWARF"; then
     echo "${YELLOW}⚠ WARNING${NC}: Debug symbols in release build (expected)"
 fi
 
-# Check Info.plist structure
-INFO_PLIST="$PROJECT_ROOT/PathChanger/Info.plist"
+# Check shipped Info.plist structure (Resources/Info.plist — the only plist
+# that ships; PathChanger/Info.plist was deleted).
+INFO_PLIST="$PROJECT_ROOT/Resources/Info.plist"
 if [ -f "$INFO_PLIST" ]; then
     if plutil -lint "$INFO_PLIST" &>/dev/null; then
         echo "${GREEN}✓ PASS${NC}: Info.plist is valid"
@@ -201,6 +234,9 @@ if [ -f "$INFO_PLIST" ]; then
         echo "${RED}✗ FAIL${NC}: Info.plist is invalid"
         FAILED_CHECKS=$((FAILED_CHECKS + 1))
     fi
+else
+    echo "${RED}✗ FAIL${NC}: Resources/Info.plist missing"
+    FAILED_CHECKS=$((FAILED_CHECKS + 1))
 fi
 
 echo ""
@@ -233,7 +269,7 @@ echo "${BLUE}8. Code Signing Certificate Readiness${NC}"
 echo "───────────────────────────────────────────────────────"
 
 # List available Developer ID certificates
-DEVELOPER_CERTS=$(security find-identity -v -p codesigning | grep "Developer ID Application" || true)
+DEVELOPER_CERTS=$(security find-identity -v -p codesigning 2>/dev/null | grep "Developer ID Application" || true)
 
 if [ -z "$DEVELOPER_CERTS" ]; then
     echo "${YELLOW}⚠ WARNING${NC}: No Developer ID certificates found"
@@ -257,10 +293,11 @@ echo "────────────────────────�
 if [ -f "$PROJECT_ROOT/Tests/PathChangerTests/PerformanceTests.swift" ]; then
     echo "${GREEN}✓ PASS${NC}: Performance test suite exists"
     PASSED_CHECKS=$((PASSED_CHECKS + 1))
-    
-    # Show test count
-    TEST_COUNT=$(grep -c "func test" "$PROJECT_ROOT/Tests/PathChangerTests/PerformanceTests.swift" || echo "0")
-    echo "  Tests defined: $TEST_COUNT"
+
+    # Show test count (grep -c prints 0 and exits 1 on no match — || true keeps
+    # the count at a single clean "0").
+    TEST_COUNT=$(grep -c "func test" "$PROJECT_ROOT/Tests/PathChangerTests/PerformanceTests.swift" || true)
+    echo "  Tests defined: ${TEST_COUNT:-0}"
 else
     echo "${RED}✗ FAIL${NC}: Performance test suite missing"
     FAILED_CHECKS=$((FAILED_CHECKS + 1))
@@ -276,6 +313,10 @@ echo "${BLUE}Verification Summary${NC}"
 echo "${BLUE}═══════════════════════════════════════════════════════${NC}"
 
 TOTAL_CHECKS=$((PASSED_CHECKS + FAILED_CHECKS))
+if [ "$TOTAL_CHECKS" -eq 0 ]; then
+    echo "${RED}✗ No checks ran — script is broken${NC}"
+    exit 1
+fi
 PASS_PERCENTAGE=$((PASSED_CHECKS * 100 / TOTAL_CHECKS))
 
 echo "Checks Passed:  ${GREEN}${PASSED_CHECKS}${NC}/${TOTAL_CHECKS}"
@@ -283,7 +324,7 @@ echo "Checks Failed:  ${RED}${FAILED_CHECKS}${NC}/${TOTAL_CHECKS}"
 echo "Success Rate:   ${PASS_PERCENTAGE}%"
 echo ""
 
-if [ $FAILED_CHECKS -eq 0 ]; then
+if [ "$FAILED_CHECKS" -eq 0 ]; then
     echo "${GREEN}✓ All critical checks passed - Ready for deployment!${NC}"
     exit 0
 else

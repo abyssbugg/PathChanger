@@ -11,10 +11,29 @@ enum SavedTab: String, CaseIterable {
     case favorites = "Favorites"
     case places = "Places"
     case recent = "Recent"
+
+    /// The suffix of this tab's VoiceOver keys (`accessibility.saved.remove.*`, `accessibility.saved.clear.*`).
+    var accessibilityKey: String {
+        switch self {
+        case .favorites: return "favorites"
+        case .places: return "places"
+        case .recent: return "recent"
+        }
+    }
+
+    /// D5: the tab's localized name (the raw value stays the stable identity).
+    var title: String {
+        switch self {
+        case .favorites: return L10n.text("saved.tab.favorites", "Favorites")
+        case .places: return L10n.text("saved.tab.places", "Places")
+        case .recent: return L10n.text("saved.tab.recent", "Recent")
+        }
+    }
 }
 
 struct SavedPlacesCard: View {
-    @ObservedObject private var favorites = LocationFavoritesManager.shared
+    /// Internal (not private) so tests can supply a throwaway manager; production uses `.shared`.
+    @ObservedObject var favorites = LocationFavoritesManager.shared
     @Binding var tab: SavedTab
     let onSelect: (LocationCoordinate, String) -> Void
     let onClose: () -> Void
@@ -22,17 +41,18 @@ struct SavedPlacesCard: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Text("SAVED & HISTORY")
+                Text(L10n.text("saved.header", "SAVED & HISTORY"))
                     .font(Organic.body(10, weight: .bold))
                     .tracking(0.8)
-                    .foregroundStyle(Organic.neutral600)
+                    .foregroundStyle(Organic.neutral700)
+                    .accessibilityAddTraits(.isHeader)
                 Spacer()
                 if !items.isEmpty {
                     Button(action: clearTab) {
                         HStack(spacing: 5) {
                             Image(systemName: "trash")
                                 .font(.system(size: 10, weight: .bold))
-                            Text(tab == .recent ? "Clear" : "Clear all")
+                            Text(tab == .recent ? L10n.text("saved.clear", "Clear") : L10n.text("saved.clearAll", "Clear all"))
                                 .font(Organic.body(10, weight: .bold))
                         }
                         .foregroundStyle(Organic.neutral700)
@@ -41,6 +61,7 @@ struct SavedPlacesCard: View {
                         .overlay(Capsule().stroke(Organic.neutral300, lineWidth: 1))
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(L10n.Accessibility.savedClear(tab))
                 }
                 Button(action: onClose) {
                     Image(systemName: "xmark")
@@ -49,6 +70,8 @@ struct SavedPlacesCard: View {
                         .frame(width: 22, height: 22)
                 }
                 .buttonStyle(.plain)
+                .help(L10n.Accessibility.savedClose)
+                .accessibilityLabel(L10n.Accessibility.savedClose)
             }
             .padding(.horizontal, 11)
             .padding(.top, 11)
@@ -58,7 +81,7 @@ struct SavedPlacesCard: View {
                 ForEach(SavedTab.allCases, id: \.self) { item in
                     Button { tab = item } label: {
                         HStack(spacing: 5) {
-                            Text(item.rawValue)
+                            Text(item.title)
                             Text("\(count(for: item))")
                                 .font(Organic.mono(10, weight: .bold))
                                 .padding(.horizontal, 5)
@@ -73,6 +96,9 @@ struct SavedPlacesCard: View {
                         .clipShape(Capsule())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(Text(item.title))
+                    .accessibilityValue("\(count(for: item))")
+                    .accessibilityAddTraits(tab == item ? .isSelected : [])
                 }
             }
             .padding(3)
@@ -81,12 +107,14 @@ struct SavedPlacesCard: View {
             .padding(.horizontal, 11)
             .padding(.bottom, 9)
 
-            ScrollView {
+            // UI-004: the list can overflow (50 favourites / places, 14 recents), so it keeps
+            // an always-visible scroll bar (owner decision 2026-12-01, see PersistentScrollView).
+            PersistentScrollView {
                 VStack(spacing: 5) {
                     if items.isEmpty {
                         Text(emptyText)
                             .font(Organic.body(11))
-                            .foregroundStyle(Organic.neutral600)
+                            .foregroundStyle(Organic.neutral700)
                             .multilineTextAlignment(.center)
                             .padding(20)
                     } else {
@@ -106,7 +134,7 @@ struct SavedPlacesCard: View {
                                                 .lineLimit(1)
                                             Text(item.coordinate.formattedShort)
                                                 .font(Organic.mono(10))
-                                                .foregroundStyle(Organic.neutral600)
+                                                .foregroundStyle(Organic.neutral700)
                                         }
                                         Spacer(minLength: 0)
                                     }
@@ -115,6 +143,9 @@ struct SavedPlacesCard: View {
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityLabel(item.name)
+                                .accessibilityValue(item.coordinate.formattedShort)
+                                .accessibilityHint(L10n.Accessibility.savedSelectHint)
                                 Button {
                                     remove(item)
                                 } label: {
@@ -124,6 +155,8 @@ struct SavedPlacesCard: View {
                                         .frame(width: 22, height: 22)
                                 }
                                 .buttonStyle(.plain)
+                                .help(L10n.Accessibility.savedRemove(item.name, tab: tab))
+                                .accessibilityLabel(L10n.Accessibility.savedRemove(item.name, tab: tab))
                             }
                             .clipShape(RoundedRectangle(cornerRadius: Organic.radiusSM, style: .continuous))
                         }
@@ -134,7 +167,7 @@ struct SavedPlacesCard: View {
             }
             .frame(maxHeight: 268)
         }
-        .frame(width: 336)
+        .frame(width: MapOverlayLayout.cardWidth)
         .background(Organic.neutral100)
         .clipShape(RoundedRectangle(cornerRadius: Organic.radiusMD, style: .continuous))
         .overlay(
@@ -142,6 +175,7 @@ struct SavedPlacesCard: View {
                 .stroke(Organic.neutral300, lineWidth: 1)
         )
         .shadow(color: Organic.shadow.opacity(0.18), radius: 18, y: 8)
+        .recordsMapOverlayFrame("savedCard")
     }
 
     private var items: [FavoriteLocation] {
@@ -162,9 +196,9 @@ struct SavedPlacesCard: View {
 
     private var emptyText: String {
         switch tab {
-        case .favorites: return "Star a place from the map or a route stop."
-        case .places: return "Places you pick stay here after you unstar them."
-        case .recent: return "Locations you move to will show up here."
+        case .favorites: return L10n.text("saved.empty.favorites", "Star a place from the map or a route stop.")
+        case .places: return L10n.text("saved.empty.places", "Places you pick stay here after you unstar them.")
+        case .recent: return L10n.text("saved.empty.recent", "Locations you move to will show up here.")
         }
     }
 

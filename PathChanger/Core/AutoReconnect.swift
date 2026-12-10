@@ -93,6 +93,46 @@ enum AutoReconnectSchedule {
     }
 }
 
+/// P0-4 (owner, 2026-11-29): automatic recovery after a loss the user did not cause
+/// stops after at most `maxBursts` bursts or `maxDuration` since the wait began,
+/// whichever comes first. Pure: the caller passes the time (an injected clock in tests).
+struct AutoReconnectBudget: Equatable {
+    enum Limit: Equatable {
+        case bursts
+        case duration
+    }
+
+    static let maxBursts = 10
+    static let maxDuration: TimeInterval = 30 * 60
+
+    let startedAt: Date
+    /// The receipt held when the budget began: a newer one means the location was
+    /// applied again since, so a later loss is a new episode with a new budget.
+    let heldReceiptID: UUID?
+    private(set) var bursts = 0
+
+    init(startedAt: Date, heldReceiptID: UUID?) {
+        self.startedAt = startedAt
+        self.heldReceiptID = heldReceiptID
+    }
+
+    mutating func recordBurst() {
+        bursts += 1
+    }
+
+    /// The limit reached at `now`, if any (bursts first when both are).
+    func exhaustedLimit(now: Date) -> Limit? {
+        if bursts >= Self.maxBursts { return .bursts }
+        if now.timeIntervalSince(startedAt) >= Self.maxDuration { return .duration }
+        return nil
+    }
+
+    /// Time left before the duration limit, never negative.
+    func remainingTime(now: Date) -> TimeInterval {
+        max(0, Self.maxDuration - now.timeIntervalSince(startedAt))
+    }
+}
+
 /// What the waiting task depends on, injectable for tests.
 struct AutomaticReconnectEnvironment {
     var isEnabled: Bool
@@ -237,6 +277,10 @@ final class AutoReconnectWaiter {
 /// The tunnel lifecycle as automatic and manual reconnect see it. `TunneldManager` is the
 /// only production conformer; it stays the one lifecycle owner.
 @MainActor
+extension TunnelReconnectControlling {
+    var isStopDisconnectUnconfirmed: Bool { false }
+}
+
 protocol TunnelReconnectControlling: AnyObject {
     var preferredMode: TunnelMode { get }
     /// The state machine's state now (the published copy lags one run-loop hop).
@@ -245,6 +289,8 @@ protocol TunnelReconnectControlling: AnyObject {
     var lifecycleStatePublisher: AnyPublisher<TunnelState, Never> { get }
     /// Stop Tunnel since the last explicit Start.
     var isStoppedByUser: Bool { get }
+    /// Stop's disconnect outcome is not confirmed (failed, not asked, unidentified) (G5 U3 W1).
+    var isStopDisconnectUnconfirmed: Bool { get }
     /// The device the lost tunnel belonged to, kept when discovery deselects it.
     var reconnectDeviceId: String? { get }
     /// The last Start's failure, if any.
@@ -255,10 +301,8 @@ protocol TunnelReconnectControlling: AnyObject {
     var reconnectControlChanges: AnyPublisher<Void, Never> { get }
     func startTunnelAutomatically(deviceId: String) async
     func reconnectTunnel(deviceId: String?) async
-    /// Stop Tunnel: latches until an explicit Start, Move or Reconnect.
+    /// Stop Tunnel: latches until an explicit Start or Reconnect.
     func stopTunnel()
-    /// An explicit user action (Move) lifts Stop Tunnel's latch.
-    func liftStopLatch()
 }
 
 /// Whether and when PathChanger reopens the tunnel itself. Pure: the driver supplies the

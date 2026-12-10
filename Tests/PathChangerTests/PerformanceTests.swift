@@ -49,10 +49,9 @@ final class PerformanceTests: XCTestCase {
         }
 
         measure {
-            for coordinate in testCoordinates {
-                // Simulate coordinate processing
-                let _ = coordinate.latitude * 0.9999
-                let _ = coordinate.longitude * 0.9999
+            // F-18: exercise the real geo transform, not bare Double arithmetic.
+            for index in testCoordinates.indices.dropLast() {
+                _ = Geo.distance(from: testCoordinates[index], to: testCoordinates[index + 1])
             }
         }
     }
@@ -205,9 +204,9 @@ final class PerformanceTests: XCTestCase {
         }
 
         measure {
+            // F-18: exercise the model's real validation, not hand-rolled comparisons.
             for coord in validCoordinates {
-                let _ = coord.latitude >= -90 && coord.latitude <= 90
-                let _ = coord.longitude >= -180 && coord.longitude <= 180
+                _ = coord.isValid
             }
         }
     }
@@ -258,14 +257,57 @@ final class PerformanceTests: XCTestCase {
     /// Measure performance under concurrent location updates
     func testConcurrentLocationUpdates() {
         let testCount = 100
+        let completed = Self.concurrentLocationUpdateCount(testCount, timeout: .seconds(30))
+
+        // OI-THREADS: in one full gate (2026-12-09, q7b) this work never started because 64 threads parked in
+        // -[NSAnimation _runBlocking] filled the global queue's thread pool. The source of those threads is unknown.
+        XCTAssertNotNil(completed, "the global queue did not run the work within 30 s (thread pool full?)")
+        XCTAssertEqual(completed, testCount, "All concurrent operations should complete")
+    }
+
+    /// OI-THREADS: when the global queue's thread pool is full, the concurrency check must report a failure
+    /// within its bound instead of waiting on the main thread forever. The pool is filled on purpose and the
+    /// check runs on its own thread, so this test itself can only fail, never hang.
+    func testTheConcurrencyCheckFailsInsteadOfHangingWhenTheThreadPoolIsFull() {
+        let poolLimit = 64
+        let gate = DispatchSemaphore(value: 0)
+        let started = DispatchSemaphore(value: 0)
+        for _ in 0..<poolLimit {
+            DispatchQueue.global().async {
+                started.signal()
+                gate.wait()
+            }
+        }
+        defer { for _ in 0..<poolLimit { gate.signal() } }
+        var running = 0
+        while running < poolLimit, started.wait(timeout: .now() + 2) == .success { running += 1 }
+
+        let returned = DispatchSemaphore(value: 0)
+        let lock = NSLock()
+        var result: Int?? = .none
+        Thread {
+            let completed = Self.concurrentLocationUpdateCount(100, timeout: .milliseconds(500))
+            lock.lock(); result = .some(completed); lock.unlock()
+            returned.signal()
+        }.start()
+
+        XCTAssertEqual(returned.wait(timeout: .now() + 5), .success,
+                       "the check returns within its bound while \(running) of \(poolLimit) pool threads are held")
+        lock.lock(); let outcome = result; lock.unlock()
+        if case .some(let completed) = outcome, running == poolLimit {
+            XCTAssertNil(completed, "with the pool full the work cannot run, so the check reports it unfinished")
+        }
+    }
+
+    /// Runs `count` coordinate updates on the global queue and returns how many completed, or nil when the
+    /// work did not finish within `timeout`.
+    private static func concurrentLocationUpdateCount(_ count: Int, timeout: DispatchTimeInterval) -> Int? {
         var completionCount = 0
         let lock = NSLock()
-
-        // Perform test once outside measure block to check correctness
         let semaphore = DispatchSemaphore(value: 0)
 
         DispatchQueue.global().async {
-            for _ in 0..<testCount {
+            for _ in 0..<count {
                 let coordinate = LocationCoordinate(latitude: 40.7128, longitude: -74.0060)
                 _ = coordinate.latitude
 
@@ -276,10 +318,10 @@ final class PerformanceTests: XCTestCase {
             semaphore.signal()
         }
 
-        semaphore.wait()
-
-        // Verify all concurrent operations completed
-        XCTAssertEqual(completionCount, testCount, "All concurrent operations should complete")
+        guard semaphore.wait(timeout: .now() + timeout) == .success else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        return completionCount
     }
 
     // MARK: - Helper Methods
@@ -332,19 +374,22 @@ final class PerformanceTests: XCTestCase {
         return bytes / (1024 * 1024) // Convert to MB
     }
 
-    /// Get current open file descriptor count
+    /// Get current open file descriptor count.
+    /// F-18: proc_pidinfo lists only open descriptors — the old 0..<getdtablesize()
+    /// fstat scan (~1M calls) was needlessly slow under the shared test host.
     private func getOpenFileDescriptorCount() -> Int {
-        var count = 0
-        let maxFDs = Darwin.getdtablesize()
-
-        for i in 0..<maxFDs {
-            var sb = stat()
-            if Darwin.fstat(Int32(i), &sb) == 0 {
-                count += 1
-            }
-        }
-
-        return count
+        var needed = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, nil, 0)
+        guard needed > 0 else { return 0 }
+        var infos = [proc_fdinfo](
+            repeating: proc_fdinfo(),
+            count: Int(needed) / MemoryLayout<proc_fdinfo>.stride + 8
+        )
+        needed = proc_pidinfo(
+            getpid(), PROC_PIDLISTFDS, 0, &infos,
+            Int32(MemoryLayout<proc_fdinfo>.stride * infos.count)
+        )
+        guard needed > 0 else { return 0 }
+        return min(Int(needed) / MemoryLayout<proc_fdinfo>.stride, infos.count)
     }
 
     /// Create a mock device for testing

@@ -1,5 +1,13 @@
 # PathChanger Performance Baseline Template
 
+> **Status note (2026-11):** the numbers below were measured on the pre-audit
+> December 2025 build and predate the five-mode rewrite, the Wi-Fi injection
+> repair, and the production-remediation lanes (subprocess runner caps,
+> coordinator state model, dead-code excision). They are a **format template**,
+> not current evidence — re-measure every metric on the release candidate before
+> sign-off. Latency figures in particular no longer describe the held-session /
+> persistent-bridge architecture.
+
 ## Baseline Metrics (Phase 2 - Current Build)
 
 Date: December 4, 2025
@@ -216,7 +224,7 @@ lsof -p $PID | wc -l
 #!/bin/zsh
 # run_performance_baseline.sh
 
-PROJECT_ROOT="/Users/shigeo/Desktop/PathChanger"
+PROJECT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 REPORT_FILE="DEPLOYMENT/PERFORMANCE_REPORT_$(date +%Y%m%d_%H%M%S).txt"
 
 echo "PathChanger Performance Baseline Report"

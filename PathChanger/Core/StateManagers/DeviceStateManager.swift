@@ -70,8 +70,6 @@ final class DeviceStateManager: ObservableObject {
     @Published var wifiDirectDeviceIds: Set<String> = []
     /// UDIDs mobdev2 Bonjour advertises (mirrors DeviceManager, same 3-miss hysteresis).
     @Published var networkAdvertisedDeviceIds: Set<String> = []
-    @Published var preferUSBConnection: Bool = false
-    @Published var recoveryState: ConnectionRecoveryState = .disconnected
     /// The phone automatic reconnect waits for (AppState sets it). Transport visibility
     /// keeps refreshing for it, Bonjour included, after discovery deselected it: only the
     /// 120 s discovery browse saw it again before (PRODUCT_REQUIREMENTS §7.3).
@@ -80,8 +78,6 @@ final class DeviceStateManager: ObservableObject {
     // MARK: Owned Collaborators
 
     let deviceManager: DeviceManager
-    let reliabilityManager: ReliabilityManager
-    let usbFallbackManager: USBFallbackManager
 
     // Tunnel health is monitored only by TunneldManager's own TunnelHealthMonitor,
     // which is wired to the tunnel state machine. A second monitor here had no
@@ -97,12 +93,6 @@ final class DeviceStateManager: ObservableObject {
 
     /// Fires when the tunnel becomes active or inactive.
     var onTunnelActiveChanged: ((Bool) -> Void)?
-
-    /// Fires when the connection drops, for user-facing messaging.
-    var onConnectionLost: (() -> Void)?
-
-    /// Fires when automatic reconnection gives up, carrying the reason.
-    var onReconnectionFailed: ((String) -> Void)?
 
     /// Publishes typed transport/device changes to the location-session coordinator.
     var onLocationSessionLoss: ((LocationSessionLossEvent) -> Void)?
@@ -170,16 +160,12 @@ final class DeviceStateManager: ObservableObject {
     // are main-actor isolated.
     init(
         deviceManager: DeviceManager? = nil,
-        reliabilityManager: ReliabilityManager? = nil,
-        usbFallbackManager: USBFallbackManager? = nil,
         startBackgroundServices: Bool = true
     ) {
         // A DeviceManager built here follows this manager's background-services choice;
         // building it with background services on regardless spawned pymobiledevice3
         // discovery from every test AppState on each tunnel change (~4.8k pipes).
         self.deviceManager = deviceManager ?? DeviceManager(startBackgroundServices: startBackgroundServices)
-        self.reliabilityManager = reliabilityManager ?? ReliabilityManager()
-        self.usbFallbackManager = usbFallbackManager ?? USBFallbackManager()
 
         observeDeviceDiscovery()
 
@@ -187,8 +173,6 @@ final class DeviceStateManager: ObservableObject {
 
         observeTunnelState()
         startStatusPolling()
-        setupReliabilityManager()
-        setupUSBFallback()
     }
 
     // MARK: Setup
@@ -234,9 +218,6 @@ final class DeviceStateManager: ObservableObject {
         networkAdvertisedDeviceIds = deviceManager.networkAdvertisedDeviceIds
 
         connectionStatus = selectedDevice != nil ? .connected : .disconnected
-        if connectionStatus == .connected {
-            reliabilityManager.connectionEstablished()
-        }
     }
 
     /// Only a tunnel that was running and stopped is a loss. Idle and starting are
@@ -281,50 +262,6 @@ final class DeviceStateManager: ObservableObject {
                 Task { await self?.checkTunneldStatus() }
             }
             .store(in: &cancellables)
-    }
-
-    private func setupReliabilityManager() {
-        reliabilityManager.onReconnect = { [weak self] in
-            guard let self = self else { return false }
-            await self.refreshDevices()
-            return self.isDeviceReady
-        }
-
-        reliabilityManager.onConnectionLost = { [weak self] in
-            Task { @MainActor in
-                self?.connectionStatus = .disconnected
-                if let stableDeviceID = self?.selectedDevice?.id {
-                    self?.onLocationSessionLoss?(.selectedDeviceLost(stableDeviceID: stableDeviceID))
-                }
-                self?.onConnectionLost?()
-            }
-        }
-
-        reliabilityManager.onReconnectionFailed = { [weak self] reason in
-            Task { @MainActor in
-                self?.connectionStatus = .error
-                self?.onReconnectionFailed?(reason)
-            }
-        }
-
-        reliabilityManager.$recoveryState
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] state in
-                self?.recoveryState = state
-            }
-            .store(in: &cancellables)
-    }
-
-    private func setupUSBFallback() {
-        usbFallbackManager.$isUSBConnected
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] connected in
-                self?.updateUSBConnected(connected)
-            }
-            .store(in: &cancellables)
-
-        usbFallbackManager.$preferUSB
-            .assign(to: &$preferUSBConnection)
     }
 
     // MARK: Debounced Updates
@@ -388,12 +325,6 @@ final class DeviceStateManager: ObservableObject {
             // authoritative manager error state so UI readiness does not stick "connected".
             updateTunnelRunning(false, force: true)
         }
-
-        if !isTunneldRunning && !isWiFiTransportAvailable {
-            usbFallbackManager.wirelessFailed()
-        } else {
-            usbFallbackManager.wirelessRestored()
-        }
     }
 
     /// Refresh usbmux and, when it can change what is shown, mobdev2 Bonjour visibility,
@@ -456,9 +387,27 @@ final class DeviceStateManager: ObservableObject {
         return !usbmuxUSB.contains(selectedDeviceID) && !usbmuxNetwork.contains(selectedDeviceID)
     }
 
-    /// Resolves the same stable device over a currently verified transport and advances generation.
+    /// Recovery attempts made over the Preferred Connection before the alternate is tried
+    /// (PRODUCT_REQUIREMENTS §7.4).
+    nonisolated static let preferredRecoveryAttempts = 3
+
+    /// The transport recovery attempt `attempt` (1-based) asks the helper for: the
+    /// Preferred Connection for the first `preferredRecoveryAttempts`, then the alternate.
+    /// It reads the preference only, never discovery (P0-3).
+    nonisolated static func recoveryTransport(attempt: Int, preferred: LocationTransport) -> LocationTransport {
+        guard attempt > preferredRecoveryAttempts else { return preferred }
+        switch preferred {
+        case .usb: return .wifi
+        case .wifi: return .usb
+        }
+    }
+
+    /// Resolves the same stable device for recovery attempt `attempt` and advances the
+    /// generation. The transport follows the Preferred Connection and its order
+    /// (`recoveryTransport`), never which discovery source happens to list the phone.
     func establishRecoverySession(
-        previous: LocationSessionIdentity
+        previous: LocationSessionIdentity,
+        attempt: Int
     ) async throws -> LocationSessionIdentity {
         isResolvingRecoverySession = true
         defer { isResolvingRecoverySession = false }
@@ -471,24 +420,39 @@ final class DeviceStateManager: ObservableObject {
             throw DeviceError.deviceNotFound
         }
 
-        let transport: LocationTransport
-        if preferUSBConnection && usbDirectDeviceIds.contains(device.id) {
-            transport = .usb
-        } else if wifiDirectDeviceIds.contains(device.id) {
-            transport = .wifi
-        } else if usbDirectDeviceIds.contains(device.id) {
-            transport = .usb
-        } else if networkAdvertisedDeviceIds.contains(device.id),
-                  deviceManager.helperConnectTransport(for: device.id) == .wifi {
-            // Only mobdev2 Bonjour sees it (usbmux can stop listing a Wi-Fi phone for
-            // minutes, live 2026-11-01): the helper's mobdev2 lane opens it. Never in
-            // USB Only mode, whose connect hint never crosses to Wi-Fi.
-            transport = .wifi
-        } else if isTunneldRunning,
-                  TunneldManager.shared.tunnelInfo?.isUsable == true {
-            transport = .wifi
-        } else {
-            throw DeviceError.connectionFailed("No verified transport is available")
+        // A CHOICE, not a claim: this is the connection key the recovery session asks
+        // the helper for. What the phone is actually reached over is measured by the
+        // helper and arrives only on the next receipt (`measuredTransport`, P0-1); the
+        // GUI's transport truth reads that, never this value.
+        //
+        // P0-3 (PRODUCT_REQUIREMENTS §7.4): the Preferred Connection first, then the
+        // alternate. Discovery only gates whether an attempt is worth making; it never
+        // picks the transport. The preference itself is never rewritten here.
+        let preferred = deviceManager.helperConnectTransport(for: device.id)
+        let transport = Self.recoveryTransport(attempt: attempt, preferred: preferred)
+        // The helper's own open connection to this phone is a measurement too: lane 5
+        // reaches a phone at a rotating address that no usbmux or mobdev2 list shows
+        // (live 2026-11-03). It gates the attempt only; it never picks the transport.
+        let helperConnectionOpen = isTunneldRunning
+            && TunneldManager.shared.tunnelInfo.map { $0.isUsable && $0.deviceId == device.id } == true
+        let seenByAnySource = usbDirectDeviceIds.contains(device.id)
+            || wifiDirectDeviceIds.contains(device.id)
+            || networkAdvertisedDeviceIds.contains(device.id)
+            || helperConnectionOpen
+        guard seenByAnySource else {
+            throw DeviceError.connectionFailed("No discovery source sees the phone")
+        }
+        if transport != preferred {
+            // The alternate needs a route usbmux lists. With USB preferred that is the
+            // usbmux Network route only: a Bonjour-only sighting would need the mobdev2
+            // or pairing lanes, which USB mode never uses. With Wi-Fi preferred it is a
+            // cable. Recovery never pairs.
+            let alternateListed = transport == .wifi
+                ? wifiDirectDeviceIds.contains(device.id)
+                : usbDirectDeviceIds.contains(device.id)
+            guard alternateListed else {
+                throw DeviceError.connectionFailed("The alternate connection is unavailable")
+            }
         }
 
         self.selectedDevice = Device(
@@ -517,14 +481,19 @@ final class DeviceStateManager: ObservableObject {
         selectedDevice = device
         onDeviceSelected?(device)
         connectionStatus = .connected
-        reliabilityManager.connectionEstablished()
     }
 
-    /// Report that the connection was lost, starting the recovery cycle.
+    /// Report that the connection was lost, starting the recovery cycle: the connection
+    /// reads disconnected at once, and exactly one loss event is reported. The recovery
+    /// coordinator owns everything after that (Part C S2, F13: a second, asynchronous
+    /// loss event from the old reconnect loop could land inside a recovery burst and drop
+    /// its pending request).
     func connectionLost() {
+        if connectionStatus != .disconnected {
+            connectionStatus = .disconnected
+        }
         if let stableDeviceID = selectedDevice?.id {
             onLocationSessionLoss?(.selectedDeviceLost(stableDeviceID: stableDeviceID))
         }
-        reliabilityManager.connectionLost()
     }
 }

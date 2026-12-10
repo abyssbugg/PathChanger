@@ -34,7 +34,7 @@ protocol ReverseGeocoding: Sendable {
 }
 
 enum PlaceNameFormatter {
-    /// "107 Forest Retreat Rd, Hendersonville" when a street is known, else the place
+    /// "742 Evergreen Terrace, Springfield" when a street is known, else the place
     /// name and its town or region, e.g. "Central Park, New York". Nil when nothing is usable.
     static func name(for place: PlaceDescription) -> String? {
         let street = [place.subThoroughfare, place.thoroughfare].compactMap(cleaned).joined(separator: " ")
@@ -96,8 +96,17 @@ final class PlaceNameResolver: ObservableObject {
         let longitude: Int
 
         init(_ coordinate: LocationCoordinate) {
-            latitude = Int((coordinate.latitude * 10_000).rounded())
-            longitude = Int((coordinate.longitude * 10_000).rounded())
+            // Int(Double) traps on NaN, infinity, and out-of-range values: bucket a
+            // non-finite coordinate instead of crashing the resolver.
+            latitude = Self.bucketed(coordinate.latitude)
+            longitude = Self.bucketed(coordinate.longitude)
+        }
+
+        private static func bucketed(_ degrees: Double) -> Int {
+            guard degrees.isFinite else { return Int.max }
+            let scaled = (degrees * 10_000).rounded()
+            guard scaled > -9.0e18, scaled < 9.0e18 else { return Int.max }
+            return Int(scaled)
         }
     }
 
