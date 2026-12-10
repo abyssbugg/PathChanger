@@ -212,3 +212,97 @@ final class PathChangerTestEnvironmentTests: XCTestCase {
         }
     }
 }
+
+/// A subprocess a test waits for must not hang the suite (OI-THREADS follow-up, 2026-12-10). Create it next to
+/// `run()`: if the process is still running after `seconds`, it is sent SIGTERM and, 2 s later, SIGKILL, so a
+/// blocked `readDataToEndOfFile()` or `waitUntilExit()` returns; `finish()` then fails the test. It runs on its
+/// own thread, not a dispatch queue, because a full global thread pool is one way a test hangs. A grandchild
+/// that inherited the pipe can still hold a read open; only the launched process is signalled.
+final class TestProcessWatchdog: @unchecked Sendable {
+    static let defaultSeconds: TimeInterval = 120
+
+    let label: String
+    let seconds: TimeInterval
+    private let condition = NSCondition()
+    private var finished = false
+    private var stopped = false
+
+    init(_ process: Process, seconds: TimeInterval = TestProcessWatchdog.defaultSeconds, label: String) {
+        self.label = label
+        self.seconds = seconds
+    }
+
+    /// Whether the watchdog had to stop the process.
+    var didStop: Bool {
+        condition.lock()
+        defer { condition.unlock() }
+        return stopped
+    }
+
+    /// Ends the watch; fails the test if the process had to be stopped.
+    func finish(file: StaticString = #filePath, line: UInt = #line) {
+        condition.lock()
+        finished = true
+        condition.signal()
+        let wasStopped = stopped
+        condition.unlock()
+        if wasStopped {
+            XCTFail("\(label): the process was still running after \(seconds) s and was stopped", file: file, line: line)
+        }
+    }
+}
+
+final class TestProcessWatchdogTests: XCTestCase {
+    func testAProcessStillRunningAtTheLimitIsStoppedSoItsPipeReadReturns() throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        process.arguments = ["20"]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        let started = Date()
+        let watchdog = TestProcessWatchdog(process, seconds: 0.5, label: "sleep 20")
+        try process.run()
+        _ = pipe.fileHandleForReading.readDataToEndOfFile()
+        try? pipe.fileHandleForReading.close()
+        process.waitUntilExit()
+        XCTAssertLessThan(Date().timeIntervalSince(started), 5, "the read and the wait return soon after the limit")
+        XCTAssertTrue(watchdog.didStop)
+        XCTAssertEqual(process.terminationReason, .uncaughtSignal)
+    }
+
+    func testAProcessThatIgnoresSIGTERMIsKilled() throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        process.arguments = ["-c", "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(20)"]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        let started = Date()
+        let watchdog = TestProcessWatchdog(process, seconds: 0.5, label: "ignores SIGTERM")
+        try process.run()
+        process.waitUntilExit()
+        XCTAssertLessThan(Date().timeIntervalSince(started), 8, "SIGKILL follows 2 s after SIGTERM")
+        XCTAssertTrue(watchdog.didStop)
+        XCTAssertEqual(process.terminationStatus, SIGKILL)
+    }
+
+    func testAProcessThatExitsInTimeIsLeftAlone() throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+        let watchdog = TestProcessWatchdog(process, seconds: 30, label: "true")
+        try process.run()
+        process.waitUntilExit()
+        watchdog.finish()
+        XCTAssertFalse(watchdog.didStop)
+        XCTAssertEqual(process.terminationStatus, 0)
+    }
+
+    func testAWatchdogWhoseProcessNeverStartedDoesNothing() {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/nonexistent/tmp_rovodev_none")
+        let watchdog = TestProcessWatchdog(process, seconds: 0.2, label: "never started")
+        XCTAssertThrowsError(try process.run())
+        Thread.sleep(forTimeInterval: 0.5)
+        XCTAssertFalse(watchdog.didStop)
+        watchdog.finish()
+    }
+}
