@@ -436,19 +436,54 @@ final class TestProcessWatchdogTests: XCTestCase {
         XCTAssertEqual(process.terminationReason, .uncaughtSignal)
     }
 
-    func testAProcessThatIgnoresSIGTERMIsKilled() throws {
+    func testAProcessThatIgnoresSIGTERMIsKilledOnlyAfterTheGracePeriod() throws {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-        process.arguments = ["-c", "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(20)"]
-        process.standardOutput = FileHandle.nullDevice
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", "trap '' TERM; echo ready; exec /bin/sleep 20"]
+        let output = Pipe()
+        process.standardOutput = output
         process.standardError = FileHandle.nullDevice
-        let started = Date()
         try process.run()
-        let watchdog = TestProcessWatchdog(watching: process, seconds: 0.5, label: "ignores SIGTERM")
+        guard Self.firstLine(of: output.fileHandleForReading, within: 5) == "ready" else {
+            kill(process.processIdentifier, SIGKILL)
+            process.waitUntilExit()
+            return XCTFail("the shell did not report that it ignores SIGTERM")
+        }
+        let watchdog = TestProcessWatchdog(watching: process, seconds: 0.3, label: "ignores SIGTERM")
         process.waitUntilExit()
-        XCTAssertLessThan(Date().timeIntervalSince(started), 8, "SIGKILL follows 2 s after SIGTERM")
-        XCTAssertTrue(watchdog.didStop)
+        try? output.fileHandleForReading.close()
+        let signals = watchdog.signalsSent
+        XCTAssertEqual(signals.map(\.signal), [SIGTERM, SIGKILL])
+        if signals.count == 2 {
+            XCTAssertGreaterThanOrEqual(
+                signals[0].sentAt.duration(to: signals[1].sentAt), .milliseconds(1900),
+                "SIGKILL waits the 2 s grace period after SIGTERM"
+            )
+        }
+        XCTAssertEqual(process.terminationReason, .uncaughtSignal)
         XCTAssertEqual(process.terminationStatus, SIGKILL)
+        XCTExpectFailure("the stopped process fails the test") {
+            watchdog.finish()
+        }
+    }
+
+    /// The first line `handle` delivers, or nil if none arrives within `seconds`; read on its own thread.
+    private static func firstLine(of handle: FileHandle, within seconds: TimeInterval) -> String? {
+        final class Box: @unchecked Sendable { var text = "" }
+        let box = Box()
+        let done = DispatchSemaphore(value: 0)
+        Thread {
+            var data = Data()
+            while data.contains(0x0A) == false {
+                let chunk = handle.availableData
+                if chunk.isEmpty { break }
+                data.append(chunk)
+            }
+            box.text = String(decoding: data, as: UTF8.self)
+            done.signal()
+        }.start()
+        guard done.wait(timeout: .now() + seconds) == .success else { return nil }
+        return box.text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     func testFinishFailsTheTestWhenTheProcessHadToBeStopped() throws {
