@@ -479,7 +479,7 @@ final class TestProcessWatchdogTests: XCTestCase {
                 if chunk.isEmpty { break }
                 data.append(chunk)
             }
-            box.text = String(decoding: data, as: UTF8.self)
+            box.text = String(bytes: data, encoding: .utf8) ?? ""
             done.signal()
         }.start()
         guard done.wait(timeout: .now() + seconds) == .success else { return nil }
