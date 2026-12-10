@@ -230,6 +230,34 @@ final class TestProcessWatchdog: @unchecked Sendable {
     init(_ process: Process, seconds: TimeInterval = TestProcessWatchdog.defaultSeconds, label: String) {
         self.label = label
         self.seconds = seconds
+        let watched = WatchedProcess(process: process)
+        let deadline = Date().addingTimeInterval(seconds)
+        let thread = Thread { [self] in
+            guard waitUntilFinished(orDeadline: deadline) == false, watched.process.isRunning else { return }
+            let pid = watched.process.processIdentifier
+            guard pid > 1 else { return }
+            condition.lock()
+            stopped = true
+            condition.unlock()
+            kill(pid, SIGTERM)
+            let killDeadline = Date().addingTimeInterval(2)
+            while watched.process.isRunning, Date() < killDeadline { usleep(20_000) }
+            if watched.process.isRunning { kill(pid, SIGKILL) }
+        }
+        thread.name = "TestProcessWatchdog: \(label)"
+        thread.start()
+    }
+
+    /// True when `finish()` came first, false when the deadline passed.
+    private func waitUntilFinished(orDeadline deadline: Date) -> Bool {
+        condition.lock()
+        defer { condition.unlock() }
+        while !finished, Date() < deadline { _ = condition.wait(until: deadline) }
+        return finished
+    }
+
+    private struct WatchedProcess: @unchecked Sendable {
+        let process: Process
     }
 
     /// Whether the watchdog had to stop the process.
