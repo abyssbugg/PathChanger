@@ -795,12 +795,12 @@ final class LintSizeRatchetTests: XCTestCase {
         process.standardError = handle
         process.standardInput = FileHandle.nullDevice
         do {
-            try process.run()
+            try TestProcessWatchdog.run(process, label: "run")
         } catch {
             try? handle.close()
             throw error
         }
-        process.waitUntilExit()
+        TestProcessWatchdog.waitUntilExit(process)
         try handle.close()
         return (process.terminationStatus, try String(contentsOf: outputURL, encoding: .utf8))
     }
@@ -878,14 +878,9 @@ final class BundleLocalizationsTests: XCTestCase {
             resourcesDir.path
         ]
         process.environment = ["PATH": "/usr/bin:/bin"]
-        let errorPipe = Pipe()
-        process.standardError = errorPipe
         process.standardOutput = FileHandle.nullDevice
-        try process.run()
-        let errorData = errorPipe.fileHandleForReading.readDataToEndOfFile()
-        try? errorPipe.fileHandleForReading.close()
-        process.waitUntilExit()
-        return (process.terminationStatus, String(bytes: errorData, encoding: .utf8) ?? "")
+        let errorOutput = try TestProcessWatchdog.runCapturingStandardError(process, label: "runScript")
+        return (process.terminationStatus, errorOutput)
     }
 
     private func table(at url: URL) -> [String: String]? {

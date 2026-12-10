@@ -212,3 +212,369 @@ final class PathChangerTestEnvironmentTests: XCTestCase {
         }
     }
 }
+
+/// A subprocess a test waits for must not hang the suite (OI-THREADS follow-up, 2026-12-10). Start it right after a
+/// successful `run()`: the limit counts from then on a monotonic clock. If the process is still running at the limit
+/// it is sent SIGTERM and, `gracePeriod` later, SIGKILL, so a blocked `readDataToEndOfFile()` or `waitUntilExit()`
+/// returns; `finish()` then fails the test, and it also fails when the wait itself ran past the limit. It runs on its
+/// own thread, not a dispatch queue, because a full global thread pool is one way a test hangs.
+///
+/// Every decision to signal and its record happen under one lock, and a signal is sent only while the pid still names
+/// the launched process (pid plus kernel start time, `ProcessIdentity`), so a pid reused after the process was reaped
+/// is never signalled; the window left is between that check and `kill`, microseconds. Only the launched process is
+/// signalled, not its process group: Foundation's `Process` cannot put the child in its own group before exec, and
+/// replacing it with `posix_spawn` in every test that runs a script would be new risk. A grandchild that inherited a
+/// pipe can therefore still hold a read open; read output from a file after the wait where that matters.
+final class TestProcessWatchdog: @unchecked Sendable {
+    static let defaultSeconds: TimeInterval = 120
+    static let gracePeriod: Duration = .seconds(2)
+
+    struct SentSignal {
+        let signal: Int32
+        let sentAt: ContinuousClock.Instant
+    }
+
+    let label: String
+    let seconds: TimeInterval
+    private let condition = NSCondition()
+    private let watched: WatchedProcess
+    private let identity: ProcessIdentity?
+    private var finished = false
+    private var expired = false
+    private var signals: [SentSignal] = []
+
+    /// Watches a process `run()` has already launched; the limit counts from now.
+    init(watching process: Process, seconds: TimeInterval = TestProcessWatchdog.defaultSeconds, label: String) {
+        self.label = label
+        self.seconds = seconds
+        watched = WatchedProcess(process: process)
+        identity = ProcessIdentity(of: process)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(seconds))
+        let thread = Thread { [self] in watch(until: deadline) }
+        thread.name = "TestProcessWatchdog: \(label)"
+        thread.start()
+    }
+
+    private func watch(until deadline: ContinuousClock.Instant) {
+        condition.lock()
+        defer { condition.unlock() }
+        while !finished {
+            let remaining = ContinuousClock.now.duration(to: deadline)
+            guard remaining > .zero else { break }
+            _ = condition.wait(until: Date().addingTimeInterval(Self.interval(min(remaining, .milliseconds(100)))))
+        }
+        guard !finished else { return }
+        expired = true
+        guard signalLocked(SIGTERM) else { return }
+        let killAt = ContinuousClock.now.advanced(by: Self.gracePeriod)
+        while isRunningLocked {
+            let remaining = ContinuousClock.now.duration(to: killAt)
+            guard remaining > .zero else {
+                _ = signalLocked(SIGKILL)
+                return
+            }
+            _ = condition.wait(until: Date().addingTimeInterval(Self.interval(min(remaining, .milliseconds(20)))))
+        }
+    }
+
+    private var isRunningLocked: Bool {
+        identity?.isStillRunning(watched.process) ?? false
+    }
+
+    /// Sends `signal` while the lock is held and only while the launched process is verified still running.
+    private func signalLocked(_ signal: Int32) -> Bool {
+        guard let identity, isRunningLocked else { return false }
+        signals.append(SentSignal(signal: signal, sentAt: .now))
+        kill(identity.pid, signal)
+        return true
+    }
+
+    private static func interval(_ duration: Duration) -> TimeInterval {
+        let parts = duration.components
+        return Double(parts.seconds) + Double(parts.attoseconds) / 1e18
+    }
+
+    private struct WatchedProcess: @unchecked Sendable {
+        let process: Process
+    }
+
+    /// Whether the watchdog had to stop the process.
+    var didStop: Bool {
+        signalsSent.isEmpty == false
+    }
+
+    /// The signals sent, in order, with when each was sent.
+    var signalsSent: [SentSignal] {
+        condition.lock()
+        defer { condition.unlock() }
+        return signals
+    }
+
+    /// Ends the watch; fails the test if the limit passed first, whether or not the process had to be stopped.
+    func finish(file: StaticString = #filePath, line: UInt = #line) {
+        condition.lock()
+        finished = true
+        condition.broadcast()
+        let wasExpired = expired
+        let wasStopped = signals.isEmpty == false
+        condition.unlock()
+        if wasStopped {
+            XCTFail("\(label): the process was still running after \(seconds) s and was stopped", file: file, line: line)
+        } else if wasExpired {
+            XCTFail("\(label): the wait ran past the \(seconds) s limit", file: file, line: line)
+        }
+    }
+}
+
+/// A launched process's pid and kernel start time, so a pid the system reused for another process is not taken for it.
+struct ProcessIdentity: Equatable {
+    let pid: pid_t
+    let startSeconds: UInt64
+    let startMicroseconds: UInt64
+
+    init(pid: pid_t, startSeconds: UInt64, startMicroseconds: UInt64) {
+        self.pid = pid
+        self.startSeconds = startSeconds
+        self.startMicroseconds = startMicroseconds
+    }
+
+    init?(pid: pid_t) {
+        guard pid > 1 else { return nil }
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+        self.init(pid: pid, startSeconds: info.pbi_start_tvsec, startMicroseconds: info.pbi_start_tvusec)
+    }
+
+    init?(of process: Process) {
+        guard process.isRunning else { return nil }
+        self.init(pid: process.processIdentifier)
+    }
+
+    /// True while `process` runs and its pid still names the process this identity was read from.
+    func isStillRunning(_ process: Process) -> Bool {
+        process.isRunning && ProcessIdentity(pid: pid) == self
+    }
+}
+
+extension TestProcessWatchdog {
+    private final class Registry: @unchecked Sendable {
+        let lock = NSLock()
+        var watchdogs: [ObjectIdentifier: TestProcessWatchdog] = [:]
+    }
+    private static let registry = Registry()
+
+    /// Runs `process` and watches it from launch; wait for it with `waitUntilExit(_:)`. One line for `try process.run()`.
+    static func run(_ process: Process, seconds: TimeInterval = defaultSeconds, label: String) throws {
+        try process.run()
+        let watchdog = TestProcessWatchdog(watching: process, seconds: seconds, label: label)
+        registry.lock.lock()
+        registry.watchdogs[ObjectIdentifier(process)] = watchdog
+        registry.lock.unlock()
+    }
+
+    /// Whether `run(_:seconds:label:)` left a watch on `process` that `waitUntilExit(_:)` has not ended.
+    static func isWatching(_ process: Process) -> Bool {
+        registry.lock.lock()
+        defer { registry.lock.unlock() }
+        return registry.watchdogs[ObjectIdentifier(process)] != nil
+    }
+
+    /// Waits for `process` and fails the test if its watchdog had to stop it. A process started elsewhere gets a
+    /// watch from now when `label` is given. One line for `process.waitUntilExit()`.
+    static func waitUntilExit(_ process: Process, label: String? = nil, file: StaticString = #filePath, line: UInt = #line) {
+        registry.lock.lock()
+        var watchdog = registry.watchdogs[ObjectIdentifier(process)]
+        registry.lock.unlock()
+        if watchdog == nil, let label {
+            watchdog = TestProcessWatchdog(watching: process, label: label)
+        }
+        process.waitUntilExit()
+        registry.lock.lock()
+        registry.watchdogs[ObjectIdentifier(process)] = nil
+        registry.lock.unlock()
+        watchdog?.finish(file: file, line: line)
+    }
+
+    /// Runs `process` under a watchdog, waits for it and returns what it wrote to standard error. The output goes
+    /// through a file read after the bounded wait, not a pipe read before it, so a child that keeps the descriptor
+    /// open (a background grandchild) cannot block the test.
+    static func runCapturingStandardError(
+        _ process: Process, seconds: TimeInterval = defaultSeconds, label: String,
+        file: StaticString = #filePath, line: UInt = #line
+    ) throws -> String {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("tmp_rovodev_stderr-\(UUID().uuidString).txt")
+        guard FileManager.default.createFile(atPath: url.path, contents: nil) else { throw CocoaError(.fileWriteUnknown) }
+        defer { try? FileManager.default.removeItem(at: url) }
+        let handle = try FileHandle(forWritingTo: url)
+        defer { try? handle.close() }
+        process.standardError = handle
+        try run(process, seconds: seconds, label: label)
+        waitUntilExit(process, file: file, line: line)
+        return String(bytes: try Data(contentsOf: url), encoding: .utf8) ?? ""
+    }
+}
+
+final class TestProcessWatchdogTests: XCTestCase {
+    func testRunAndWaitReportAProcessStillRunningAtTheLimit() throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        process.arguments = ["20"]
+        let started = Date()
+        try TestProcessWatchdog.run(process, seconds: 0.3, label: "sleep 20")
+        XCTExpectFailure("the stopped process fails the test") {
+            TestProcessWatchdog.waitUntilExit(process)
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(started), 5)
+        XCTAssertEqual(process.terminationReason, .uncaughtSignal)
+    }
+
+    func testRunAndWaitLeaveAProcessThatExitsInTimeAlone() throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+        try TestProcessWatchdog.run(process, label: "true")
+        TestProcessWatchdog.waitUntilExit(process)
+        XCTAssertEqual(process.terminationStatus, 0)
+    }
+
+    func testAProcessStillRunningAtTheLimitIsStoppedSoItsPipeReadReturns() throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        process.arguments = ["20"]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        let started = Date()
+        try process.run()
+        let watchdog = TestProcessWatchdog(watching: process, seconds: 0.5, label: "sleep 20")
+        _ = pipe.fileHandleForReading.readDataToEndOfFile()
+        try? pipe.fileHandleForReading.close()
+        process.waitUntilExit()
+        XCTAssertLessThan(Date().timeIntervalSince(started), 5, "the read and the wait return soon after the limit")
+        XCTAssertTrue(watchdog.didStop)
+        XCTAssertEqual(process.terminationReason, .uncaughtSignal)
+    }
+
+    func testAProcessThatIgnoresSIGTERMIsKilledOnlyAfterTheGracePeriod() throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", "trap '' TERM; echo ready; exec /bin/sleep 20"]
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        guard Self.firstLine(of: output.fileHandleForReading, within: 5) == "ready" else {
+            kill(process.processIdentifier, SIGKILL)
+            process.waitUntilExit()
+            return XCTFail("the shell did not report that it ignores SIGTERM")
+        }
+        let watchdog = TestProcessWatchdog(watching: process, seconds: 0.3, label: "ignores SIGTERM")
+        process.waitUntilExit()
+        try? output.fileHandleForReading.close()
+        let signals = watchdog.signalsSent
+        XCTAssertEqual(signals.map(\.signal), [SIGTERM, SIGKILL])
+        if signals.count == 2 {
+            XCTAssertGreaterThanOrEqual(
+                signals[0].sentAt.duration(to: signals[1].sentAt), .milliseconds(1900),
+                "SIGKILL waits the 2 s grace period after SIGTERM"
+            )
+        }
+        XCTAssertEqual(process.terminationReason, .uncaughtSignal)
+        XCTAssertEqual(process.terminationStatus, SIGKILL)
+        XCTExpectFailure("the stopped process fails the test") {
+            watchdog.finish()
+        }
+    }
+
+    /// The first line `handle` delivers, or nil if none arrives within `seconds`; read on its own thread.
+    private static func firstLine(of handle: FileHandle, within seconds: TimeInterval) -> String? {
+        final class Box: @unchecked Sendable { var text = "" }
+        let box = Box()
+        let done = DispatchSemaphore(value: 0)
+        Thread {
+            var data = Data()
+            while data.contains(0x0A) == false {
+                let chunk = handle.availableData
+                if chunk.isEmpty { break }
+                data.append(chunk)
+            }
+            box.text = String(bytes: data, encoding: .utf8) ?? ""
+            done.signal()
+        }.start()
+        guard done.wait(timeout: .now() + seconds) == .success else { return nil }
+        return box.text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func testFinishFailsTheTestWhenTheProcessHadToBeStopped() throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        process.arguments = ["20"]
+        try process.run()
+        let watchdog = TestProcessWatchdog(watching: process, seconds: 0.3, label: "sleep 20")
+        process.waitUntilExit()
+        XCTExpectFailure("finish() reports the stopped process") {
+            watchdog.finish()
+        }
+    }
+
+    func testFinishAfterTheLimitFailsEvenWhenTheProcessHadAlreadyExited() throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+        try process.run()
+        process.waitUntilExit()
+        let watchdog = TestProcessWatchdog(watching: process, seconds: 0.1, label: "true")
+        Thread.sleep(forTimeInterval: 0.4)
+        XCTAssertFalse(watchdog.didStop, "nothing is signalled once the process has exited")
+        XCTExpectFailure("a wait that ran past the limit fails the test") {
+            watchdog.finish()
+        }
+    }
+
+    func testAProcessThatExitsInTimeIsLeftAlone() throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+        try process.run()
+        let watchdog = TestProcessWatchdog(watching: process, seconds: 30, label: "true")
+        process.waitUntilExit()
+        watchdog.finish()
+        XCTAssertFalse(watchdog.didStop)
+        XCTAssertEqual(process.terminationStatus, 0)
+    }
+
+    func testARunThatFailsToLaunchLeavesNoWatch() {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/nonexistent/tmp_rovodev_none")
+        XCTAssertThrowsError(try TestProcessWatchdog.run(process, seconds: 0.2, label: "never started"))
+        XCTAssertFalse(TestProcessWatchdog.isWatching(process))
+    }
+
+    func testAnIdentityNamesItsProcessOnlyWhileThatProcessRuns() throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        process.arguments = ["20"]
+        try process.run()
+        let identity = try XCTUnwrap(ProcessIdentity(of: process))
+        XCTAssertEqual(identity.pid, process.processIdentifier)
+        XCTAssertTrue(identity.isStillRunning(process))
+        let reused = ProcessIdentity(
+            pid: identity.pid, startSeconds: identity.startSeconds, startMicroseconds: identity.startMicroseconds &+ 1
+        )
+        XCTAssertFalse(reused.isStillRunning(process), "a pid that now names a process started at another time is not it")
+        process.terminate()
+        process.waitUntilExit()
+        XCTAssertFalse(identity.isStillRunning(process))
+        XCTAssertNil(ProcessIdentity(of: process))
+    }
+
+    func testStandardErrorIsReadAfterTheWaitSoAGrandchildHoldingItCannotBlock() throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", "echo oops >&2; /bin/sleep 3 &"]
+        process.standardOutput = FileHandle.nullDevice
+        let started = ContinuousClock.now
+        let errorOutput = try TestProcessWatchdog.runCapturingStandardError(process, label: "sh with a background sleep")
+        XCTAssertLessThan(started.duration(to: .now), .seconds(2), "the grandchild's open descriptor does not hold the read")
+        XCTAssertEqual(errorOutput, "oops\n")
+        XCTAssertEqual(process.terminationStatus, 0)
+    }
+}
