@@ -313,6 +313,18 @@ final class TestProcessWatchdogTests: XCTestCase {
         XCTAssertEqual(process.terminationStatus, SIGKILL)
     }
 
+    func testFinishFailsTheTestWhenTheProcessHadToBeStopped() throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        process.arguments = ["20"]
+        let watchdog = TestProcessWatchdog(process, seconds: 0.3, label: "sleep 20")
+        try process.run()
+        process.waitUntilExit()
+        XCTExpectFailure("finish() reports the stopped process") {
+            watchdog.finish()
+        }
+    }
+
     func testAProcessThatExitsInTimeIsLeftAlone() throws {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/true")
