@@ -1656,8 +1656,8 @@ final class TunneldManagerTests: XCTestCase {
 
     /// Runs the managed runtime with the app's hardened environment and returns
     /// its exit status and combined output. Parse-only by construction: every
-    /// caller appends `--help`. The read end is drained and closed on every path
-    /// (the suite has hit an fd ceiling before).
+    /// caller appends `--help`. The output goes through a file read after the bounded
+    /// wait, so no pipe is left open on any path (the suite has hit an fd ceiling before).
     private static func runManagedPythonParseOnly(
         _ arguments: [String]
     ) -> (status: Int32, output: String) {
@@ -1665,20 +1665,15 @@ final class TunneldManagerTests: XCTestCase {
         process.executableURL = URL(fileURLWithPath: PythonPathResolver.managedPythonPath)
         process.arguments = arguments
         process.environment = ProcessEnvironment.configured()
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = pipe
         process.standardInput = FileHandle.nullDevice
         do {
-            try TestProcessWatchdog.run(process, label: "runManagedPythonParseOnly")
+            let data = try TestProcessWatchdog.runCapturing(
+                .standardOutputAndError, of: process, label: "runManagedPythonParseOnly"
+            )
+            return (process.terminationStatus, String(data: data, encoding: .utf8) ?? "")
         } catch {
-            try? pipe.fileHandleForReading.close()
-            return (-1, "could not launch \(PythonPathResolver.managedPythonPath): \(error)")
+            return (-1, "could not run \(PythonPathResolver.managedPythonPath): \(error)")
         }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        try? pipe.fileHandleForReading.close()
-        TestProcessWatchdog.waitUntilExit(process)
-        return (process.terminationStatus, String(data: data, encoding: .utf8) ?? "")
     }
 
     // MARK: - Held helper connection gate (defect 2, Wi-Fi injection repair Stage 2)
