@@ -5265,16 +5265,11 @@ asyncio.run(verify())
         XCTAssertEqual(status, 0, errorOutput)
     }
 
-    private func runManagedPython(_ code: String) throws -> (Int32, String) {
+    private func runManagedPython(_ code: String, caller: String = #function) throws -> (Int32, String) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: PythonPathResolver.managedPythonPath)
         process.arguments = ["-B", "-c", code]
-        let stderr = Pipe()
-        process.standardError = stderr
-        try TestProcessWatchdog.run(process, label: "runManagedPython")
-        let errorOutput = String(data: stderr.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        try? stderr.fileHandleForReading.close()
-        TestProcessWatchdog.waitUntilExit(process)
+        let errorOutput = try TestProcessWatchdog.runCapturingStandardError(process, label: caller)
         return (process.terminationStatus, errorOutput)
     }
 
