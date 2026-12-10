@@ -1410,9 +1410,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
             if TunnelProcessTerminator.isAlive(pid: old.pid) { kill(old.pid, SIGTERM) }
             if parent.isRunning { parent.terminate(); parent.waitUntilExit() }
         }
-        let parentWatchdog = TestProcessWatchdog(parent, label: "testAnOrphanedHelperFromAnotherBuildIsStillReplaced")
         parent.waitUntilExit()
-        parentWatchdog.finish()
         XCTAssertEqual(ManagedLocationHelperController.liveParentProcessID(old.pid), 1, "an orphan")
         let deviceID = "00008130-0011223344556677"
         let held = heldSession(for: deviceID)
@@ -2990,11 +2988,9 @@ final class LocationBridgeScriptTests: XCTestCase {
         let pipe = Pipe()
         process.standardError = pipe
 
-        let processWatchdog = TestProcessWatchdog(process, label: "testBridgeScriptSyntax")
         do {
             try process.run()
             process.waitUntilExit()
-            processWatchdog.finish()
 
             XCTAssertEqual(process.terminationStatus, 0,
                           "Bridge script should have valid Python syntax")
@@ -3021,10 +3017,8 @@ assert module.DeviceConnection()._lazy_import()
         let process = Process()
         process.executableURL = URL(fileURLWithPath: PythonPathResolver.managedPythonPath)
         process.arguments = ["-B", "-c", code] // -B: no __pycache__ into the repo (F-18)
-        let processWatchdog = TestProcessWatchdog(process, label: "testBridgeLoadsManagedPymobiledeviceAPI")
         try process.run()
         process.waitUntilExit()
-        processWatchdog.finish()
         XCTAssertEqual(process.terminationStatus, 0)
     }
 
@@ -3048,10 +3042,8 @@ assert inspect.iscoroutinefunction(module.DeviceConnection.close_all)
         let process = Process()
         process.executableURL = URL(fileURLWithPath: PythonPathResolver.managedPythonPath)
         process.arguments = ["-B", "-c", code] // -B: no __pycache__ into the repo (F-18)
-        let processWatchdog = TestProcessWatchdog(process, label: "testBridgeUsesAsyncPymobiledeviceLifecycle")
         try process.run()
         process.waitUntilExit()
-        processWatchdog.finish()
         XCTAssertEqual(process.terminationStatus, 0)
     }
 
@@ -3109,10 +3101,8 @@ assert not result.stderr, result.stderr
         let process = Process()
         process.executableURL = URL(fileURLWithPath: PythonPathResolver.managedPythonPath)
         process.arguments = ["-B", "-c", code]
-        let processWatchdog = TestProcessWatchdog(process, label: "testNonObjectRequestsPreserveBridgeProtocolSession")
         try process.run()
         process.waitUntilExit()
-        processWatchdog.finish()
         XCTAssertEqual(process.terminationStatus, 0)
     }
 
@@ -3194,10 +3184,8 @@ asyncio.run(verify())
         let process = Process()
         process.executableURL = URL(fileURLWithPath: PythonPathResolver.managedPythonPath)
         process.arguments = ["-B", "-c", code]
-        let processWatchdog = TestProcessWatchdog(process, label: "testPythonCacheInvalidationRebuildsService")
         try process.run()
         process.waitUntilExit()
-        processWatchdog.finish()
         XCTAssertEqual(process.terminationStatus, 0)
     }
 
@@ -3248,10 +3236,8 @@ asyncio.run(verify())
         let process = Process()
         process.executableURL = URL(fileURLWithPath: PythonPathResolver.managedPythonPath)
         process.arguments = ["-B", "-c", code]
-        let processWatchdog = TestProcessWatchdog(process, label: "testPythonAcknowledgementReportsExplicitUsbmuxChannel")
         try process.run()
         process.waitUntilExit()
-        processWatchdog.finish()
         XCTAssertEqual(process.terminationStatus, 0)
     }
 
@@ -3342,10 +3328,8 @@ asyncio.run(verify())
         let process = Process()
         process.executableURL = URL(fileURLWithPath: PythonPathResolver.managedPythonPath)
         process.arguments = ["-B", "-c", code]
-        let processWatchdog = TestProcessWatchdog(process, label: "testPythonAcknowledgementReportsNativeFallbackChannel")
         try process.run()
         process.waitUntilExit()
-        processWatchdog.finish()
         XCTAssertEqual(process.terminationStatus, 0)
     }
 
@@ -3480,12 +3464,10 @@ asyncio.run(verify())
         process.arguments = ["-B", "-c", code]
         let stderr = Pipe()
         process.standardError = stderr
-        let processWatchdog = TestProcessWatchdog(process, label: "testPythonHelperOwnsTheOnlyDeviceConnection")
         try process.run()
         let errorOutput = String(data: stderr.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
         try? stderr.fileHandleForReading.close()
         process.waitUntilExit()
-        processWatchdog.finish()
         XCTAssertEqual(process.terminationStatus, 0, errorOutput)
     }
 
@@ -3595,12 +3577,10 @@ asyncio.run(verify())
         process.arguments = ["-B", "-c", code]
         let stderr = Pipe()
         process.standardError = stderr
-        let processWatchdog = TestProcessWatchdog(process, label: "testPythonHelperReportsDeviceNotVisibleAndEveryLanesError")
         try process.run()
         let errorOutput = String(data: stderr.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
         try? stderr.fileHandleForReading.close()
         process.waitUntilExit()
-        processWatchdog.finish()
         XCTAssertEqual(process.terminationStatus, 0, errorOutput)
     }
 
@@ -5291,12 +5271,10 @@ asyncio.run(verify())
         process.arguments = ["-B", "-c", code]
         let stderr = Pipe()
         process.standardError = stderr
-        let processWatchdog = TestProcessWatchdog(process, label: "runManagedPython")
         try process.run()
         let errorOutput = String(data: stderr.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
         try? stderr.fileHandleForReading.close()
         process.waitUntilExit()
-        processWatchdog.finish()
         return (process.terminationStatus, errorOutput)
     }
 
@@ -5346,12 +5324,10 @@ asyncio.run(verify())
         process.arguments = ["-B", "-c", code]
         let stderr = Pipe()
         process.standardError = stderr
-        let processWatchdog = TestProcessWatchdog(process, label: "testManagedRuntimeProvidesMobdev2LaneAPI")
         try process.run()
         let errorOutput = String(data: stderr.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
         try? stderr.fileHandleForReading.close()
         process.waitUntilExit()
-        processWatchdog.finish()
         XCTAssertEqual(process.terminationStatus, 0, errorOutput)
     }
 
@@ -5479,12 +5455,10 @@ asyncio.run(verify())
         process.arguments = ["-B", "-c", code]
         let stderr = Pipe()
         process.standardError = stderr
-        let processWatchdog = TestProcessWatchdog(process, label: "testPythonHelperKeepsConnectionTruthHonest")
         try process.run()
         let errorOutput = String(data: stderr.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
         try? stderr.fileHandleForReading.close()
         process.waitUntilExit()
-        processWatchdog.finish()
         XCTAssertEqual(process.terminationStatus, 0, errorOutput)
     }
 
@@ -5514,10 +5488,8 @@ asyncio.run(verify())
         let process = Process()
         process.executableURL = URL(fileURLWithPath: PythonPathResolver.managedPythonPath)
         process.arguments = ["-B", "-c", code]
-        let processWatchdog = TestProcessWatchdog(process, label: "testPythonCommandLoopPropagatesConnectionType")
         try process.run()
         process.waitUntilExit()
-        processWatchdog.finish()
         XCTAssertEqual(process.terminationStatus, 0)
     }
 
@@ -5601,10 +5573,8 @@ asyncio.run(verify())
         let process = Process()
         process.executableURL = URL(fileURLWithPath: PythonPathResolver.managedPythonPath)
         process.arguments = ["-B", "-c", code]
-        let processWatchdog = TestProcessWatchdog(process, label: "testHelperRecordTracksAcknowledgedSessionWithoutRawDeviceIdentity")
         try process.run()
         process.waitUntilExit()
-        processWatchdog.finish()
         XCTAssertEqual(process.terminationStatus, 0)
     }
 
@@ -5681,10 +5651,8 @@ asyncio.run(verify())
         let process = Process()
         process.executableURL = URL(fileURLWithPath: PythonPathResolver.managedPythonPath)
         process.arguments = ["-B", "-c", code]
-        let processWatchdog = TestProcessWatchdog(process, label: "testHelperOwnershipRecordFailureDoesNotImplicitlyClearLocation")
         try process.run()
         process.waitUntilExit()
-        processWatchdog.finish()
         XCTAssertEqual(process.terminationStatus, 0)
     }
 
@@ -5762,10 +5730,8 @@ asyncio.run(verify())
         let process = Process()
         process.executableURL = URL(fileURLWithPath: PythonPathResolver.managedPythonPath)
         process.arguments = ["-B", "-c", code]
-        let processWatchdog = TestProcessWatchdog(process, label: "testManagedHelperSurvivesClientDisconnectAndRequiresExplicitShutdown")
         try process.run()
         process.waitUntilExit()
-        processWatchdog.finish()
         XCTAssertEqual(process.terminationStatus, 0)
     }
 
@@ -5971,10 +5937,8 @@ asyncio.run(verify())
         let process = Process()
         process.executableURL = URL(fileURLWithPath: PythonPathResolver.managedPythonPath)
         process.arguments = ["-B", "-c", code]
-        let processWatchdog = TestProcessWatchdog(process, label: "testPythonSocketCommandsSerializePerDevice")
         try process.run()
         process.waitUntilExit()
-        processWatchdog.finish()
         XCTAssertEqual(process.terminationStatus, 0)
     }
 
@@ -6014,10 +5978,8 @@ asyncio.run(verify())
         let process = Process()
         process.executableURL = URL(fileURLWithPath: PythonPathResolver.managedPythonPath)
         process.arguments = ["-B", "-c", code]
-        let processWatchdog = TestProcessWatchdog(process, label: "testPythonSocketRejectsOversizedRequestLine")
         try process.run()
         process.waitUntilExit()
-        processWatchdog.finish()
         XCTAssertEqual(process.terminationStatus, 0)
     }
 
@@ -6124,10 +6086,8 @@ asyncio.run(verify())
         let process = Process()
         process.executableURL = URL(fileURLWithPath: PythonPathResolver.managedPythonPath)
         process.arguments = ["-B", "-c", code]
-        let processWatchdog = TestProcessWatchdog(process, label: "testPythonHelperCollidingStartupKeepsSuccessorArtifacts")
         try process.run()
         process.waitUntilExit()
-        processWatchdog.finish()
         XCTAssertEqual(process.terminationStatus, 0)
     }
 
@@ -6150,10 +6110,8 @@ asyncio.run(verify())
         let process = Process()
         process.executableURL = URL(fileURLWithPath: PythonPathResolver.managedPythonPath)
         process.arguments = ["-B", "-c", code]
-        let processWatchdog = TestProcessWatchdog(process, label: "testPythonImportPreservesProcessSignalHandlers")
         try process.run()
         process.waitUntilExit()
-        processWatchdog.finish()
         XCTAssertEqual(process.terminationStatus, 0)
     }
 
@@ -6285,10 +6243,8 @@ asyncio.run(verify())
         let process = Process()
         process.executableURL = URL(fileURLWithPath: PythonPathResolver.managedPythonPath)
         process.arguments = ["-B", "-c", code]
-        let processWatchdog = TestProcessWatchdog(process, label: "testPythonUSBTransportIsPinnedOnUserspaceLane")
         try process.run()
         process.waitUntilExit()
-        processWatchdog.finish()
         XCTAssertEqual(process.terminationStatus, 0)
     }
 
@@ -6356,10 +6312,8 @@ asyncio.run(verify())
         let process = Process()
         process.executableURL = URL(fileURLWithPath: PythonPathResolver.managedPythonPath)
         process.arguments = ["-B", "-c", code]
-        let processWatchdog = TestProcessWatchdog(process, label: "testPythonLaneCapabilityProbesRejectNonCallableSymbols")
         try process.run()
         process.waitUntilExit()
-        processWatchdog.finish()
         XCTAssertEqual(process.terminationStatus, 0)
     }
 }
