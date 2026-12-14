@@ -578,3 +578,70 @@ final class TestProcessWatchdogTests: XCTestCase {
         XCTAssertEqual(process.terminationStatus, 0)
     }
 }
+
+/// 2026-12-14: a cleanup that removed the parent of a parent deleted /private/tmp itself, and with it every
+/// user-owned temporary file on the Mac. These checks run with a recording remover, so nothing real is removed.
+final class TestDirectoryCleanupTests: XCTestCase {
+    private var created: URL!
+    private var removed: [URL] = []
+
+    override func setUpWithError() throws {
+        created = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
+            .appendingPathComponent("pathchanger-cleanup-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try FileManager.default.createDirectory(at: created.appendingPathComponent("inside"),
+                                                withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        // The one real removal here: this test's own directory, through the guard.
+        try TestDirectoryCleanup.remove(created, createdAt: created)
+    }
+
+    private func attempt(_ target: URL, createdAt directory: URL? = nil) throws {
+        try TestDirectoryCleanup.remove(target, createdAt: directory ?? created) { self.removed.append($0) }
+    }
+
+    private func assertRefused(_ target: URL, createdAt directory: URL? = nil,
+                               file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertThrowsError(try attempt(target, createdAt: directory), target.path, file: file, line: line) {
+            XCTAssertTrue($0 is TestDirectoryCleanup.Refusal, "\($0)", file: file, line: line)
+        }
+        XCTAssertEqual(removed, [], "nothing may be removed for \(target.path)", file: file, line: line)
+    }
+
+    func testRemovesTheCreatedDirectoryAndPathsInsideIt() throws {
+        try attempt(created)
+        try attempt(created.appendingPathComponent("inside"))
+        XCTAssertEqual(removed.map(\.lastPathComponent), [created.lastPathComponent, "inside"])
+    }
+
+    func testRefusesTheTemporaryRootsThemselves() {
+        // The 2026-12-14 shape: two parents up from <created>/location-helper is /private/tmp.
+        assertRefused(created.appendingPathComponent("location-helper").deletingLastPathComponent()
+            .deletingLastPathComponent())
+        for root in ["/tmp", "/private/tmp", "/var/tmp", NSTemporaryDirectory(), "/"] {
+            assertRefused(URL(fileURLWithPath: root, isDirectory: true))
+            assertRefused(URL(fileURLWithPath: root, isDirectory: true),
+                          createdAt: URL(fileURLWithPath: root, isDirectory: true))
+        }
+    }
+
+    func testRefusesAnythingOutsideTheCreatedDirectory() throws {
+        let sibling = created.deletingLastPathComponent().appendingPathComponent(created.lastPathComponent + "-sibling")
+        try FileManager.default.createDirectory(at: sibling, withIntermediateDirectories: true)
+        defer { try? TestDirectoryCleanup.remove(sibling, createdAt: sibling) }
+        assertRefused(sibling)
+        // A link inside the created directory that leads out of it.
+        let link = created.appendingPathComponent("link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: sibling)
+        assertRefused(link)
+        // A created directory that is not inside a temporary root.
+        assertRefused(URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true),
+                      createdAt: URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true))
+    }
+
+    func testAMissingTargetIsNotRemovedAndNotAnError() throws {
+        try attempt(created.appendingPathComponent("never-made"))
+        XCTAssertEqual(removed, [])
+    }
+}
