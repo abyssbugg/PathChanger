@@ -689,4 +689,45 @@ final class TestDirectoryCleanupTests: XCTestCase {
         try attempt(created.appendingPathComponent("never-made"))
         XCTAssertEqual(removed, [])
     }
+
+    // PR 6 review: a temporary root can lie inside another (TMPDIR under /tmp); it is still a root, never a test's own.
+    func testRefusesACreatedDirectoryThatIsItselfATemporaryRoot() {
+        XCTAssertThrowsError(try TestDirectoryCleanup.remove(created, createdAt: created,
+                                                            temporaryRoots: ["/private/tmp", created.path]) {
+            self.removed.append($0)
+        })
+        XCTAssertEqual(removed, [])
+    }
+
+    // PR 6 review: the removal goes through resolved parents, so a link in the path cannot redirect it.
+    func testRemovesThroughResolvedParents() throws {
+        let real = created.appendingPathComponent("real")
+        let linked = created.appendingPathComponent("linked")
+        try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: linked, withDestinationURL: real)
+        try Data().write(to: real.appendingPathComponent("file"))
+        try attempt(linked.appendingPathComponent("file"))
+        XCTAssertEqual(removed.map(\.path), [real.appendingPathComponent("file").path])
+    }
+
+    // PR 6 review: only a missing target is "nothing to remove"; any other resolution failure is an error.
+    func testATargetThatCannotBeResolvedIsAnError() throws {
+        let locked = created.appendingPathComponent("locked")
+        try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0)], ofItemAtPath: locked.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0o700)], ofItemAtPath: locked.path)
+        }
+        XCTAssertThrowsError(try attempt(locked.appendingPathComponent("inside")))
+        XCTAssertEqual(removed, [])
+    }
+
+    // PR 6 review: a cleanup that cannot remove its directory fails the test instead of passing silently.
+    func testRemoveOrFailReportsARemovalError() {
+        XCTExpectFailure("the removal error must be reported") {
+            TestDirectoryCleanup.removeOrFail(created, createdAt: created, remover: { _ in
+                throw CocoaError(.fileWriteNoPermission)
+            })
+        }
+    }
 }
