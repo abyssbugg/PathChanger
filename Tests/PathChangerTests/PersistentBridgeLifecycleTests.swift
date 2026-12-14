@@ -517,7 +517,7 @@ final class LocationHelperAdoptionPathTests: XCTestCase {
     }
 
     func testAHelperRecordingTheRealPathsOfASymlinkedLaunchIsAdopted() async throws {
-        let (controller, python, bridge) = try makeController()
+        let controller = try makeController()
         try writeRecord(pythonPath: try XCTUnwrap(Self.realPath(python.path)),
                         bridgePath: try XCTUnwrap(Self.realPath(bridge.path)))
         let error = await refreshError(controller)
@@ -529,7 +529,7 @@ final class LocationHelperAdoptionPathTests: XCTestCase {
     }
 
     func testAHelperRecordingAnotherBridgeOrPythonIsStillRefused() async throws {
-        let (controller, python, bridge) = try makeController()
+        let controller = try makeController()
         // Same contents, another file: only the path differs, so only the path can refuse it.
         let otherBridge = root.appendingPathComponent("other_location_bridge.py")
         let otherPython = root.appendingPathComponent("other_python3")
@@ -537,11 +537,12 @@ final class LocationHelperAdoptionPathTests: XCTestCase {
         try FileManager.default.copyItem(at: python, to: otherPython)
         let realPython = try XCTUnwrap(Self.realPath(python.path))
         let realBridge = try XCTUnwrap(Self.realPath(bridge.path))
-        for (pythonPath, bridgePath, field) in [
-            (realPython, try XCTUnwrap(Self.realPath(otherBridge.path)), "bridge_path"),
-            (try XCTUnwrap(Self.realPath(otherPython.path)), realBridge, "python_path"),
-        ] {
-            try writeRecord(pythonPath: pythonPath, bridgePath: bridgePath)
+        let recordedPaths: [String: (python: String, bridge: String)] = [
+            "bridge_path": (realPython, try XCTUnwrap(Self.realPath(otherBridge.path))),
+            "python_path": (try XCTUnwrap(Self.realPath(otherPython.path)), realBridge)
+        ]
+        for (field, paths) in recordedPaths {
+            try writeRecord(pythonPath: paths.python, bridgePath: paths.bridge)
             let error = await refreshError(controller)
             XCTAssertEqual(error as? ManagedLocationHelperRecord.AdoptionError, .evidenceMismatch(field),
                            "a helper naming another \(field) was not refused: \(String(describing: error))")
@@ -566,13 +567,13 @@ final class LocationHelperAdoptionPathTests: XCTestCase {
         ManagedLocationHelperPaths(baseDirectory: root.appendingPathComponent("helper", isDirectory: true))
     }
 
-    private func makeController() throws -> (ManagedLocationHelperController, URL, URL) {
-        let python = root.appendingPathComponent("python3")
-        let bridge = root.appendingPathComponent("location_bridge.py")
+    private var python: URL { root.appendingPathComponent("python3") }
+    private var bridge: URL { root.appendingPathComponent("location_bridge.py") }
+
+    private func makeController() throws -> ManagedLocationHelperController {
         try Data("python stand-in".utf8).write(to: python)
         try Data("bridge stand-in".utf8).write(to: bridge)
-        let controller = ManagedLocationHelperController(paths: paths, pythonPath: python.path, bridgePath: bridge.path)
-        return (controller, python, bridge)
+        return ManagedLocationHelperController(paths: paths, pythonPath: python.path, bridgePath: bridge.path)
     }
 
     /// The record `scripts/location_bridge.py` writes, naming a live stand-in process.
@@ -600,7 +601,7 @@ final class LocationHelperAdoptionPathTests: XCTestCase {
             "bridge_sha256": hex(try Data(contentsOf: URL(fileURLWithPath: bridgePath))),
             "token_sha256": hex(Data(token.utf8)),
             "active_sessions": [],
-            "recent_results": [],
+            "recent_results": []
         ]
         try JSONSerialization.data(withJSONObject: record).write(to: paths.recordURL, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0o600)],
