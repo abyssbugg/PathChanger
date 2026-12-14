@@ -2010,6 +2010,16 @@ async def _execute_validated_socket_command(
     return response
 
 
+# Socket commands that skip the per-device command lock (AUDIT-01). ddi_mount talks to
+# the image mounter (its own service connection, not DVT), writes no helper record and
+# serializes itself per device (_ddi_mount_locks, which also lets a second mount reuse
+# the first's result). Under the command lock a mount of up to DDI_MOUNT_TIMEOUT_SECONDS
+# queued every connection_status probe behind it, and the app's health monitor ended a
+# healthy tunnel mid-mount. connection_status stays serialized: it uses the same DVT
+# connection as set_location and clear_location.
+_COMMANDS_OUTSIDE_COMMAND_LOCK = frozenset({"ddi_mount"})
+
+
 async def _handle_socket_client(
     reader, writer, connection, auth_token, helper_id, record_path, clients
 ):
@@ -2060,9 +2070,10 @@ async def _handle_socket_client(
                         # Serialize each device's mutation + record write across
                         # all clients; commands without a UDID (ping/status/quit)
                         # stay unserialized because they mutate no per-device
-                        # state.
+                        # state, and a DDI mount keeps its own per-device lock.
                         udid = request.get("udid")
-                        if isinstance(udid, str) and udid:
+                        if (isinstance(udid, str) and udid
+                                and request.get("cmd") not in _COMMANDS_OUTSIDE_COMMAND_LOCK):
                             async with connection.command_lock(udid):
                                 response = await _execute_validated_socket_command(
                                     connection, request, record_path
