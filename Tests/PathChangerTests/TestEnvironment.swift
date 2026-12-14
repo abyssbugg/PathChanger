@@ -126,25 +126,38 @@ enum TestDirectoryCleanup {
         case createdDirectoryMissing(String)
         case createdDirectoryNotInsideATemporaryRoot(String)
         case targetOutsideTheCreatedDirectory(target: String, created: String)
+        case unresolvable(path: String, errno: Int32)
     }
 
+    /// Removes `target` through its resolved parent directory, so a link in the path cannot redirect the removal (a
+    /// link that is the target itself is checked by where it leads and removed, not followed). A missing target is
+    /// nothing to remove; any other failure to resolve a path is an error.
     static func remove(_ target: URL, createdAt directory: URL,
+                       temporaryRoots: [String] = ["/tmp", "/var/tmp", NSTemporaryDirectory()],
                        remover: (URL) throws -> Void = { try FileManager.default.removeItem(at: $0) }) throws {
-        guard let resolvedTarget = realPath(target.path) else { return }
-        guard let resolvedDirectory = realPath(directory.path) else {
+        guard let resolvedTarget = try resolve(target.path) else { return }
+        guard let resolvedDirectory = try resolve(directory.path) else {
             throw Refusal.createdDirectoryMissing(directory.path)
         }
-        let roots = ["/tmp", "/var/tmp", NSTemporaryDirectory()].compactMap(realPath)
-        guard roots.contains(where: { resolvedDirectory.hasPrefix($0 + "/") }) else {
+        let roots = try temporaryRoots.compactMap(resolve)
+        guard !roots.contains(resolvedDirectory), roots.contains(where: { resolvedDirectory.hasPrefix($0 + "/") }) else {
             throw Refusal.createdDirectoryNotInsideATemporaryRoot(resolvedDirectory)
         }
-        guard resolvedTarget == resolvedDirectory || resolvedTarget.hasPrefix(resolvedDirectory + "/") else {
+        let isInside = { (path: String) in path == resolvedDirectory || path.hasPrefix(resolvedDirectory + "/") }
+        guard isInside(resolvedTarget) else {
             throw Refusal.targetOutsideTheCreatedDirectory(target: resolvedTarget, created: resolvedDirectory)
         }
-        try remover(target)
+        guard let resolvedParent = try resolve(target.deletingLastPathComponent().path) else {
+            throw Refusal.unresolvable(path: target.deletingLastPathComponent().path, errno: ENOENT)
+        }
+        let removal = URL(fileURLWithPath: resolvedParent, isDirectory: true).appendingPathComponent(target.lastPathComponent)
+        guard isInside(removal.path) else {
+            throw Refusal.targetOutsideTheCreatedDirectory(target: removal.path, created: resolvedDirectory)
+        }
+        try remover(removal)
     }
 
-    /// For a `defer`: removes as `remove` does, fails the running test on a refusal, ignores a removal error.
+    /// For a `defer`: removes as `remove` does and fails the running test on a refusal or a removal error.
     static func removeOrFail(_ target: URL, createdAt directory: URL,
                              remover: (URL) throws -> Void = { try FileManager.default.removeItem(at: $0) },
                              file: StaticString = #filePath, line: UInt = #line) {
@@ -152,11 +165,18 @@ enum TestDirectoryCleanup {
             try remove(target, createdAt: directory, remover: remover)
         } catch let refusal as Refusal {
             XCTFail("refused to remove \(target.path): \(refusal)", file: file, line: line)
-        } catch {}
+        } catch {
+            XCTFail("could not remove \(target.path): \(error)", file: file, line: line)
+        }
     }
 
-    private static func realPath(_ path: String) -> String? {
-        guard let resolved = realpath(path, nil) else { return nil }
+    /// realpath(3): nil when the path does not exist, a thrown error for any other failure.
+    private static func resolve(_ path: String) throws -> String? {
+        guard let resolved = realpath(path, nil) else {
+            let code = errno
+            if code == ENOENT { return nil }
+            throw Refusal.unresolvable(path: path, errno: code)
+        }
         defer { free(resolved) }
         return String(cString: resolved)
     }

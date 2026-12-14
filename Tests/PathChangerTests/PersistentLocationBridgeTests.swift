@@ -1956,7 +1956,7 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
     /// recorded for adoption of helpers launched by older builds.
     func testHelperSocketPathStaysWithinSunPathLimit() throws {
         let base = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
-            .appendingPathComponent(String(repeating: "a", count: 80), isDirectory: true)
+            .appendingPathComponent(String(repeating: "a", count: 72) + UUID().uuidString.prefix(8), isDirectory: true)
             .appendingPathComponent("location-helper", isDirectory: true)
         let socketRoot = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
             .appendingPathComponent("pc-sock-\(UUID().uuidString.prefix(8))", isDirectory: true)
