@@ -218,6 +218,40 @@ final class PersistentBridgeLifecycleTests: XCTestCase {
         await tearDown(helper)
     }
 
+    /// AUDIT-03: cancelling a command while the helper is working on it is the caller's
+    /// cancel, not a helper failure: CancellationError passes through unchanged and the
+    /// healthy helper stays adopted for the next command.
+    func testCancellingACommandInFlightRethrowsCancellationAndKeepsTheHelper() async throws {
+        let helper = try makeFakeHelper("inflight-cancel")
+        do {
+            try await helper.bridge.start()
+            let helperID = try XCTUnwrap(helper.bridge.adoptedHelperID)
+            helper.touch("hold-next-command")
+            let inFlight = Task { @MainActor () -> Result<Bool, Error> in
+                do { return .success(try await helper.bridge.ping()) } catch { return .failure(error) }
+            }
+            let held = await helper.waitFor("holding")
+            XCTAssertTrue(held, "the helper holds the command")
+            inFlight.cancel()
+            guard case .failure(let error) = await inFlight.value else {
+                return XCTFail("a command cancelled in flight must not report success")
+            }
+            XCTAssertTrue(error is CancellationError, "cancellation passes through unchanged, got \(error)")
+            XCTAssertTrue(helper.bridge.isRunning, "a cancel does not invalidate the helper")
+            XCTAssertEqual(helper.bridge.adoptedHelperID, helperID)
+
+            let sentBefore = helper.commands().count
+            let pinged = try await helper.bridge.ping()
+            XCTAssertTrue(pinged, "the next command goes through the same helper")
+            XCTAssertEqual(helper.commands().count, sentBefore + 1)
+            XCTAssertEqual(helper.bridge.adoptedHelperID, helperID, "no new helper was launched")
+        } catch {
+            await tearDown(helper)
+            throw error
+        }
+        await tearDown(helper)
+    }
+
     func testTheHelperDyingUnderACommandFailsItOnceAndTheNextStartLaunchesANewHelper() async throws {
         let helper = try makeFakeHelper("helper-death")
         do {

@@ -144,3 +144,93 @@ final class ModeTransportMatrixTests: XCTestCase {
         }
     }
 }
+
+/// AUDIT-04: a Teleport Move and a joystick start wait for a run that ended but whose last
+/// apply is still at the bridge, so the two never race on the device.
+@MainActor
+final class EngineUnwindBeforeMoveTests: XCTestCase {
+    private struct InFlightRun {
+        let state: AppState
+        let fake: FakeLocationInjector
+        let run: Task<Void, Never>
+    }
+
+    private static let session = LocationSessionIdentity(
+        stableDeviceID: "unwind-device", transport: .wifi, endpointClass: .unresolved, generation: 1
+    )
+    private let s0 = LocationCoordinate(latitude: 35.68000, longitude: 139.76000)
+    private let s1 = LocationCoordinate(latitude: 35.68090, longitude: 139.76000)
+    private let s2 = LocationCoordinate(latitude: 35.68090, longitude: 139.76110)
+    private let target = LocationCoordinate(latitude: 35.69000, longitude: 139.77000)
+
+    /// A Multi-Spot jump run whose second stop is still at the bridge.
+    private func makeRunWithAnApplyInFlight() async -> InFlightRun {
+        let fake = FakeLocationInjector()
+        let state = AppState(startBackgroundServices: false, locationInjector: fake, routeDelay: { _ in })
+        state.selectedDevice = Device(id: "unwind-device", displayName: "Unwind Device", connectionType: .wifi)
+        state.isTunneldRunning = true
+        state.activeMode = .route
+        state.autoSpeed = false
+        state.customSpeedMps = 20
+        state.updateFrequencyHz = 5
+        for stop in [s0, s1, s2] { state.stageLocation(stop, for: .route) }
+        state.setStopTravelSettings(
+            StopTravelSettings(arrival: .jump, jumpTiming: .fixed, holdSeconds: 2, progression: .automatic, repeatMode: .oneWay),
+            for: .route
+        )
+        state.locationSessionCoordinator.connectionReady(Self.session)
+        let run = Task { await state.startSimulation() }
+        await fake.waitUntilApplicationPending()
+        await fake.releaseNextApplication(session: Self.session)
+        await fake.waitUntilApplicationPending()  // stop 2 is at the bridge
+        return InFlightRun(state: state, fake: fake, run: run)
+    }
+
+    private func appliedCoordinates(_ fake: FakeLocationInjector) async -> [LocationCoordinate] {
+        await fake.calls().compactMap { call -> LocationCoordinate? in
+            if case .apply(let request) = call { return request.coordinate }
+            return nil
+        }
+    }
+
+    func testTeleportMoveWaitsForTheEndedRunsApplyBeforeSending() async {
+        let inFlight = await makeRunWithAnApplyInFlight()
+        let state = inFlight.state
+        let fake = inFlight.fake
+        state.activeMode = .teleport  // ends the run; its last apply is still at the bridge
+        state.stageLocation(target, for: .teleport)
+        let move = Task { await state.startSimulation() }
+        for _ in 0..<200 { await Task.yield() }
+        let whileHeld = await appliedCoordinates(fake)
+        XCTAssertEqual(whileHeld, [s0, s1], "Teleport sends nothing while the ended run's apply is in flight")
+
+        await fake.releaseNextApplication(session: Self.session)
+        await inFlight.run.value
+        await fake.waitUntilApplicationPending()
+        await fake.releaseNextApplication(session: Self.session)
+        await move.value
+        let applied = await appliedCoordinates(fake)
+        XCTAssertEqual(applied, [s0, s1, target])
+        XCTAssertEqual(state.currentLocation, target, "the Teleport target is the held location")
+    }
+
+    func testJoystickStartWaitsForTheEndedRunsApplyBeforeSending() async {
+        let inFlight = await makeRunWithAnApplyInFlight()
+        let state = inFlight.state
+        let fake = inFlight.fake
+        state.activeMode = .joystick  // ends the run; its last apply is still at the bridge
+        let move = Task { await state.startSimulation() }
+        for _ in 0..<200 { await Task.yield() }
+        let whileHeld = await appliedCoordinates(fake)
+        XCTAssertEqual(whileHeld, [s0, s1], "the joystick start point waits for the ended run's apply")
+
+        await fake.releaseNextApplication(session: Self.session)
+        await inFlight.run.value
+        await fake.waitUntilApplicationPending()
+        let applied = await appliedCoordinates(fake)
+        XCTAssertEqual(applied.count, 3, "then the joystick start point is sent")
+        await fake.releaseNextApplication(session: Self.session)
+        await move.value
+        await state.stopSimulation()
+    }
+}
