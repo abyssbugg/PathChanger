@@ -3409,21 +3409,15 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
             Logger.error("[PersistentBridge] \(request.cmd) could not be encoded: \(error.localizedDescription)", category: .device)
             lastError = error
             throw PersistentBridgeError.invalidResponse(error.localizedDescription)
+        } catch is CancellationError {
+            // AUDIT-03: the caller cancelled (Stop, a mode change, a newer joystick point).
+            // The helper is healthy: keep it, and hand the cancel back unchanged.
+            Logger.info("[PersistentBridge] \(request.cmd) cancelled by its caller; the helper is kept", category: .device)
+            throw CancellationError()
         } catch {
             Self.logCommandFailure(request.cmd, error.localizedDescription)
             invalidateManagedHelperState(after: error, failedOn: helperConnection)
             throw PersistentBridgeError.invalidResponse(error.localizedDescription)
-        }
-    }
-
-    /// A failed command's line, with UDID-shaped tokens redacted. set_location failures
-    /// are repeat-suppressed: the joystick retries at its update rate.
-    private static func logCommandFailure(_ command: String, _ text: String) {
-        let line = "[PersistentBridge] \(command) failed: " + LogRedaction.redactingDeviceIdentifiers(text)
-        if command == "set_location" {
-            Logger.error(line, category: .device, repeatKey: "PersistentBridge.set_location")
-        } else {
-            Logger.error(line, category: .device)
         }
     }
 
