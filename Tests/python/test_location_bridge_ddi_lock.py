@@ -1,0 +1,192 @@
+"""AUDIT-01: a long Developer Disk Image mount never starves liveness probes.
+
+Serves the real scripts/location_bridge.py socket handler over a real Unix socket,
+with a real DeviceConnection whose image mount is held open by the test. Before the
+fix every socket command with a UDID took the device's command lock, so three
+connection_status probes queued behind the mount and the app's health monitor
+declared a healthy tunnel dead. Run: python3 Tests/python/test_location_bridge_ddi_lock.py
+"""
+import asyncio
+import importlib.util
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.dont_write_bytecode = True
+_spec = importlib.util.spec_from_file_location("location_bridge", ROOT / "scripts" / "location_bridge.py")
+lb = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(lb)
+
+UDID = "00008120-000A1B2C3D4E5F60"
+TOKEN = "test-token"
+PROMPT = 1.0  # a probe answered within this many seconds was not queued behind the mount
+
+
+class Location:
+    def __init__(self, log):
+        self.log = log
+
+    async def set(self, lat, lng):
+        self.log.append("set")
+
+    async def clear(self):
+        self.log.append("clear")
+
+
+class Stack:
+    async def aclose(self):
+        return None
+
+
+class HeldDevice:
+    """A real DeviceConnection holding a fake connection; its image mount and,
+    when asked, its location set wait for the test to release them."""
+
+    def __init__(self):
+        self.log = []
+        self.mount_started = asyncio.Event()
+        self.release_mount = asyncio.Event()
+        self.held = [self.release_mount]  # released when a scenario ends, pass or fail
+        self.mounts = 0
+        conn = lb.DeviceConnection()
+        conn._initialized = True
+        conn._image_mounter_service = object()
+        conn._ddi_auto_mount = object()
+        conn._service_cache[conn._cache_key(UDID, None)] = {
+            "stack": Stack(), "provider": "provider", "dvt": object(),
+            "location": Location(self.log), "channel": "userspaceRSD",
+            "endpoint_class": "remoteServiceDiscovery", "physical_transport": "USB",
+        }
+
+        async def prove(cache_key, cached=None):
+            return None
+
+        async def mount(key, provider):
+            self.mounts += 1
+            self.mount_started.set()
+            await self.release_mount.wait()
+
+        conn._prove_dvt = prove
+        conn._mount_ddi = mount
+        self.conn = conn
+
+
+class DDIMountDoesNotStarveProbes(unittest.TestCase):
+    def setUp(self):
+        # A short private directory: AF_UNIX paths are limited to ~104 bytes.
+        self.directory = tempfile.mkdtemp(prefix="pc-a01-", dir="/tmp")
+        self.socket_path = os.path.join(self.directory, "h.sock")
+        self.record_path = os.path.join(self.directory, "helper.json")
+        self.streams = []
+
+    def tearDown(self):
+        # Only the directory mkdtemp created for this test.
+        shutil.rmtree(self.directory)
+
+    def serve(self, device, scenario):
+        async def main():
+            clients = set()
+            server = await asyncio.start_unix_server(
+                lambda reader, writer: lb._handle_socket_client(
+                    reader, writer, device.conn, TOKEN, "helper-t", self.record_path, clients),
+                path=self.socket_path)
+            try:
+                return await asyncio.wait_for(scenario(), 30.0)
+            finally:
+                # A failed check must not leave a handler waiting forever.
+                for event in device.held:
+                    event.set()
+                for _, writer in self.streams:
+                    writer.close()
+                server.close()
+                await asyncio.wait_for(server.wait_closed(), 5.0)
+        return asyncio.run(main())
+
+    async def client(self):
+        stream = await asyncio.open_unix_connection(self.socket_path)
+        self.streams.append(stream)
+        return stream
+
+    async def send(self, stream, cmd, **fields):
+        reader, writer = stream
+        request = {"cmd": cmd, "request_id": f"{cmd}-{id(fields)}", "session_generation": 1,
+                   "auth_token": TOKEN, "udid": UDID, **fields}
+        writer.write((json.dumps(request) + "\n").encode())
+        await writer.drain()
+        return json.loads((await reader.readline()).decode())
+
+    def test_status_probes_answer_while_a_mount_is_held(self):
+        device = HeldDevice()
+
+        async def scenario():
+            mount = asyncio.ensure_future(self.send(await self.client(), "ddi_mount"))
+            await asyncio.wait_for(device.mount_started.wait(), 5.0)
+            prober = await self.client()
+            for attempt in range(3):
+                try:
+                    reply = await asyncio.wait_for(self.send(prober, "connection_status"), PROMPT)
+                except TimeoutError:
+                    return self.fail(f"probe {attempt + 1} queued behind the held mount")
+                self.assertTrue(reply.get("connected"), reply)
+            self.assertFalse(mount.done(), "the mount is still running")
+            device.release_mount.set()
+            reply = await mount
+            self.assertTrue(reply.get("mounted"), reply)
+
+        self.serve(device, scenario)
+
+    def test_a_second_mount_waits_for_the_first_and_reuses_its_result(self):
+        device = HeldDevice()
+
+        async def scenario():
+            first = asyncio.ensure_future(self.send(await self.client(), "ddi_mount"))
+            await asyncio.wait_for(device.mount_started.wait(), 5.0)
+            second = asyncio.ensure_future(self.send(await self.client(), "ddi_mount"))
+            for _ in range(50):
+                await asyncio.sleep(0.01)
+            self.assertFalse(second.done(), "the second mount waits for the first")
+            device.release_mount.set()
+            replies = await asyncio.gather(first, second)
+            for reply in replies:
+                self.assertTrue(reply.get("mounted"), reply)
+            self.assertEqual(device.mounts, 1, "the second mount coalesced into the first")
+
+        self.serve(device, scenario)
+
+    def test_a_probe_still_waits_behind_a_location_command(self):
+        # The DVT connection carries one command at a time: set_location and
+        # connection_status both use it, so they stay serialized per device.
+        device = HeldDevice()
+        set_started, release_set = asyncio.Event(), asyncio.Event()
+        device.held.append(release_set)
+        real_set = device.conn.set_location
+
+        async def held_set(*args, **kwargs):
+            set_started.set()
+            await release_set.wait()
+            return await real_set(*args, **kwargs)
+
+        device.conn.set_location = held_set
+
+        async def scenario():
+            moving = asyncio.ensure_future(
+                self.send(await self.client(), "set_location", lat=1.0, lng=2.0))
+            await asyncio.wait_for(set_started.wait(), 5.0)
+            probe = asyncio.ensure_future(self.send(await self.client(), "connection_status"))
+            for _ in range(30):
+                await asyncio.sleep(0.01)
+            self.assertFalse(probe.done(), "the probe waits for the location command")
+            release_set.set()
+            await moving  # its record write is outside this test; only the order matters
+            self.assertTrue((await probe).get("connected"))
+
+        self.serve(device, scenario)
+
+
+if __name__ == "__main__":
+    unittest.main()
