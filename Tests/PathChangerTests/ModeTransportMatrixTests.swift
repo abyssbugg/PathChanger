@@ -158,9 +158,9 @@ final class EngineUnwindBeforeMoveTests: XCTestCase {
     private static let session = LocationSessionIdentity(
         stableDeviceID: "unwind-device", transport: .wifi, endpointClass: .unresolved, generation: 1
     )
-    private let s0 = LocationCoordinate(latitude: 35.68000, longitude: 139.76000)
-    private let s1 = LocationCoordinate(latitude: 35.68090, longitude: 139.76000)
-    private let s2 = LocationCoordinate(latitude: 35.68090, longitude: 139.76110)
+    private let stop1 = LocationCoordinate(latitude: 35.68000, longitude: 139.76000)
+    private let stop2 = LocationCoordinate(latitude: 35.68090, longitude: 139.76000)
+    private let stop3 = LocationCoordinate(latitude: 35.68090, longitude: 139.76110)
     private let target = LocationCoordinate(latitude: 35.69000, longitude: 139.77000)
 
     /// A Multi-Spot jump run whose second stop is still at the bridge.
@@ -173,7 +173,7 @@ final class EngineUnwindBeforeMoveTests: XCTestCase {
         state.autoSpeed = false
         state.customSpeedMps = 20
         state.updateFrequencyHz = 5
-        for stop in [s0, s1, s2] { state.stageLocation(stop, for: .route) }
+        for stop in [stop1, stop2, stop3] { state.stageLocation(stop, for: .route) }
         state.setStopTravelSettings(
             StopTravelSettings(arrival: .jump, jumpTiming: .fixed, holdSeconds: 2, progression: .automatic, repeatMode: .oneWay),
             for: .route
@@ -202,7 +202,7 @@ final class EngineUnwindBeforeMoveTests: XCTestCase {
         let move = Task { await state.startSimulation() }
         for _ in 0..<200 { await Task.yield() }
         let whileHeld = await appliedCoordinates(fake)
-        XCTAssertEqual(whileHeld, [s0, s1], "Teleport sends nothing while the ended run's apply is in flight")
+        XCTAssertEqual(whileHeld, [stop1, stop2], "Teleport sends nothing while the ended run's apply is in flight")
 
         await fake.releaseNextApplication(session: Self.session)
         await inFlight.run.value
@@ -210,7 +210,7 @@ final class EngineUnwindBeforeMoveTests: XCTestCase {
         await fake.releaseNextApplication(session: Self.session)
         await move.value
         let applied = await appliedCoordinates(fake)
-        XCTAssertEqual(applied, [s0, s1, target])
+        XCTAssertEqual(applied, [stop1, stop2, target])
         XCTAssertEqual(state.currentLocation, target, "the Teleport target is the held location")
     }
 
@@ -222,7 +222,7 @@ final class EngineUnwindBeforeMoveTests: XCTestCase {
         let move = Task { await state.startSimulation() }
         for _ in 0..<200 { await Task.yield() }
         let whileHeld = await appliedCoordinates(fake)
-        XCTAssertEqual(whileHeld, [s0, s1], "the joystick start point waits for the ended run's apply")
+        XCTAssertEqual(whileHeld, [stop1, stop2], "the joystick start point waits for the ended run's apply")
 
         await fake.releaseNextApplication(session: Self.session)
         await inFlight.run.value
