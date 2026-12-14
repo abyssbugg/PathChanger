@@ -117,6 +117,51 @@ enum PathChangerTestEnvironment {
     }
 }
 
+/// Removes a directory a test created, or a path inside it, and nothing else. 2026-12-14: a cleanup that removed the
+/// parent of a parent deleted /private/tmp itself, and with it every user-owned temporary file on the Mac. The
+/// created directory must lie strictly inside a temporary root (/tmp, /var/tmp, the user's temporary directory), and
+/// the target, links resolved, must be that directory or lie inside it; anything else is refused before removal.
+enum TestDirectoryCleanup {
+    enum Refusal: Error, Equatable {
+        case createdDirectoryMissing(String)
+        case createdDirectoryNotInsideATemporaryRoot(String)
+        case targetOutsideTheCreatedDirectory(target: String, created: String)
+    }
+
+    static func remove(_ target: URL, createdAt directory: URL,
+                       remover: (URL) throws -> Void = { try FileManager.default.removeItem(at: $0) }) throws {
+        guard let resolvedTarget = realPath(target.path) else { return }
+        guard let resolvedDirectory = realPath(directory.path) else {
+            throw Refusal.createdDirectoryMissing(directory.path)
+        }
+        let roots = ["/tmp", "/var/tmp", NSTemporaryDirectory()].compactMap(realPath)
+        guard roots.contains(where: { resolvedDirectory.hasPrefix($0 + "/") }) else {
+            throw Refusal.createdDirectoryNotInsideATemporaryRoot(resolvedDirectory)
+        }
+        guard resolvedTarget == resolvedDirectory || resolvedTarget.hasPrefix(resolvedDirectory + "/") else {
+            throw Refusal.targetOutsideTheCreatedDirectory(target: resolvedTarget, created: resolvedDirectory)
+        }
+        try remover(target)
+    }
+
+    /// For a `defer`: removes as `remove` does, fails the running test on a refusal, ignores a removal error.
+    static func removeOrFail(_ target: URL, createdAt directory: URL,
+                             remover: (URL) throws -> Void = { try FileManager.default.removeItem(at: $0) },
+                             file: StaticString = #filePath, line: UInt = #line) {
+        do {
+            try remove(target, createdAt: directory, remover: remover)
+        } catch let refusal as Refusal {
+            XCTFail("refused to remove \(target.path): \(refusal)", file: file, line: line)
+        } catch {}
+    }
+
+    private static func realPath(_ path: String) -> String? {
+        guard let resolved = realpath(path, nil) else { return nil }
+        defer { free(resolved) }
+        return String(cString: resolved)
+    }
+}
+
 final class PathChangerTestEnvironmentTests: XCTestCase {
     func testDeviceIntegrationRequiresExactOptIn() {
         XCTAssertFalse(PathChangerTestEnvironment.runsDeviceIntegrationTests(environment: [:]))

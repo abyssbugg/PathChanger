@@ -1961,8 +1961,8 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
         let socketRoot = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
             .appendingPathComponent("pc-sock-\(UUID().uuidString.prefix(8))", isDirectory: true)
         defer {
-            try? FileManager.default.removeItem(at: socketRoot)
-            try? FileManager.default.removeItem(at: base.deletingLastPathComponent())
+            TestDirectoryCleanup.removeOrFail(socketRoot, createdAt: socketRoot)
+            TestDirectoryCleanup.removeOrFail(base.deletingLastPathComponent(), createdAt: base.deletingLastPathComponent())
         }
         let paths = ManagedLocationHelperPaths(baseDirectory: base, socketDirectory: socketRoot)
 
@@ -2071,14 +2071,14 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let bridgeScript = repositoryRoot.appendingPathComponent("scripts/location_bridge.py")
         // A base directory long enough that its legacy socket path exceeds sun_path.
-        let root = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
-            .appendingPathComponent(String(repeating: "m", count: 82), isDirectory: true)
-            .appendingPathComponent("location-helper", isDirectory: true)
+        let legacyRoot = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
+            .appendingPathComponent(String(repeating: "m", count: 74) + UUID().uuidString.prefix(8), isDirectory: true)
+        let root = legacyRoot.appendingPathComponent("location-helper", isDirectory: true)
         let socketRoot = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
             .appendingPathComponent("pc-sock-\(UUID().uuidString.prefix(8))")
         defer {
-            try? FileManager.default.removeItem(at: root.deletingLastPathComponent().deletingLastPathComponent())
-            try? FileManager.default.removeItem(at: socketRoot)
+            TestDirectoryCleanup.removeOrFail(legacyRoot, createdAt: legacyRoot)
+            TestDirectoryCleanup.removeOrFail(socketRoot, createdAt: socketRoot)
         }
         let paths = ManagedLocationHelperPaths(baseDirectory: root, socketDirectory: socketRoot)
         let token = try paths.prepare()
