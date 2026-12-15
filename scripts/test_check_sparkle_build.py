@@ -15,6 +15,7 @@ import importlib.util
 import io
 import json
 import plistlib
+import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -167,8 +168,10 @@ def static_checks() -> None:
            and "BUILD: ${{ steps.version.outputs.build }}" in block
            and "ALLOW_FIRST_RELEASE: ${{ vars.SPARKLE_ALLOW_FIRST_RELEASE }}" in block,
            "release.yml: inputs reach the check through env")
-    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
-    report("scripts/run-python-tests.sh" in step_block(ci, "Python Tests"), "ci.yml: runs every Python test")
+    ci = (ROOT / ".circleci" / "config.yml").read_text()
+    python_tests = re.search(r"(?m)^\s+name: Python Tests\n\s+command: (.*)$", ci)
+    report(bool(python_tests) and python_tests.group(1).strip() == "scripts/run-python-tests.sh",
+           "CircleCI: runs every Python test")
     runner = ROOT / "scripts" / "run-python-tests.sh"
     listed = subprocess.run(["bash", str(runner), "--list"], cwd=ROOT, capture_output=True, text=True)
     on_disk = sorted(str(p.relative_to(ROOT)) for pattern in ("scripts/test_*.py", "Tests/python/test_*.py")

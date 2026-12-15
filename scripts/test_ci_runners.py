@@ -68,7 +68,9 @@ def self_tests() -> None:
 
 def repository_checks() -> None:
     workflows = sorted((ROOT / ".github/workflows").glob("*.yml"))
-    report(len(workflows) >= 4, "the four workflows are present", str([w.name for w in workflows]))
+    report(len(workflows) >= 3, "the release, release-validation and bump workflows are present", str([w.name for w in workflows]))
+    report(not (ROOT / ".github/workflows/ci.yml").exists(),
+           "GitHub Actions runs no development CI: CircleCI is the only CI (owner decision 2026-12-15)")
     for path in workflows:
         problems = workflow_problems(path.read_text(encoding="utf-8"))
         report(not problems, f"{path.name} uses {RUNNER} and pins Xcode 27.2", "; ".join(problems))
@@ -82,15 +84,17 @@ def a1_checks() -> None:
     the tests. `swift test` runs outside the app (Bundle.main is the xctest tool), so 49
     resource/localization tests can only fail there."""
     strip = lambda text: "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
-    ci = strip((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
     cci = strip((ROOT / ".circleci/config.yml").read_text(encoding="utf-8"))
-    build = re.search(r"(?ms)^  build:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)", ci)
-    report(bool(build) and "swift test" not in build.group(1), "ci.yml build job does not run swift test")
-    report(bool(build) and "swift build -c debug" in build.group(1) and "swift build -c release" in build.group(1),
-           "ci.yml build job still builds Debug and Release")
     job = re.search(r"(?ms)^  build-test:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|^workflows:|\Z)", cci)
     report(bool(job) and "swift test" not in job.group(1), "CircleCI build-test job does not run swift test")
-    report("xcodebuild test" in ci and "xcodebuild test" in cci, "both CIs run the app-hosted scheme gate")
+    report(bool(job) and "swift build -c debug" in job.group(1) and "swift build -c release" in job.group(1),
+           "CircleCI build-test job builds Debug and Release")
+    report("xcodebuild test" in cci, "CircleCI runs the app-hosted scheme gate")
+    report(re.search(r"(?m)^\s+xcode: 27\.2\.0$", cci) is not None, "CircleCI pins Xcode 27.2")
+    workflow = re.search(r"(?ms)^workflows:\n(.*)", cci)
+    for name in ("config-validation", "security-scan", "lint", "build-test", "scheme-gate"):
+        report(bool(workflow) and re.search(rf"(?m)^\s+- {name}$", workflow.group(1)) is not None,
+               f"CircleCI runs the required {name} job")
 
 
 def main() -> int:
