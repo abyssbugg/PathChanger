@@ -117,6 +117,71 @@ enum PathChangerTestEnvironment {
     }
 }
 
+/// Removes a directory a test created, or a path inside it, and nothing else. 2026-12-14: a cleanup that removed the
+/// parent of a parent deleted /private/tmp itself, and with it every user-owned temporary file on the Mac. The
+/// created directory must lie strictly inside a temporary root (/tmp, /var/tmp, the user's temporary directory), and
+/// the target, links resolved, must be that directory or lie inside it; anything else is refused before removal.
+enum TestDirectoryCleanup {
+    enum Refusal: Error, Equatable {
+        case createdDirectoryMissing(String)
+        case createdDirectoryNotInsideATemporaryRoot(String)
+        case targetOutsideTheCreatedDirectory(target: String, created: String)
+        case unresolvable(path: String, errno: Int32)
+    }
+
+    /// Removes `target` through its resolved parent directory, so a link in the path cannot redirect the removal (a
+    /// link that is the target itself is checked by where it leads and removed, not followed). A missing target is
+    /// nothing to remove; any other failure to resolve a path is an error.
+    static func remove(_ target: URL, createdAt directory: URL,
+                       temporaryRoots: [String] = ["/tmp", "/var/tmp", NSTemporaryDirectory()],
+                       remover: (URL) throws -> Void = { try FileManager.default.removeItem(at: $0) }) throws {
+        guard let resolvedTarget = try resolve(target.path) else { return }
+        guard let resolvedDirectory = try resolve(directory.path) else {
+            throw Refusal.createdDirectoryMissing(directory.path)
+        }
+        let roots = try temporaryRoots.compactMap(resolve)
+        guard !roots.contains(resolvedDirectory), roots.contains(where: { resolvedDirectory.hasPrefix($0 + "/") }) else {
+            throw Refusal.createdDirectoryNotInsideATemporaryRoot(resolvedDirectory)
+        }
+        let isInside = { (path: String) in path == resolvedDirectory || path.hasPrefix(resolvedDirectory + "/") }
+        guard isInside(resolvedTarget) else {
+            throw Refusal.targetOutsideTheCreatedDirectory(target: resolvedTarget, created: resolvedDirectory)
+        }
+        guard let resolvedParent = try resolve(target.deletingLastPathComponent().path) else {
+            throw Refusal.unresolvable(path: target.deletingLastPathComponent().path, errno: ENOENT)
+        }
+        let removal = URL(fileURLWithPath: resolvedParent, isDirectory: true).appendingPathComponent(target.lastPathComponent)
+        guard isInside(removal.path) else {
+            throw Refusal.targetOutsideTheCreatedDirectory(target: removal.path, created: resolvedDirectory)
+        }
+        try remover(removal)
+    }
+
+    /// For a `defer`: removes as `remove` does and fails the running test on a refusal or a removal error.
+    static func removeOrFail(_ target: URL, createdAt directory: URL,
+                             remover: (URL) throws -> Void = { try FileManager.default.removeItem(at: $0) },
+                             file: StaticString = #filePath, line: UInt = #line) {
+        do {
+            try remove(target, createdAt: directory, remover: remover)
+        } catch let refusal as Refusal {
+            XCTFail("refused to remove \(target.path): \(refusal)", file: file, line: line)
+        } catch {
+            XCTFail("could not remove \(target.path): \(error)", file: file, line: line)
+        }
+    }
+
+    /// realpath(3): nil when the path does not exist, a thrown error for any other failure.
+    private static func resolve(_ path: String) throws -> String? {
+        guard let resolved = realpath(path, nil) else {
+            let code = errno
+            if code == ENOENT { return nil }
+            throw Refusal.unresolvable(path: path, errno: code)
+        }
+        defer { free(resolved) }
+        return String(cString: resolved)
+    }
+}
+
 final class PathChangerTestEnvironmentTests: XCTestCase {
     func testDeviceIntegrationRequiresExactOptIn() {
         XCTAssertFalse(PathChangerTestEnvironment.runsDeviceIntegrationTests(environment: [:]))
@@ -576,5 +641,113 @@ final class TestProcessWatchdogTests: XCTestCase {
         XCTAssertLessThan(started.duration(to: .now), .seconds(2), "the grandchild's open descriptor does not hold the read")
         XCTAssertEqual(errorOutput, "oops\n")
         XCTAssertEqual(process.terminationStatus, 0)
+    }
+}
+
+/// 2026-12-14: a cleanup that removed the parent of a parent deleted /private/tmp itself, and with it every
+/// user-owned temporary file on the Mac. These checks run with a recording remover, so nothing real is removed.
+final class TestDirectoryCleanupTests: XCTestCase {
+    private var created: URL!
+    private var removed: [URL] = []
+
+    override func setUpWithError() throws {
+        created = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
+            .appendingPathComponent("pathchanger-cleanup-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try FileManager.default.createDirectory(at: created.appendingPathComponent("inside"),
+                                                withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        // The one real removal here: this test's own directory, through the guard.
+        try TestDirectoryCleanup.remove(created, createdAt: created)
+    }
+
+    private func attempt(_ target: URL, createdAt directory: URL? = nil) throws {
+        try TestDirectoryCleanup.remove(target, createdAt: directory ?? created) { self.removed.append($0) }
+    }
+
+    private func assertRefused(_ target: URL, createdAt directory: URL? = nil,
+                               file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertThrowsError(try attempt(target, createdAt: directory), target.path, file: file, line: line) {
+            XCTAssertTrue($0 is TestDirectoryCleanup.Refusal, "\($0)", file: file, line: line)
+        }
+        XCTAssertEqual(removed, [], "nothing may be removed for \(target.path)", file: file, line: line)
+    }
+
+    func testRemovesTheCreatedDirectoryAndPathsInsideIt() throws {
+        try attempt(created)
+        try attempt(created.appendingPathComponent("inside"))
+        XCTAssertEqual(removed.map(\.lastPathComponent), [created.lastPathComponent, "inside"])
+    }
+
+    func testRefusesTheTemporaryRootsThemselves() {
+        // The 2026-12-14 shape: two parents up from <created>/location-helper is /private/tmp.
+        assertRefused(created.appendingPathComponent("location-helper").deletingLastPathComponent()
+            .deletingLastPathComponent())
+        for root in ["/tmp", "/private/tmp", "/var/tmp", NSTemporaryDirectory(), "/"] {
+            assertRefused(URL(fileURLWithPath: root, isDirectory: true))
+            assertRefused(URL(fileURLWithPath: root, isDirectory: true),
+                          createdAt: URL(fileURLWithPath: root, isDirectory: true))
+        }
+    }
+
+    func testRefusesAnythingOutsideTheCreatedDirectory() throws {
+        let sibling = created.deletingLastPathComponent().appendingPathComponent(created.lastPathComponent + "-sibling")
+        try FileManager.default.createDirectory(at: sibling, withIntermediateDirectories: true)
+        defer { try? TestDirectoryCleanup.remove(sibling, createdAt: sibling) }
+        assertRefused(sibling)
+        // A link inside the created directory that leads out of it.
+        let link = created.appendingPathComponent("link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: sibling)
+        assertRefused(link)
+        // A created directory that is not inside a temporary root.
+        assertRefused(URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true),
+                      createdAt: URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true))
+    }
+
+    func testAMissingTargetIsNotRemovedAndNotAnError() throws {
+        try attempt(created.appendingPathComponent("never-made"))
+        XCTAssertEqual(removed, [])
+    }
+
+    // PR 6 review: a temporary root can lie inside another (TMPDIR under /tmp); it is still a root, never a test's own.
+    func testRefusesACreatedDirectoryThatIsItselfATemporaryRoot() {
+        XCTAssertThrowsError(try TestDirectoryCleanup.remove(created, createdAt: created,
+                                                            temporaryRoots: ["/private/tmp", created.path]) {
+            self.removed.append($0)
+        })
+        XCTAssertEqual(removed, [])
+    }
+
+    // PR 6 review: the removal goes through resolved parents, so a link in the path cannot redirect it.
+    func testRemovesThroughResolvedParents() throws {
+        let real = created.appendingPathComponent("real")
+        let linked = created.appendingPathComponent("linked")
+        try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: linked, withDestinationURL: real)
+        try Data().write(to: real.appendingPathComponent("file"))
+        try attempt(linked.appendingPathComponent("file"))
+        XCTAssertEqual(removed.map(\.path), [real.appendingPathComponent("file").path])
+    }
+
+    // PR 6 review: only a missing target is "nothing to remove"; any other resolution failure is an error.
+    func testATargetThatCannotBeResolvedIsAnError() throws {
+        let locked = created.appendingPathComponent("locked")
+        try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0)], ofItemAtPath: locked.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0o700)], ofItemAtPath: locked.path)
+        }
+        XCTAssertThrowsError(try attempt(locked.appendingPathComponent("inside")))
+        XCTAssertEqual(removed, [])
+    }
+
+    // PR 6 review: a cleanup that cannot remove its directory fails the test instead of passing silently.
+    func testRemoveOrFailReportsARemovalError() {
+        XCTExpectFailure("the removal error must be reported") {
+            TestDirectoryCleanup.removeOrFail(created, createdAt: created, remover: { _ in
+                throw CocoaError(.fileWriteNoPermission)
+            })
+        }
     }
 }
