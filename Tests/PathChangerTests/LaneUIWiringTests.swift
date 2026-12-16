@@ -7,6 +7,8 @@
 //  that can be tested headlessly is tested as values, not strings.
 //
 
+import AppKit
+import SwiftUI
 import XCTest
 @testable import PathChanger
 
@@ -48,6 +50,50 @@ final class TunnelPillEnablementTests: XCTestCase {
         let content = try Self.source("ContentView.swift")
         XCTAssertTrue(content.contains("isRunning: isRunning"),
                       "TunnelPillModel.resolve must pass isRunning into isEnabled")
+    }
+
+    /// AUDIT-08: an unconfirmed Stop must actually render its status text beside Start
+    /// tunnel (a visibly wider non-primary face), rather than hiding behind "Start tunnel".
+    @MainActor
+    func testTunnelPillFaceRendersUnconfirmedStopStatusVisually() {
+        let confirmed = TunnelPillModel.resolve(
+            isRunning: false, requiresLocationQuitDecision: false,
+            isWaitingForDevice: false, isStarting: false, isError: false,
+            isAutoReconnecting: false, hasSelectedDevice: true,
+            stopUnconfirmed: false
+        )
+        let unconfirmed = TunnelPillModel.resolve(
+            isRunning: false, requiresLocationQuitDecision: false,
+            isWaitingForDevice: false, isStarting: false, isError: false,
+            isAutoReconnecting: false, hasSelectedDevice: true,
+            stopUnconfirmed: true, retryRemaining: 2, retryBudget: 3
+        )
+        let confirmedWidth = NSHostingView(rootView: TunnelPillFace(model: confirmed)).fittingSize.width
+        let unconfirmedWidth = NSHostingView(rootView: TunnelPillFace(model: unconfirmed)).fittingSize.width
+        XCTAssertGreaterThan(
+            unconfirmedWidth,
+            confirmedWidth + 80,
+            "unconfirmed Stop face (\(unconfirmedWidth) pt) must show statusText beside Start tunnel, not only Start tunnel (\(confirmedWidth) pt)"
+        )
+    }
+
+    /// AUDIT-08: `.disabled(!isTunnelPillEnabled)` and the pill's accessibility identity
+    /// must apply to the tunnel pill Button before attaching the Retry Disconnect overlay,
+    /// so Retry Disconnect stays clickable when no device is selected.
+    func testRetryDisconnectOverlayIsOutsideTunnelPillDisabledModifier() throws {
+        let chrome = try Self.source("OrganicChrome.swift")
+        let startRange = try XCTUnwrap(chrome.range(of: "private var tunnelButton: some View {"))
+        let endRange = try XCTUnwrap(chrome.range(of: "private func chromeIconButton(", range: startRange.upperBound..<chrome.endIndex))
+        let body = String(chrome[startRange.lowerBound..<endRange.lowerBound])
+        let disabledRange = try XCTUnwrap(body.range(of: ".disabled(!isTunnelPillEnabled)"))
+        let pillIdRange = try XCTUnwrap(body.range(of: ".accessibilityIdentifier(\"tunnel.pill\")"))
+        let retryOverlayRange = try XCTUnwrap(body.range(of: ".overlay(alignment: .bottomTrailing)"))
+        let retryIdRange = try XCTUnwrap(body.range(of: ".accessibilityIdentifier(\"tunnel.retryDisconnect\")"))
+        XCTAssertLessThan(disabledRange.lowerBound, retryOverlayRange.lowerBound,
+                          "Retry Disconnect overlay must be attached after .disabled(!isTunnelPillEnabled)")
+        XCTAssertLessThan(pillIdRange.lowerBound, retryOverlayRange.lowerBound,
+                          "Retry Disconnect overlay must be attached after tunnel.pill accessibility modifiers")
+        XCTAssertLessThan(retryOverlayRange.lowerBound, retryIdRange.lowerBound)
     }
 
     private static func source(_ name: String) throws -> String {
