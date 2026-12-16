@@ -75,6 +75,11 @@ final class TunnelPillEnablementTests: XCTestCase {
             confirmedWidth + 80,
             "unconfirmed Stop face (\(unconfirmedWidth) pt) must show statusText beside Start tunnel, not only Start tunnel (\(confirmedWidth) pt)"
         )
+        XCTAssertLessThan(
+            unconfirmedWidth,
+            290,
+            "unconfirmed Stop face (\(unconfirmedWidth) pt) must stay compact enough to preserve the 800×560 minimum window width"
+        )
     }
 
     /// AUDIT-08: `.disabled(!isTunnelPillEnabled)` and the pill's accessibility identity
