@@ -517,9 +517,11 @@ struct OrganicTitleBar: View {
         .accessibilityLabel(tunnelPillModel.accessibilityLabel)
         .accessibilityValue(tunnelPillModel.accessibilityValue)
         .accessibilityIdentifier("tunnel.pill")
-        .help(appState.isTunnelAutoReconnecting && !tunneldManager.isRunning
-              ? "PathChanger keeps trying to reconnect. Click to stop reconnecting."
-              : connectionHelp)
+        .help(tunnelPillModel.stopUnconfirmed && tunnelPillModel.phase == .stopped
+              ? tunnelPillModel.statusText
+              : (appState.isTunnelAutoReconnecting && !tunneldManager.isRunning
+                 ? "PathChanger keeps trying to reconnect. Click to stop reconnecting."
+                 : connectionHelp))
         .confirmationDialog(
             "Stop the tunnel?",
             isPresented: $confirmTunnelStop
@@ -879,7 +881,7 @@ struct TunnelPillFace: View {
                     .font(Organic.body(12, weight: .bold))
             } else {
                 indicator
-                Text(model.statusText)
+                Text(pillStatusText)
                     .font(Organic.body(12, weight: .semibold))
                     .foregroundStyle(statusInk)
                 if let action = model.actionText {
@@ -917,6 +919,10 @@ struct TunnelPillFace: View {
     private var primaryInk: Color { model.isEnabled ? Organic.accentInk : Organic.neutral600 }
 
     private var isUnconfirmedStop: Bool { model.phase == .stopped && model.stopUnconfirmed }
+
+    private var pillStatusText: String {
+        isUnconfirmedStop ? L10n.text("tunnel.pill.stopUnconfirmedShort", "Stop unconfirmed") : model.statusText
+    }
 
     private var dot: Color {
         if isUnconfirmedStop { return Organic.danger }
