@@ -474,7 +474,7 @@ extension TestProcessWatchdog {
         file: StaticString = #filePath, line: UInt = #line
     ) throws -> Data {
         let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("tmp_rovodev_output-\(UUID().uuidString).txt")
+            .appendingPathComponent("pathchanger-test-output-\(UUID().uuidString).txt")
         guard FileManager.default.createFile(atPath: url.path, contents: nil) else { throw CocoaError(.fileWriteUnknown) }
         defer { try? FileManager.default.removeItem(at: url) }
         let handle = try FileHandle(forWritingTo: url)
