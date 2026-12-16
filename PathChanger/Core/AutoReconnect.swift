@@ -318,6 +318,14 @@ enum TunnelAutoReconnectPolicy {
     /// How long to look away while someone else's Start or Stop runs (a state change
     /// wakes the driver sooner).
     static let busyRecheck: TimeInterval = 5
+    /// AUDIT-11: a reconnect stops after the location recovery's 30 minutes from the loss
+    /// (PRODUCT_REQUIREMENTS 7.4) or after `maximumAttempts` attempts, whichever comes
+    /// first. The cap is about twice what the retry timer alone makes in that time, so signs
+    /// of the phone cannot drive attempts without end. Only an explicit user action, or a
+    /// tunnel live for `stableResetInterval`, starts a new budget.
+    static let maximumDuration: TimeInterval = AutoReconnectBudget.maxDuration
+    static let maximumAttempts = 120
+    static let stableResetInterval: TimeInterval = 60
 
     struct Inputs: Equatable {
         var isEnabled: Bool
@@ -335,6 +343,10 @@ enum TunnelAutoReconnectPolicy {
         /// The phone became visible, or an admitted advert arrived, while the last attempt
         /// ran: one follow-up attempt is due as soon as it ended.
         var followUpDue: Bool = false
+        /// Since the loss that began this budget.
+        var secondsSinceLoss: TimeInterval = 0
+        /// Attempts made in this budget, successful or not.
+        var attemptsSinceLoss = 0
     }
 
     enum Refusal: Equatable {
@@ -342,6 +354,12 @@ enum TunnelAutoReconnectPolicy {
         case stoppedByUser
         case connected
         case noDevice
+        case budgetExhausted(BudgetLimit)
+    }
+
+    enum BudgetLimit: Equatable {
+        case attempts
+        case duration
     }
 
     enum Decision: Equatable {
@@ -368,6 +386,9 @@ enum TunnelAutoReconnectPolicy {
         case .idle, .error:
             break
         }
+        if let limit = exhaustedLimit(inputs) { return .stop(.budgetExhausted(limit)) }
+        // No wait outlasts the budget: the 30 minutes end even with no wake.
+        let remaining = maximumDuration - max(inputs.secondsSinceLoss, 0)
         guard let deviceID = inputs.deviceID, ArgumentSanitizer.isValidDeviceUDID(deviceID) else {
             return .stop(.noDevice)
         }
@@ -375,10 +396,28 @@ enum TunnelAutoReconnectPolicy {
         if inputs.followUpDue { return .attempt(deviceID: deviceID) }
         let since = max(inputs.secondsSinceLastTry, 0)
         if inputs.phoneBecameVisible {
-            return since >= visibilitySpacing ? .attempt(deviceID: deviceID) : .wait(seconds: visibilitySpacing - since)
+            return since >= visibilitySpacing ? .attempt(deviceID: deviceID) : .wait(seconds: min(visibilitySpacing - since, remaining))
         }
         let delay = retryDelay(afterFailedAttempts: inputs.failedAttempts)
-        return since >= delay ? .attempt(deviceID: deviceID) : .wait(seconds: delay - since)
+        return since >= delay ? .attempt(deviceID: deviceID) : .wait(seconds: min(delay - since, remaining))
+    }
+
+    /// The budget limit reached, if any (attempts first when both are).
+    static func exhaustedLimit(_ inputs: Inputs) -> BudgetLimit? {
+        if inputs.attemptsSinceLoss >= maximumAttempts { return .attempts }
+        if inputs.secondsSinceLoss >= maximumDuration { return .duration }
+        return nil
+    }
+
+    /// The notice under the tunnel pill once a reconnect ran out of budget.
+    static func exhaustedText(_ limit: BudgetLimit) -> String {
+        let reason: String
+        switch limit {
+        case .attempts: reason = "after \(maximumAttempts) attempts"
+        case .duration: reason = "after \(Int(maximumDuration / 60)) minutes"
+        }
+        return "PathChanger stopped trying to reconnect to the iPhone \(reason). Keep it unlocked and on "
+            + "this Wi-Fi, or connect the cable, then click the tunnel button to reconnect."
     }
 }
 
@@ -400,7 +439,7 @@ struct TunnelAutoReconnectEnvironment {
 }
 
 /// Reopens the tunnel after it left running for a reason the user did not cause (a health
-/// failure or a lost phone), until it is live again or the user stops it. Attempts go through `startTunnelAutomatically`, which opens only
+/// failure or a lost phone), until it is live again, the user stops it, or its budget runs out. Attempts go through `startTunnelAutomatically`, which opens only
 /// the helper's unprivileged connection and never elevates.
 @MainActor
 final class TunnelAutoReconnector: ObservableObject {
@@ -409,6 +448,9 @@ final class TunnelAutoReconnector: ObservableObject {
     /// The last failed attempt's error, shown under the Reconnecting notice; nil before
     /// the first attempt and after the reconnect ends.
     @Published private(set) var lastAttemptError: String?
+    /// AUDIT-11: the limit the last reconnect stopped at, until the tunnel is live again or
+    /// an explicit user action starts a new budget; nil otherwise.
+    @Published private(set) var exhaustedLimit: TunnelAutoReconnectPolicy.BudgetLimit?
 
     private let environment: TunnelAutoReconnectEnvironment
     private var tunnel: any TunnelReconnectControlling { environment.tunnel }
@@ -438,6 +480,11 @@ final class TunnelAutoReconnector: ObservableObject {
     private var advertHints = RemotePairingAdvertHintLimiter()
     private var lastTry = Date.distantPast
     private var failedAttempts = 0
+    /// When the loss that began the current budget happened, and the attempts made since.
+    private var budgetStartedAt: Date?
+    private var budgetAttempts = 0
+    /// When the tunnel last went live.
+    private var liveSince: Date?
     /// An attempt is in flight; a sign of the phone now asks for one follow-up after it
     /// (live 2026-11-03 04:00:25: the fresh advert came 1 s before an attempt gave up).
     private var isAttempting = false
@@ -485,6 +532,14 @@ final class TunnelAutoReconnector: ObservableObject {
         waiter.signalReachable()
     }
 
+    /// AUDIT-11: an explicit Start, Reconnect tunnel, Reapply location or Move starts a new
+    /// budget (at once if a reconnect is running) and ends an exhausted one's notice.
+    func resetBudgetForUserAction() {
+        budgetStartedAt = task == nil ? nil : environment.now()
+        budgetAttempts = 0
+        exhaustedLimit = nil
+    }
+
     /// Stop reconnecting for good (Quit). Stop Tunnel ends it through the lifecycle latch
     /// instead. A health failure during Quit's teardown must not re-arm it: its attempt
     /// would relaunch the helper Quit had just stopped.
@@ -505,6 +560,7 @@ final class TunnelAutoReconnector: ObservableObject {
     private func controlChanged() {
         guard let task else { return }
         if case .stop(let refusal) = TunnelAutoReconnectPolicy.evaluate(inputs()) {
+            noteStop(refusal)
             task.cancel()
             runID &+= 1
             finish()
@@ -523,6 +579,8 @@ final class TunnelAutoReconnector: ObservableObject {
         switch state {
         case .running:
             isReconnecting = false
+            liveSince = environment.now()
+            exhaustedLimit = nil
         case .error:
             guard case .running = previous else { break }
             if wasArmed {
@@ -543,7 +601,11 @@ final class TunnelAutoReconnector: ObservableObject {
     private func arm() {
         guard task == nil, !isShutDown else { return }
         // The facts that do not depend on the state that is still being written.
-        let decision = TunnelAutoReconnectPolicy.evaluate(inputs(tunnel: .error("")))
+        // A new loss: the loop checks the budget, which may carry on a spent one.
+        var facts = inputs(tunnel: .error(""))
+        facts.secondsSinceLoss = 0
+        facts.attemptsSinceLoss = 0
+        let decision = TunnelAutoReconnectPolicy.evaluate(facts)
         guard case .stop(let refusal) = decision else {
             start()
             return
@@ -554,8 +616,19 @@ final class TunnelAutoReconnector: ObservableObject {
     private func start() {
         runID &+= 1
         let id = runID
+        let now = environment.now()
+        // A tunnel live for a full minute (or no budget yet) begins a new budget; one that
+        // came back only briefly carries on the spent one, so a flapping tunnel stays bounded.
+        let liveLongEnough = liveSince.map {
+            now.timeIntervalSince($0) >= TunnelAutoReconnectPolicy.stableResetInterval
+        } ?? true
+        if budgetStartedAt == nil || liveLongEnough {
+            budgetStartedAt = now
+            budgetAttempts = 0
+        }
+        exhaustedLimit = nil
         failedAttempts = 0
-        lastTry = environment.now()
+        lastTry = now
         visibilityHint = nil
         followUpRequested = false
         advertHints.reset()
@@ -578,7 +651,9 @@ final class TunnelAutoReconnector: ObservableObject {
             phoneBecameVisible: phoneBecameVisible,
             secondsSinceLastTry: environment.now().timeIntervalSince(lastTry),
             failedAttempts: failedAttempts,
-            followUpDue: followUpRequested && !isAttempting
+            followUpDue: followUpRequested && !isAttempting,
+            secondsSinceLoss: budgetStartedAt.map { environment.now().timeIntervalSince($0) } ?? 0,
+            attemptsSinceLoss: budgetAttempts
         )
     }
 
@@ -587,6 +662,7 @@ final class TunnelAutoReconnector: ObservableObject {
         while !Task.isCancelled {
             switch TunnelAutoReconnectPolicy.evaluate(inputs()) {
             case .stop(let refusal):
+                noteStop(refusal)
                 Logger.info("[TunnelReconnect] Stopped: \(refusal)", category: .device)
                 return
             case .busy:
@@ -607,6 +683,7 @@ final class TunnelAutoReconnector: ObservableObject {
                     category: .device
                 )
                 isAttempting = true
+                budgetAttempts += 1
                 await tunnel.startTunnelAutomatically(deviceId: deviceID)
                 isAttempting = false
                 guard !Task.isCancelled else { return }
@@ -621,6 +698,14 @@ final class TunnelAutoReconnector: ObservableObject {
                 failedAttempts += 1
             }
         }
+    }
+
+    /// AUDIT-11: a reconnect that ran out of budget says so until the tunnel is live again.
+    private func noteStop(_ refusal: TunnelAutoReconnectPolicy.Refusal) {
+        guard case .budgetExhausted(let limit) = refusal else { return }
+        exhaustedLimit = limit
+        Logger.info("[TunnelReconnect] Gave up at the \(limit) limit after \(budgetAttempts) attempts",
+                    category: .device)
     }
 
     private func finish() {
