@@ -158,3 +158,50 @@ final class BoundedProcessRunnerTests: XCTestCase {
         XCTAssertEqual(result.stderr.count, 300_000)
     }
 }
+
+/// AUDIT-02 (external audit 2026-12-13): the USB check sliced merged stdout+stderr from the first "[" to the last
+/// "]", so a "]" before the first "[" trapped (Range requires lowerBound <= upperBound) and ended the app. The check
+/// now reads standard output of a clean exit only, through DeviceManager's bracket-aware parser.
+@MainActor
+final class UsbmuxListUSBCheckTests: XCTestCase {
+    private let usbPhone = #"[{"UniqueDeviceID": "00000000-0000000000000000", "ConnectionType": "USB"}]"#
+
+    private func result(_ termination: BoundedProcessResult.Termination = .exited(0),
+                        stdout: String, stderr: String = "") -> BoundedSeparatedProcessResult {
+        BoundedSeparatedProcessResult(termination: termination, stdout: stdout, stderr: stderr)
+    }
+
+    func testBracketsOutOfOrderReportNoUSBInsteadOfTrapping() {
+        for stdout in ["] [", "]", "[", "noise ] then [ more", "]]][[[", ""] {
+            XCTAssertFalse(TunneldManager.usbmuxListReportsUSB(result(stdout: stdout), for: nil), stdout)
+        }
+    }
+
+    func testStandardErrorNeverReachesTheParse() {
+        XCTAssertTrue(TunneldManager.usbmuxListReportsUSB(
+            result(stdout: usbPhone, stderr: "WARNING ] retrying [ usbmuxd"), for: nil))
+        XCTAssertFalse(TunneldManager.usbmuxListReportsUSB(result(stdout: "", stderr: usbPhone), for: nil),
+                       "a list that only appears on standard error is not usbmux's answer")
+    }
+
+    func testAFailedRunReportsNoUSB() {
+        for termination: BoundedProcessResult.Termination in [.exited(1), .timedOut, .outputLimitExceeded, .cancelled,
+                                                              .launchFailed("missing")] {
+            XCTAssertFalse(TunneldManager.usbmuxListReportsUSB(result(termination, stdout: usbPhone), for: nil),
+                           "\(termination)")
+        }
+    }
+
+    func testTheListIsReadAsBefore() {
+        let check = { (stdout: String, device: String?) in
+            TunneldManager.usbmuxListReportsUSB(self.result(stdout: stdout), for: device)
+        }
+        XCTAssertTrue(check(usbPhone, "00000000-0000000000000000"))
+        XCTAssertFalse(check(usbPhone, "00000000-0000000000000001"))
+        XCTAssertTrue(check("log line [1/2]\n" + usbPhone + "\ndone", nil), "noise around the list on stdout")
+        XCTAssertTrue(check(#"[{"Identifier": "00000000-0000000000000000", "ConnectionType": "usb"}]"#,
+                            "00000000-0000000000000000"))
+        XCTAssertFalse(check(#"[{"UniqueDeviceID": "00000000-0000000000000000", "ConnectionType": "Network"}]"#, nil))
+        XCTAssertFalse(check("[]", nil))
+    }
+}
