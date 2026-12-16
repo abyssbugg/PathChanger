@@ -26,11 +26,20 @@ Patterns (each reported as ``path:line: pattern: matched-text``):
   residential-address  ``<house number> <Capitalized words> <street suffix>``
                     on a single line (addresses spanning lines are out of
                     scope; street words must be capitalized to limit prose FPs).
-  personal-name     The owner's real identifiers purged by F-17a (the macOS
-                    account name and first name — literals live split in
-                    _PERSONAL_NAMES below) as standalone tokens,
-                    case-insensitive. ``rovodev`` and ``abyssbugg`` are
-                    sanctioned codenames/public identities and are NOT flagged.
+  masked-udid       A partly masked dashed UDID (``…`` or ``...`` in the
+                    serial) that still shows a real chip prefix and serial
+                    digits. The all-zero ``00000000-`` prefix is allowed.
+  personal-name     Real personal names as standalone tokens,
+                    case-insensitive (AUDIT-07). This file holds NO names: they
+                    come only from the PATHCHANGER_PERSONAL_NAMES environment
+                    variable (comma- or newline-separated; CI sets it as a
+                    hidden project setting) and/or the local file
+                    ~/.config/pathchanger/personal-names.txt (one name per
+                    line, ``#`` comments), both outside git. A hit, and any
+                    other rule's hit whose text contains a listed name, is
+                    reported by file name only; the name is never printed.
+                    With neither source set the rule is off and the scan
+                    prints one line saying so.
   email-address     ``local@domain`` shapes whose domain is outside the
                     allowlist of reserved/public domains.
 
@@ -60,10 +69,9 @@ Exemptions:
 
   * A line containing the marker ``sensitive-data:allow`` is skipped — the
     deliberate, diff-visible escape hatch for future legitimate cases.
-  * LINE_EXEMPTIONS below skips one exact file+substring pair:
-    Tests/PathChangerTests/DependencyLockTests.swift asserts product text does
-    NOT contain the owner's real home path — that literal is the detector,
-    not a leak (kept by F-17a as a negative guard).
+  * LINE_EXEMPTIONS below can skip exact file+substring pairs; it is empty
+    since AUDIT-07 replaced the one personal negative guard with a generic
+    ``/Users/<name>`` check.
 
 This file scans itself like any other tracked file: its pattern sources and
 allowlist literals either cannot match (character-class fragments) or are
@@ -76,6 +84,7 @@ Exit status: 0 = clean, 1 = unallowlisted hits found, 2 = tool failure
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
@@ -103,10 +112,13 @@ RESIDENTIAL_RE = re.compile(
     r"court|ct|place|pl|way|circle|cir|terrace|ter|highway|hwy|parkway|pkwy|"
     r"square|sq|trail|trl|loop|alley|crossing|xing)\b\.?"
 )
-# The owner's real identifiers, split so this file does not itself contain the
-# contiguous literal (it is scanned like every other tracked file).
-_PERSONAL_NAMES = "dat" + "amatics" + "|" + "shi" + "geo"
-PERSONAL_NAME_RE = re.compile(r"\b(?:" + _PERSONAL_NAMES + r")\b", re.IGNORECASE)
+# A partly masked dashed UDID still leaks the chip prefix and serial digits.
+MASKED_UDID_RE = re.compile(
+    r"\b0000[0-9A-Fa-f]{4}-[0-9A-Fa-f]{0,15}(?:\u2026|\.{3})[0-9A-Fa-f]{2,15}\b"
+)
+# Personal names are never stored here (AUDIT-07); see load_personal_names().
+PERSONAL_NAMES_ENV = "PATHCHANGER_PERSONAL_NAMES"
+PERSONAL_NAMES_FILE = Path.home() / ".config" / "pathchanger" / "personal-names.txt"
 # The final domain label must be >=2 letters: real TLDs are alphabetic, and
 # this keeps version-constraint shapes like `python@3.13` from matching.
 EMAIL_RE = re.compile(
@@ -162,20 +174,14 @@ EMAIL_ALLOWED_DOMAINS = {
 }
 
 # (repo-relative path, line substring) -> the whole line is exempt.
-LINE_EXEMPTIONS = (
-    # DependencyLockTests.swift:161 is a NEGATIVE guard — it asserts shipped
-    # product text does not contain the owner's real home path. The literal is
-    # the detector, kept deliberately by F-17a. Written split so this scanner
-    # file does not itself contain the contiguous literal.
-    ("Tests/PathChangerTests/DependencyLockTests.swift",
-     "/Users/" + "shi" + "geo"),
-)
+LINE_EXEMPTIONS: tuple[tuple[str, str], ...] = ()
 
 INLINE_ALLOW_MARKER = "sensitive-data:allow"
 
 PATTERN_NAMES = {
     "udid": "apple-udid",
     "bare_udid": "bare-udid",
+    "masked_udid": "masked-udid",
     "mac": "mac-address",
     "ipv4": "private-ipv4",
     "users": "users-path",
@@ -235,6 +241,8 @@ def _classify(pattern_key: str, match: "re.Match[str]") -> bool:
         return _udid_allowed(text)
     if pattern_key == "bare_udid":
         return _bare_udid_allowed(text)
+    if pattern_key == "masked_udid":
+        return text.startswith(UDID_ALLOWED_PREFIXES)
     if pattern_key == "mac":
         return _mac_allowed(text)
     if pattern_key == "ipv4":
@@ -253,11 +261,11 @@ def _classify(pattern_key: str, match: "re.Match[str]") -> bool:
 SCANNERS = (
     ("udid", UDID_RE),
     ("bare_udid", BARE_UDID_RE),
+    ("masked_udid", MASKED_UDID_RE),
     ("mac", MAC_RE),
     ("ipv4", IPV4_CANDIDATE_RE),
     ("users", USERS_PATH_RE),
     ("address", RESIDENTIAL_RE),
-    ("personal", PERSONAL_NAME_RE),
     ("email", EMAIL_RE),
 )
 
@@ -286,11 +294,48 @@ def _tracked_files() -> list[str]:
     ]
 
 
-def find_violations(paths: list[str]) -> list[tuple[str, int, str, str]]:
+def load_personal_names(environ, config_path: Path) -> list[str]:
+    """Names from the environment variable and/or the local file, deduplicated.
+
+    Neither source is in git. A missing file means "no names from the file";
+    an unreadable one fails closed (exit 2) without printing any name.
+    """
+    candidates = environ.get(PERSONAL_NAMES_ENV, "").replace("\n", ",").split(",")
+    try:
+        file_text = config_path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        file_text = ""
+    except OSError as error:
+        sys.stderr.write(f"check-sensitive-data: cannot read {config_path}: {error.strerror}\n")
+        raise SystemExit(2)
+    candidates += [line for line in file_text.splitlines() if not line.strip().startswith("#")]
+    names: list[str] = []
+    seen: set[str] = set()
+    for candidate in candidates:
+        name = candidate.strip()
+        if name and name.casefold() not in seen:
+            seen.add(name.casefold())
+            names.append(name)
+    return names
+
+
+def personal_name_regex(names: list[str]) -> "re.Pattern[str] | None":
+    if not names:
+        return None
+    return re.compile(r"\b(?:" + "|".join(re.escape(name) for name in names) + r")\b",
+                      re.IGNORECASE)
+
+
+def find_violations(
+    paths: list[str],
+    root: Path = REPO_ROOT,
+    personal_re: "re.Pattern[str] | None" = None,
+) -> list[tuple[str, int, str, str]]:
     """Return (path, line_number, pattern_name, matched_text) violations."""
+    scanners = SCANNERS + ((("personal", personal_re),) if personal_re else ())
     violations: list[tuple[str, int, str, str]] = []
     for rel_path in paths:
-        file_path = REPO_ROOT / rel_path
+        file_path = root / rel_path
         try:
             raw = file_path.read_bytes()
         except OSError as error:
@@ -300,7 +345,7 @@ def find_violations(paths: list[str]) -> list[tuple[str, int, str, str]]:
         for line_number, line in enumerate(text.splitlines(), start=1):
             if _line_exempt(rel_path, line):
                 continue
-            for key, regex in SCANNERS:
+            for key, regex in scanners:
                 for match in regex.finditer(line):
                     if _classify(key, match):
                         continue
@@ -310,11 +355,25 @@ def find_violations(paths: list[str]) -> list[tuple[str, int, str, str]]:
     return violations
 
 
-def main() -> int:
-    paths = _tracked_files()
-    violations = find_violations(paths)
+def run(paths: list[str], root: Path, environ, config_path: Path) -> int:
+    personal_re = personal_name_regex(load_personal_names(environ, config_path))
+    if personal_re is None:
+        print(
+            "check-sensitive-data: personal-name rule is off (set "
+            f"{PERSONAL_NAMES_ENV} or create ~/.config/pathchanger/personal-names.txt)"
+        )
+    violations = find_violations(paths, root, personal_re)
+    # A hit whose text holds a listed name is reported by file only (AUDIT-07).
+    name_files = sorted({
+        path for path, _, pattern_name, matched in violations
+        if pattern_name == "personal-name" or (personal_re and personal_re.search(matched))
+    })
     for path, line_number, pattern_name, matched in violations:
+        if path in name_files:
+            continue
         print(f"{path}:{line_number}: {pattern_name}: {matched!r}")
+    for path in name_files:
+        print(f"{path}: personal-name (file only; the match is not shown)")
     if violations:
         print(
             f"\ncheck-sensitive-data: {len(violations)} unallowlisted "
@@ -324,6 +383,10 @@ def main() -> int:
         return 1
     print(f"check-sensitive-data: clean ({len(paths)} tracked files scanned)")
     return 0
+
+
+def main() -> int:
+    return run(_tracked_files(), REPO_ROOT, os.environ, PERSONAL_NAMES_FILE)
 
 
 if __name__ == "__main__":
