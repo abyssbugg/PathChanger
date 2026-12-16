@@ -15,6 +15,22 @@ struct DiagnosticResult: Identifiable {
     let status: Status
     let message: String
     let recoveryAction: String?
+    /// AUDIT-17: true when recoveryAction instructs pressing "Install pymobiledevice3".
+    let offersRuntimeRebuild: Bool
+
+    init(
+        name: String,
+        status: Status,
+        message: String,
+        recoveryAction: String?,
+        offersRuntimeRebuild: Bool = false
+    ) {
+        self.name = name
+        self.status = status
+        self.message = message
+        self.recoveryAction = recoveryAction
+        self.offersRuntimeRebuild = offersRuntimeRebuild
+    }
 
     enum Status {
         case success, warning, failure, checking
@@ -47,7 +63,7 @@ struct TunnelEndpointLines: Equatable {
     let interface: String?
 
     init?(_ info: TunnelInfo?) {
-        guard let info else { return nil }
+        guard let info, info.exposesRSDEndpoint else { return nil }
         address = String(format: L10n.Diagnostics.tunnelAddress, info.rsdAddress)
         port = String(format: L10n.Diagnostics.tunnelPort, String(info.rsdPort))
         interface = info.interface.map { String(format: L10n.Diagnostics.tunnelInterface, $0) }
@@ -59,6 +75,7 @@ struct DiagnosticsView: View {
     @EnvironmentObject var appState: AppState
     /// The one tunnel owner; read only, for the endpoint lines.
     @ObservedObject var tunnel: TunneldManager = .shared
+    @ObservedObject var dependencyValidator: DependencyValidator = .shared
 
     @State private var results: [DiagnosticResult] = []
     @State private var isRunning = false
@@ -140,7 +157,14 @@ struct DiagnosticsView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         ForEach(results) { result in
-                            DiagnosticResultRow(result: result)
+                            DiagnosticResultRow(
+                                result: result,
+                                isInstalling: dependencyValidator.validationStatus == .installing,
+                                installProgress: dependencyValidator.installProgress,
+                                onInstallPymobiledevice3: result.offersRuntimeRebuild ? {
+                                    Task { await rebuildRuntimeFromTestedLock() }
+                                } : nil
+                            )
                         }
                     }
                     .padding(.vertical, 8)
@@ -247,10 +271,20 @@ struct DiagnosticsView: View {
         guard !Task.isCancelled else { return }
         results = finished
     }
+    /// AUDIT-17: explicit user-triggered rebuild from the bundled tested lock.
+    /// Diagnostics itself remains read-only until the user presses this button.
+    @MainActor
+    func rebuildRuntimeFromTestedLock() async {
+        await dependencyValidator.installLatestPymobiledevice3()
+        diagnosticsRun += 1
+    }
 }
 
 struct DiagnosticResultRow: View {
     let result: DiagnosticResult
+    var isInstalling = false
+    var installProgress = ""
+    var onInstallPymobiledevice3: (() -> Void)?
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -271,6 +305,36 @@ struct DiagnosticResultRow: View {
                         .font(.caption)
                         .foregroundColor(Organic.statusBlue)
                         .padding(.top, 2)
+                }
+
+                if result.offersRuntimeRebuild, let onInstallPymobiledevice3 {
+                    HStack(spacing: 8) {
+                        Button {
+                            onInstallPymobiledevice3()
+                        } label: {
+                            if isInstalling {
+                                HStack(spacing: 6) {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                    Text("Installing…")
+                                }
+                            } else {
+                                Label("Install pymobiledevice3", systemImage: "arrow.down.app")
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(isInstalling)
+                        .accessibilityIdentifier("diagnostics.installPymobiledevice3")
+
+                        if isInstalling, !installProgress.isEmpty {
+                            Text(installProgress)
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+                                .lineLimit(2)
+                        }
+                    }
+                    .padding(.top, 4)
                 }
             }
 

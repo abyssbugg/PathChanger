@@ -141,7 +141,8 @@ struct SystemDiagnostics {
                 name: name,
                 status: .failure,
                 message: "The managed Python runtime \(result.failureDescription ?? "failed").",
-                recoveryAction: "Use PathChanger’s Install pymobiledevice3 button to rebuild the managed runtime"
+                recoveryAction: "Use PathChanger’s Install pymobiledevice3 button to rebuild the managed runtime",
+                offersRuntimeRebuild: true
             )
         }
         let version = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -162,7 +163,8 @@ struct SystemDiagnostics {
                 name: name,
                 status: .failure,
                 message: "The capability check \(result.failureDescription ?? "failed").",
-                recoveryAction: recovery
+                recoveryAction: recovery,
+                offersRuntimeRebuild: true
             )
         }
         guard let report = Self.decodeCapabilityReport(result.output) else {
@@ -170,7 +172,8 @@ struct SystemDiagnostics {
                 name: name,
                 status: .failure,
                 message: "The capability check printed no readable report.",
-                recoveryAction: recovery
+                recoveryAction: recovery,
+                offersRuntimeRebuild: true
             )
         }
         do {
@@ -183,7 +186,8 @@ struct SystemDiagnostics {
                 name: name,
                 status: .failure,
                 message: error.localizedDescription,
-                recoveryAction: recovery
+                recoveryAction: recovery,
+                offersRuntimeRebuild: true
             )
         }
         let count = PythonPathResolver.requiredPymobiledevice3Capabilities.count
@@ -218,7 +222,8 @@ struct SystemDiagnostics {
                 name: name,
                 status: .warning,
                 message: "The runtime's packages could not be listed (\(result.failureDescription ?? "unreadable output")).",
-                recoveryAction: rebuild
+                recoveryAction: rebuild,
+                offersRuntimeRebuild: true
             )
         }
         let differences = lock.differences(installed: installed)
@@ -229,7 +234,8 @@ struct SystemDiagnostics {
                 name: name,
                 status: .warning,
                 message: "Rebuild recommended: the runtime differs from the tested lock: \(shown)\(more).",
-                recoveryAction: rebuild
+                recoveryAction: rebuild,
+                offersRuntimeRebuild: true
             )
         }
         return DiagnosticResult(
@@ -451,15 +457,41 @@ struct SystemDiagnostics {
     }
 
     /// The device identifiers in `usbmux list --simple` output (a JSON array of strings).
-    /// Nil when the output holds no readable JSON array.
+    /// Scans bracket-balanced JSON arrays so bracketed stderr warnings (`[WARNING] ...`)
+    /// merged into the stream cannot corrupt decoding (AUDIT-17). Nil when none parses.
     nonisolated static func usbmuxIdentifiers(_ output: String) -> [String]? {
-        guard let start = output.firstIndex(of: "["),
-              let end = output.lastIndex(of: "]"),
-              start <= end,
-              let items = try? JSONSerialization.jsonObject(with: Data(output[start...end].utf8)) as? [Any] else {
-            return nil
+        let chars = Array(output)
+        var index = 0
+        while index < chars.count {
+            guard chars[index] == "[" else { index += 1; continue }
+            if let end = matchingArrayEnd(in: chars, from: index) {
+                let slice = String(chars[index...end])
+                if let items = try? JSONSerialization.jsonObject(with: Data(slice.utf8)) as? [Any],
+                   items.allSatisfy({ $0 is String }) {
+                    return items.compactMap { $0 as? String }
+                }
+            }
+            index += 1
         }
-        return items.compactMap { $0 as? String }
+        return nil
+    }
+
+    private nonisolated static func matchingArrayEnd(in chars: [Character], from start: Int) -> Int? {
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for idx in start..<chars.count {
+            let character = chars[idx]
+            if inString {
+                if escaped { escaped = false } else if character == "\\" { escaped = true } else if character == "\"" { inString = false }
+                continue
+            }
+            if character == "\"" { inString = true } else if character == "[" { depth += 1 } else if character == "]" {
+                depth -= 1
+                if depth == 0 { return idx }
+            }
+        }
+        return nil
     }
 }
 

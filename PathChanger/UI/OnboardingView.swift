@@ -60,7 +60,37 @@ class OnboardingViewModel: ObservableObject {
     @Published var isCheckingDependencies = false
     @Published var showCopiedToast = false
 
-    private let minPymobiledevice3Version = ManagedLocationRuntimeContract.pymobiledevice3MinimumVersion
+    struct Pymobiledevice3ProbeEvaluation: Equatable {
+        let installed: Bool
+        let version: String?
+        let valid: Bool
+    }
+
+    /// Primary button title on the dependencies step: "Next" once all dependencies pass (AUDIT-17).
+    var dependenciesPrimaryButtonTitle: String {
+        dependencyResult?.allDependenciesMet == true ? "Next" : "Continue Anyway"
+    }
+
+    /// Decode the six-capability probe result so Onboarding reports the actual detected
+    /// pymobiledevice3 version instead of hardcoding the minimum floor placeholder (AUDIT-17).
+    nonisolated static func evaluatePymobiledevice3Probe(
+        _ result: BoundedSeparatedProcessResult
+    ) -> Pymobiledevice3ProbeEvaluation {
+        guard result.termination == .exited(0),
+              let report = SystemDiagnostics.decodeCapabilityReport(result.stdout) else {
+            return Pymobiledevice3ProbeEvaluation(installed: false, version: nil, valid: false)
+        }
+        do {
+            try PythonPathResolver.validatePymobiledevice3Capabilities(
+                version: report.version,
+                available: Set(report.capabilities)
+            )
+            return Pymobiledevice3ProbeEvaluation(installed: true, version: report.version, valid: true)
+        } catch {
+            Logger.debug("pymobiledevice3 validation failed: \(error)", category: .general)
+            return Pymobiledevice3ProbeEvaluation(installed: true, version: report.version, valid: false)
+        }
+    }
 
     func nextStep() {
         if let nextStep = OnboardingStep(rawValue: currentStep.rawValue + 1) {
@@ -111,19 +141,15 @@ class OnboardingViewModel: ObservableObject {
         var pmd3Valid = false
 
         if pythonInstalled {
-            pmd3Installed = await PythonPathResolver.isPymobiledevice3Installed()
-
-            if pmd3Installed {
-                do {
-                    try await PythonPathResolver.validatePymobiledevice3()
-                    pmd3Valid = true
-
-                    // Try to get version string (simplified)
-                    pmd3Ver = minPymobiledevice3Version // Placeholder
-                } catch {
-                    Logger.debug("pymobiledevice3 validation failed: \(error)", category: .general)
-                }
-            }
+            let probeResult = await PythonPathResolver.probeRunner(
+                PythonPathResolver.path,
+                ["-c", PythonPathResolver.pymobiledevice3CapabilityProbeScript],
+                5
+            )
+            let evaluated = Self.evaluatePymobiledevice3Probe(probeResult)
+            pmd3Installed = evaluated.installed
+            pmd3Ver = evaluated.version
+            pmd3Valid = evaluated.valid
         }
 
         dependencyResult = DependencyCheckResult(
@@ -275,7 +301,7 @@ struct OnboardingView: View {
                 .recordsMapOverlayFrame("onboarding.primary")
             } else {
                 if viewModel.currentStep == .dependencies {
-                    Button("Continue Anyway") {
+                    Button(viewModel.dependenciesPrimaryButtonTitle) {
                         viewModel.nextStep()
                     }
                     .keyboardShortcut(.defaultAction)
