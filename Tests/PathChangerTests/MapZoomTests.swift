@@ -74,6 +74,18 @@ extension GUIArrangementSnapshotTests {
             RunLoop.main.run(until: Date().addingTimeInterval(0.05))
             await Task.yield()
         }
+        // Gate 62b642b run 1 measured the Dark card 41 pt (a title bar) taller than Light: a frame recorded while the
+        // window was briefly taller. Record every frame again at `size`, then wait until the compared frames hold
+        // still for five passes in a row.
+        var last: [String: CGRect] = [:]
+        var steadyPasses = 0
+        await relayoutAndSettle(container, size: size) {
+            let now = MapOverlayFrames.settled
+            let complete = Self.sameInBothThemes.allSatisfy { now[$0] != nil }
+            steadyPasses = complete && now == last ? steadyPasses + 1 : 0
+            last = now
+            return steadyPasses >= 5
+        }
         return GridMeasurement(frames: MapOverlayFrames.settled)
     }
 
@@ -204,5 +216,123 @@ extension GUIArrangementSnapshotTests {
             }
         }
         XCTAssertTrue(problems.isEmpty, problems.joined(separator: "\n"))
+    }
+}
+
+/// One bottom-leading overlay case: the mode, whether its card is open, and the
+/// recorded overlay to check.
+private struct BottomLeadingCase {
+    let name: String
+    let mode: AppMode
+    let cardOpen: Bool
+    let overlay: String
+}
+
+/// The MapKit attribution check (UI-005) and its helpers, kept here so StopPanelLayoutTests.swift stays under
+/// the file-length limit.
+extension GUIArrangementSnapshotTests {
+    /// Whether a run without MapKit's Legal link in any window fails instead of skipping: only when
+    /// `PATHCHANGER_REQUIRE_MAPKIT_ATTRIBUTION` is exactly "1". xcodebuild hands the test host only
+    /// `TEST_RUNNER_`-prefixed variables, without the prefix, so CI sets
+    /// `TEST_RUNNER_PATHCHANGER_REQUIRE_MAPKIT_ATTRIBUTION`.
+    static func requiresMapKitAttribution(
+        _ environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        environment["PATHCHANGER_REQUIRE_MAPKIT_ATTRIBUTION"] == "1"
+    }
+
+    func testOnlyTheExplicitVariableRequiresMapKitAttribution() {
+        XCTAssertTrue(Self.requiresMapKitAttribution(["PATHCHANGER_REQUIRE_MAPKIT_ATTRIBUTION": "1"]))
+        for value in ["", "0", "true", "yes", " 1"] {
+            XCTAssertFalse(Self.requiresMapKitAttribution(["PATHCHANGER_REQUIRE_MAPKIT_ATTRIBUTION": value]), value)
+        }
+        XCTAssertFalse(Self.requiresMapKitAttribution([:]))
+        XCTAssertFalse(Self.requiresMapKitAttribution(["CI": "1", "CIRCLECI": "true"]))
+    }
+
+    /// Every view under the map view: class, top-left frame, and whether it is hidden or transparent. For harness
+    /// failures, so a missing MapKit control shows what MapKit drew instead.
+    static func mapKitViewInventory(_ container: NSView) -> [String] {
+        var lines: [String] = []
+        func walk(_ view: NSView, inMap: Bool) {
+            let className = String(describing: type(of: view))
+            let inside = inMap || className.contains("MKMapView")
+            if inside {
+                var frame = view.convert(view.bounds, to: container)
+                frame.origin.y = container.bounds.height - frame.maxY
+                lines.append("\(className) \(frame)\(view.isHidden ? " hidden" : "")\(view.alphaValue > 0 ? "" : " alpha0")")
+            }
+            view.subviews.forEach { walk($0, inMap: inside) }
+        }
+        walk(container, inMap: false)
+        return lines
+    }
+
+    /// UI-005: the joystick dial and a tall mode card end one inset above MapKit's Apple
+    /// Maps logo and Legal link, and one inset from the map's leading edge. On 598ac22 the
+    /// dial overlapped the logo and the Jump card covered both at 1180×760.
+    /// MapKit draws its Legal link only once its map data has loaded, seconds late on a loaded host (gate 62b642b
+    /// run 3; MapKit then drew its logo and no attribution label at all). Each window waits up to 15 s for it. A
+    /// window without it still checks the logo; the test fails if another window of the run drew the link. If no
+    /// window did, this host cannot draw it: the test is skipped with every measured wait (tag
+    /// `mapkit-legal-link-unavailable`, the one environmental skip a local gate accepts, owner 2026-12-10), except
+    /// when `PATHCHANGER_REQUIRE_MAPKIT_ATTRIBUTION` is "1" (CI sets it): then it fails.
+    func testBottomLeadingOverlaysStayClearOfMapKitsAttribution() async throws {
+        try PathChangerTestEnvironment.skipUnlessAppHosted("Measures the app's window, MapKit or sheet layout with its localized strings, which needs the app host.")
+        let cases = [
+            BottomLeadingCase(name: "joystick", mode: .joystick, cardOpen: false, overlay: "joystickDial"),
+            BottomLeadingCase(name: "jump", mode: .jump, cardOpen: true, overlay: "modeCard")
+        ]
+        var withoutLegal: [String] = []
+        var legalDrawn = false
+        for size in Self.overlayWindowSizes {
+            for item in cases {
+                let state = makeState(mode: item.mode, stops: item.mode == .jump ? [firstStop] : [])
+                // Once a first window has waited the full 15 s for nothing, later windows wait 3 s until one draws it.
+                let legalWait: TimeInterval = legalDrawn || withoutLegal.isEmpty ? 15 : 3
+                let measured = await measureOverlays(state, ContentViewInitialState(mode: item.mode, cardOpen: item.cardOpen),
+                                              size: size, name: "attribution-\(item.name)-\(label(size))", legalWait: legalWait)
+                let logo = measured.mapKit["logo"] ?? [], legal = measured.mapKit["legal"] ?? []
+                let waited = String(format: "%.1f s", lastLegalWait)
+                print("attribution \(item.name) \(label(size)): \(legal.count) Legal link after \(waited) (bound \(Int(legalWait)) s)")
+                guard let overlay = measured.overlays[item.overlay], logo.count == 1, legal.count <= 1,
+                      let required = measured.requiredInset else {
+                    XCTFail("harness: \(item.overlay), one logo and at most one Legal link measured (\(item.name), \(label(size))): "
+                            + "\(measured); MapKit drew: \(lastMapKitInventory.joined(separator: "; "))")
+                    continue
+                }
+                var attribution = ["Apple Maps logo": logo]
+                if legal.isEmpty {
+                    withoutLegal.append("\(item.name) \(label(size)) after \(waited), MapKit drew: \(lastMapKitInventory.joined(separator: "; "))")
+                } else {
+                    legalDrawn = true
+                    attribution["Legal link"] = legal
+                }
+                XCTAssertGreaterThanOrEqual(overlay.minX - measured.map.minX, required,
+                                            "\(item.overlay) \(overlay) is one inset from the map's leading edge (\(label(size)))")
+                for (name, frames) in attribution {
+                    let frame = frames[0]
+                    guard frame.minX < overlay.maxX, overlay.minX < frame.maxX else { continue }
+                    XCTAssertGreaterThanOrEqual(frame.minY - overlay.maxY, required,
+                                                "\(item.overlay) \(overlay) ends one inset above MapKit's \(name) \(frame) (\(label(size)))")
+                }
+            }
+        }
+        guard !withoutLegal.isEmpty else { return }
+        guard legalDrawn else {
+            let measured = withoutLegal.joined(separator: " | ")
+            if Self.requiresMapKitAttribution() {
+                XCTFail("PATHCHANGER_REQUIRE_MAPKIT_ATTRIBUTION=1 requires MapKit's Legal link, but no window drew it: "
+                        + measured)
+                return
+            }
+            // FlowDeck's gate log names a skipped test but not its message; this line carries the reason there.
+            print("SKIP mapkit-legal-link-unavailable: \(measured)")
+            throw XCTSkip("mapkit-legal-link-unavailable: MapKit drew no Legal link in any window on this host, "
+                          + "so its clearance is unmeasured: \(measured)")
+        }
+        for window in withoutLegal {
+            XCTFail("MapKit drew its Legal link in another window of this run but not here: \(window)")
+        }
     }
 }

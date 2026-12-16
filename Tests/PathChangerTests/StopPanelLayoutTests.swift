@@ -335,11 +335,18 @@ final class StopPanelLayoutTests: XCTestCase {
 /// ordinary runs only check that each state renders.
 @MainActor
 final class GUIArrangementSnapshotTests: XCTestCase {
+    /// What MapKit drew in the last `measureOverlays` window, for harness failure messages.
+    var lastMapKitInventory: [String] = []
+    /// How long the last `measureOverlays` waited for MapKit's logo and Legal link, in seconds.
+    var lastLegalWait: TimeInterval = 0
+
     /// "before" for the arrangement as it was, "after" once the redesign lands.
     static let snapshotPhase = "after"
     static let windowSize = CGSize(width: 1280, height: 800)
 
     private let s0 = LocationCoordinate(latitude: 35.68000, longitude: 139.76000)
+    /// The first stop, for the checks kept in MapZoomTests.swift.
+    var firstStop: LocationCoordinate { s0 }
     private let s1 = LocationCoordinate(latitude: 35.68090, longitude: 139.76000)
     private let s2 = LocationCoordinate(latitude: 35.68090, longitude: 139.76110)
     /// The three stops for the tests in ScrollCueLayoutTests.swift.
@@ -760,15 +767,6 @@ func overlap(_ first: CGRect, _ second: CGRect) -> Bool {
     return !shared.isNull && shared.width > 0 && shared.height > 0
 }
 
-/// One bottom-leading overlay case: the mode, whether its card is open, and the
-/// recorded overlay to check.
-private struct BottomLeadingCase {
-    let name: String
-    let mode: AppMode
-    let cardOpen: Bool
-    let overlay: String
-}
-
 /// How far apart two trailing edges in the control column may measure: half a point, one
 /// pixel on a 2x display. The column's `VStack(alignment: .trailing)` lines the edges up
 /// exactly; on 4afb9a6 all four measured the same x to the point.
@@ -787,7 +785,8 @@ extension GUIArrangementSnapshotTests {
                                      CGSize(width: 1440, height: 900),
                                      CGSize(width: 1800, height: 1100), CGSize(width: 1728, height: 1117)]
 
-    func measureOverlays(_ state: AppState, _ initial: ContentViewInitialState, size: CGSize, name: String) async -> MapOverlayMeasurement {
+    func measureOverlays(_ state: AppState, _ initial: ContentViewInitialState, size: CGSize, name: String,
+                         legalWait: TimeInterval = 3) async -> MapOverlayMeasurement {
         // An earlier window's views keep laying out and would overwrite the shared records: take them down first.
         closeWindows()
         MapOverlayFrames.frames = [:]
@@ -799,9 +798,41 @@ extension GUIArrangementSnapshotTests {
             RunLoop.main.run(until: Date().addingTimeInterval(0.1))
             await Task.yield()
         }
+        // MapKit can add its Legal link after the fixed settle on a loaded host (gate 62b642b run 3): wait for one,
+        // at most `legalWait` seconds.
+        let waitStart = ProcessInfo.processInfo.systemUptime
+        await relayoutAndSettle(container, size: size, within: legalWait) {
+            let mapKit = Self.mapKitMeasurement(container).mapKit
+            return mapKit["logo"]?.count == 1 && mapKit["legal"]?.count == 1
+        }
+        lastLegalWait = ProcessInfo.processInfo.systemUptime - waitStart
         write(container, name: "overlays-\(name)-settled")
+        lastMapKitInventory = Self.mapKitViewInventory(container)
         // The frames of this window's tree after its final layout pass, each recorded once.
-        var result = MapOverlayMeasurement(overlays: MapOverlayFrames.settled)
+        var result = Self.mapKitMeasurement(container)
+        result.overlays = MapOverlayFrames.settled
+        return result
+    }
+
+    /// CI-4 for one measurement: lays `container`'s window out one point wider and back, so every frame is recorded
+    /// again at `size` itself (a frame recorded while the window was briefly another size is replaced), then keeps
+    /// laying out, at most `seconds` (3 by default) with the same nudge every 0.3 s, until `ready` holds. A test that
+    /// needs what `ready` checks still fails when the bound passes.
+    func relayoutAndSettle(_ container: NSView, size: CGSize, within seconds: TimeInterval = 3,
+                           until ready: @escaping () -> Bool) async {
+        guard let window = container.window else { return XCTFail("harness: the measured view has no window") }
+        for width in [size.width + 1, size.width] {
+            window.setContentSize(CGSize(width: width, height: size.height))
+            container.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+            await Task.yield()
+        }
+        await TestAppWindow.settle(window, container, size: size, within: seconds, until: ready)
+    }
+
+    /// The map and MapKit's own controls in `container`, in top-left coordinates; no overlays.
+    static func mapKitMeasurement(_ container: NSView) -> MapOverlayMeasurement {
+        var result = MapOverlayMeasurement()
         func walk(_ view: NSView) {
             guard !view.isHidden, view.alphaValue > 0 else { return }
             let className = String(describing: type(of: view))
@@ -863,38 +894,6 @@ extension GUIArrangementSnapshotTests {
                                "\(name) \(frame) shares the column's trailing edge with the zoom buttons \(zoom) (\(label(size)))")
                 XCTAssertGreaterThanOrEqual(measured.map.maxY - frame.maxY, required,
                                             "\(name) \(frame) is one inset above the map's bottom edge \(measured.map.maxY) (\(label(size)))")
-            }
-        }
-    }
-
-    /// UI-005: the joystick dial and a tall mode card end one inset above MapKit's Apple
-    /// Maps logo and Legal link, and one inset from the map's leading edge. On 598ac22 the
-    /// dial overlapped the logo and the Jump card covered both at 1180×760.
-    func testBottomLeadingOverlaysStayClearOfMapKitsAttribution() async throws {
-        try PathChangerTestEnvironment.skipUnlessAppHosted("Measures the app's window, MapKit or sheet layout with its localized strings, which needs the app host.")
-        let cases = [
-            BottomLeadingCase(name: "joystick", mode: .joystick, cardOpen: false, overlay: "joystickDial"),
-            BottomLeadingCase(name: "jump", mode: .jump, cardOpen: true, overlay: "modeCard")
-        ]
-        for size in Self.overlayWindowSizes {
-            for item in cases {
-                let state = makeState(mode: item.mode, stops: item.mode == .jump ? [s0] : [])
-                let measured = await measureOverlays(state, ContentViewInitialState(mode: item.mode, cardOpen: item.cardOpen),
-                                              size: size, name: "attribution-\(item.name)-\(label(size))")
-                let attribution = ["Apple Maps logo": measured.mapKit["logo"] ?? [], "Legal link": measured.mapKit["legal"] ?? []]
-                guard let overlay = measured.overlays[item.overlay], attribution.values.allSatisfy({ $0.count == 1 }),
-                      let required = measured.requiredInset else {
-                    XCTFail("harness: \(item.overlay), one logo and one Legal link measured (\(item.name), \(label(size))): \(measured)")
-                    continue
-                }
-                XCTAssertGreaterThanOrEqual(overlay.minX - measured.map.minX, required,
-                                            "\(item.overlay) \(overlay) is one inset from the map's leading edge (\(label(size)))")
-                for (name, frames) in attribution {
-                    let frame = frames[0]
-                    guard frame.minX < overlay.maxX, overlay.minX < frame.maxX else { continue }
-                    XCTAssertGreaterThanOrEqual(frame.minY - overlay.maxY, required,
-                                                "\(item.overlay) \(overlay) ends one inset above MapKit's \(name) \(frame) (\(label(size)))")
-                }
             }
         }
     }
