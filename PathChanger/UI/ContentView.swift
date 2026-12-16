@@ -286,8 +286,8 @@ struct TunnelPillModel: Equatable {
         }
     }
 
-    /// A stopped tunnel is the one filled call to action in the title bar.
-    var isPrimary: Bool { phase == .stopped }
+    /// A confirmed stopped tunnel is the one filled call to action; unconfirmed Stop shows status + action (AUDIT-08).
+    var isPrimary: Bool { phase == .stopped && !stopUnconfirmed }
 }
 
 extension TunnelNotice {

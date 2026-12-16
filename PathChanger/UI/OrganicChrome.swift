@@ -512,14 +512,6 @@ struct OrganicTitleBar: View {
         } label: {
             TunnelPillFace(model: tunnelPillModel)
         }
-        .overlay(alignment: .bottomTrailing) {
-            if let retryTitle = tunnelPillModel.retryDisconnectTitle {
-                Button(retryTitle) { Task { await appState.retryStopDisconnect() } }
-                    .font(Organic.body(11, weight: .medium))
-                    .offset(y: 26)
-                    .accessibilityIdentifier("tunnel.retryDisconnect")
-            }
-        }
         .buttonStyle(.plain)
         .disabled(!isTunnelPillEnabled)
         .accessibilityLabel(tunnelPillModel.accessibilityLabel)
@@ -538,6 +530,18 @@ struct OrganicTitleBar: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("The simulated location is held over this tunnel. Stopping it ends the location on the device.")
+        }
+        // AUDIT-08: attach after .disabled(!isTunnelPillEnabled) and tunnel.pill AX modifiers
+        // so Retry Disconnect stays clickable and distinct even when no device is selected.
+        .overlay(alignment: .bottomTrailing) {
+            if let retryTitle = tunnelPillModel.retryDisconnectTitle {
+                Button(retryTitle) { Task { await appState.retryStopDisconnect() } }
+                    .buttonStyle(.plain)
+                    .font(Organic.body(11, weight: .medium))
+                    .foregroundStyle(Organic.accent700)
+                    .offset(y: 26)
+                    .accessibilityIdentifier("tunnel.retryDisconnect")
+            }
         }
     }
 
@@ -912,7 +916,10 @@ struct TunnelPillFace: View {
 
     private var primaryInk: Color { model.isEnabled ? Organic.accentInk : Organic.neutral600 }
 
+    private var isUnconfirmedStop: Bool { model.phase == .stopped && model.stopUnconfirmed }
+
     private var dot: Color {
+        if isUnconfirmedStop { return Organic.danger }
         switch model.phase {
         case .live: return Organic.sage600
         case .error: return Organic.danger
@@ -921,6 +928,7 @@ struct TunnelPillFace: View {
     }
 
     private var statusInk: Color {
+        if isUnconfirmedStop { return Organic.accent800 }
         switch model.phase {
         case .live: return Organic.sage800
         case .error: return Organic.accent800
@@ -929,6 +937,7 @@ struct TunnelPillFace: View {
     }
 
     private var actionInk: Color {
+        if isUnconfirmedStop { return Organic.accent700 }
         switch model.phase {
         case .live: return Organic.sage700
         case .error, .reconnecting, .waitingForDevice: return Organic.accent700
@@ -938,6 +947,7 @@ struct TunnelPillFace: View {
 
     private var fill: Color {
         if model.isPrimary { return model.isEnabled ? Organic.accent : Organic.neutral200 }
+        if isUnconfirmedStop { return Organic.accent100 }
         switch model.phase {
         case .live: return Organic.sage100
         case .error, .reconnecting: return Organic.accent100
@@ -947,6 +957,7 @@ struct TunnelPillFace: View {
 
     private var stroke: Color {
         if model.isPrimary { return model.isEnabled ? Organic.accent600 : Organic.neutral300 }
+        if isUnconfirmedStop { return Organic.accent300 }
         switch model.phase {
         case .live: return Organic.sage300
         case .error, .reconnecting: return Organic.accent300
