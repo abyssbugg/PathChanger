@@ -513,12 +513,12 @@ final class OnboardingViewModelTests: XCTestCase {
     func testOnboardingReportsRealPymobiledevice3VersionAndNextButtonWhenDepsMet() throws {
         let caps = PythonPathResolver.requiredPymobiledevice3Capabilities.sorted()
             .map { "\"\($0)\"" }.joined(separator: ",")
-        let ok = BoundedSeparatedProcessResult(
+        let validProbe = BoundedSeparatedProcessResult(
             termination: .exited(0),
             stdout: "{\"version\":\"11.49.1\",\"capabilities\":[\(caps)]}\n",
             stderr: ""
         )
-        let parsed = OnboardingViewModel.evaluatePymobiledevice3Probe(ok)
+        let parsed = OnboardingViewModel.evaluatePymobiledevice3Probe(validProbe)
         XCTAssertTrue(parsed.installed)
         XCTAssertEqual(parsed.version, "11.49.1")
         XCTAssertTrue(parsed.valid)
