@@ -1646,29 +1646,21 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
     /// attachment for ANY phone must not satisfy a check for THIS one. With no
     /// deviceId, any USB attachment counts (the pill's generic USB indicator).
     private func usbmuxReportsUSB(for deviceId: String?) async -> Bool {
-        do {
-            let output = try await runCommand(python3Path, arguments: [
-                "-m", "pymobiledevice3", "usbmux", "list"
-            ])
-            guard let jsonStart = output.firstIndex(of: "["),
-                  let jsonEnd = output.lastIndex(of: "]"),
-                  let jsonData = String(output[jsonStart...jsonEnd]).data(using: .utf8),
-                  let devices = try? JSONSerialization.jsonObject(with: jsonData) as? [[String: Any]] else {
+        let result = await BoundedProcessRunner(timeout: AppSettings.shared.commandTimeout).runSeparatingStreams(
+            executable: python3Path, arguments: ["-m", "pymobiledevice3", "usbmux", "list"])
+        return Self.usbmuxListReportsUSB(result, for: deviceId)
+    }
+
+    /// Whether `usbmux list` names `deviceId` (any device when nil) on USB. Only standard output of a clean exit
+    /// counts, parsed bracket-aware: slicing merged output from the first "[" to the last "]" trapped when a "]"
+    /// came first and ended the app (AUDIT-02).
+    static func usbmuxListReportsUSB(_ result: BoundedSeparatedProcessResult, for deviceId: String?) -> Bool {
+        guard result.succeeded, let devices = DeviceManager.firstJSONObjectArray(in: result.stdout) else { return false }
+        return devices.contains { device in
+            if let deviceId, (device["UniqueDeviceID"] as? String ?? device["Identifier"] as? String) != deviceId {
                 return false
             }
-            for device in devices {
-                if let wanted = deviceId {
-                    let udid = device["UniqueDeviceID"] as? String ?? device["Identifier"] as? String
-                    guard udid == wanted else { continue }
-                }
-                if let type = device["ConnectionType"] as? String,
-                   type.caseInsensitiveCompare("USB") == .orderedSame {
-                    return true
-                }
-            }
-            return false
-        } catch {
-            return false
+            return (device["ConnectionType"] as? String)?.caseInsensitiveCompare("USB") == .orderedSame
         }
     }
 

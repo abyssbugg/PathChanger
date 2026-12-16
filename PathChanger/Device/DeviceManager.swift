@@ -1503,3 +1503,11 @@ class DeviceManager: ObservableObject {
         }
     }
 }
+
+extension DeviceManager {
+    /// The first JSON array of objects in `output`, skipping noise around it and bracket pairs that are not one.
+    /// TunneldManager's USB check shares it (AUDIT-02).
+    static func firstJSONObjectArray(in output: String) -> [[String: Any]]? {
+        parseJSONObjectArray(from: output)
+    }
+}
