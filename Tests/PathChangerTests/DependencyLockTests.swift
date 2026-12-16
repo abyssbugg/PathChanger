@@ -170,7 +170,12 @@ final class DependencyLockTests: XCTestCase {
             XCTAssertFalse(contents.contains("iOS 17.0 through"), "Stale bounded compatibility range in \(path)")
             XCTAssertFalse(contents.contains("iOS 18+ Limitations"), "Stale future-version warning in \(path)")
             XCTAssertFalse(contents.contains("Use iOS 17.6"), "Stale fixed-version recommendation in \(path)")
-            XCTAssertFalse(contents.contains("/Users/shigeo"), "Personal path in \(path)")
+            // AUDIT-07: any real home path, not one owner's name (synthetic and system names allowed).
+            XCTAssertNil(
+                contents.range(of: #"/Users/(?!(?:example|test|shared|guest)\b)[A-Za-z0-9._-]+"#,
+                               options: [.regularExpression, .caseInsensitive]),
+                "Personal home path in \(path)"
+            )
         }
     }
 
