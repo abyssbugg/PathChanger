@@ -67,10 +67,11 @@ def self_tests() -> None:
 
 
 def repository_checks() -> None:
-    workflows = sorted((ROOT / ".github/workflows").glob("*.yml"))
+    workflows = sorted([*(ROOT / ".github/workflows").glob("*.yml"), *(ROOT / ".github/workflows").glob("*.yaml")])
     report(len(workflows) >= 3, "the release, release-validation and bump workflows are present", str([w.name for w in workflows]))
-    report(not (ROOT / ".github/workflows/ci.yml").exists(),
-           "GitHub Actions runs no development CI: CircleCI is the only CI (owner decision 2026-12-15)")
+    allowed = {"release.yml", "release-validation.yml", "pymobiledevice3-bump.yml"}
+    extra = sorted(w.name for w in workflows if w.name not in allowed)
+    report(not extra, "GitHub Actions runs no development CI: CircleCI is the only CI (owner decision 2026-12-15)", str(extra))
     for path in workflows:
         problems = workflow_problems(path.read_text(encoding="utf-8"))
         report(not problems, f"{path.name} uses {RUNNER} and pins Xcode 27.2", "; ".join(problems))
