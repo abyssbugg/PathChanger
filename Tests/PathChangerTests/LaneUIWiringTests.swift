@@ -84,16 +84,19 @@ final class TunnelPillEnablementTests: XCTestCase {
         let chrome = try Self.source("OrganicChrome.swift")
         let startRange = try XCTUnwrap(chrome.range(of: "private var tunnelButton: some View {"))
         let endRange = try XCTUnwrap(chrome.range(of: "private func chromeIconButton(", range: startRange.upperBound..<chrome.endIndex))
-        let body = String(chrome[startRange.lowerBound..<endRange.lowerBound])
-        let disabledRange = try XCTUnwrap(body.range(of: ".disabled(!isTunnelPillEnabled)"))
-        let pillIdRange = try XCTUnwrap(body.range(of: ".accessibilityIdentifier(\"tunnel.pill\")"))
-        let retryOverlayRange = try XCTUnwrap(body.range(of: ".overlay(alignment: .bottomTrailing)"))
-        let retryIdRange = try XCTUnwrap(body.range(of: ".accessibilityIdentifier(\"tunnel.retryDisconnect\")"))
-        XCTAssertLessThan(disabledRange.lowerBound, retryOverlayRange.lowerBound,
+        let codeLines = chrome[startRange.lowerBound..<endRange.lowerBound]
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.hasPrefix("//") }
+        let disabledIndex = try XCTUnwrap(codeLines.firstIndex(of: ".disabled(!isTunnelPillEnabled)"))
+        let pillIdIndex = try XCTUnwrap(codeLines.firstIndex(of: ".accessibilityIdentifier(\"tunnel.pill\")"))
+        let retryOverlayIndex = try XCTUnwrap(codeLines.firstIndex(where: { $0.hasPrefix(".overlay(alignment: .bottomTrailing)") }))
+        let retryIdIndex = try XCTUnwrap(codeLines.firstIndex(of: ".accessibilityIdentifier(\"tunnel.retryDisconnect\")"))
+        XCTAssertLessThan(disabledIndex, retryOverlayIndex,
                           "Retry Disconnect overlay must be attached after .disabled(!isTunnelPillEnabled)")
-        XCTAssertLessThan(pillIdRange.lowerBound, retryOverlayRange.lowerBound,
+        XCTAssertLessThan(pillIdIndex, retryOverlayIndex,
                           "Retry Disconnect overlay must be attached after tunnel.pill accessibility modifiers")
-        XCTAssertLessThan(retryOverlayRange.lowerBound, retryIdRange.lowerBound)
+        XCTAssertLessThan(retryOverlayIndex, retryIdIndex)
     }
 
     private static func source(_ name: String) throws -> String {
