@@ -269,16 +269,20 @@ final class TunnelReconnectBudgetTests: XCTestCase {
                       secondsSinceLoss: sinceLoss, attemptsSinceLoss: attempts)
     }
 
-    private func makeReconnector(
-        _ tunnel: FakeReconnectTunnel
-    ) -> (TunnelAutoReconnector, ControlledReconnectSleeper, ReconnectTestClock) {
+    private struct Rig {
+        let reconnector: TunnelAutoReconnector
+        let sleeper: ControlledReconnectSleeper
+        let clock: ReconnectTestClock
+    }
+
+    private func makeReconnector(_ tunnel: FakeReconnectTunnel) -> Rig {
         let sleeper = ControlledReconnectSleeper()
         let clock = ReconnectTestClock()
         let reconnector = TunnelAutoReconnector(environment: TunnelAutoReconnectEnvironment(
             isEnabled: true, tunnel: tunnel, sleeper: sleeper, now: { clock.now }
         ))
         addTeardownBlock { @MainActor in reconnector.cancel() }
-        return (reconnector, sleeper, clock)
+        return Rig(reconnector: reconnector, sleeper: sleeper, clock: clock)
     }
 
     private func loseTunnel(_ tunnel: FakeReconnectTunnel) {
@@ -315,7 +319,8 @@ final class TunnelReconnectBudgetTests: XCTestCase {
 
     func testAPhoneThatNeverReturnsStopsAfterThirtyMinutes() async throws {
         let tunnel = FakeReconnectTunnel() // every attempt fails
-        let (reconnector, sleeper, clock) = makeReconnector(tunnel)
+        let rig = makeReconnector(tunnel)
+        let reconnector = rig.reconnector, sleeper = rig.sleeper, clock = rig.clock
         let lostAt = clock.now
         loseTunnel(tunnel)
         for _ in 0..<400 {
@@ -342,7 +347,8 @@ final class TunnelReconnectBudgetTests: XCTestCase {
 
     func testSignsOfThePhoneCannotPushAttemptsPastTheCap() async throws {
         let tunnel = FakeReconnectTunnel() // every attempt fails
-        let (reconnector, sleeper, clock) = makeReconnector(tunnel)
+        let rig = makeReconnector(tunnel)
+        let reconnector = rig.reconnector, sleeper = rig.sleeper, clock = rig.clock
         loseTunnel(tunnel)
         for _ in 0..<400 {
             try await waitUntil("the next wait or the stop") {
@@ -365,7 +371,8 @@ final class TunnelReconnectBudgetTests: XCTestCase {
 
     func testABriefReturnKeepsTheSpentBudgetAndAStableMinuteStartsANewOne() async throws {
         let tunnel = FakeReconnectTunnel()
-        let (reconnector, sleeper, clock) = makeReconnector(tunnel)
+        let rig = makeReconnector(tunnel)
+        let reconnector = rig.reconnector, sleeper = rig.sleeper, clock = rig.clock
         try await exhaustByTime(tunnel, reconnector, sleeper, clock)
 
         tunnel.state = .running
@@ -389,7 +396,8 @@ final class TunnelReconnectBudgetTests: XCTestCase {
 
     func testAnExplicitUserActionStartsANewBudget() async throws {
         let tunnel = FakeReconnectTunnel()
-        let (reconnector, sleeper, clock) = makeReconnector(tunnel)
+        let rig = makeReconnector(tunnel)
+        let reconnector = rig.reconnector, sleeper = rig.sleeper, clock = rig.clock
         try await exhaustByTime(tunnel, reconnector, sleeper, clock)
 
         reconnector.resetBudgetForUserAction()
