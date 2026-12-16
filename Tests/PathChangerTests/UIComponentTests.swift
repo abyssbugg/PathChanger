@@ -506,6 +506,47 @@ final class OnboardingViewModelTests: XCTestCase {
     func testShowCopiedToastInitiallyFalse() {
         XCTAssertFalse(viewModel.showCopiedToast)
     }
+
+    /// AUDIT-17: Onboarding must report the real detected pymobiledevice3 version from
+    /// the capability probe rather than hardcoding the 11.12.5 minimum floor placeholder,
+    /// and label the dependencies button "Next" once all dependencies pass.
+    func testOnboardingReportsRealPymobiledevice3VersionAndNextButtonWhenDepsMet() throws {
+        let caps = PythonPathResolver.requiredPymobiledevice3Capabilities.sorted()
+            .map { "\"\($0)\"" }.joined(separator: ",")
+        let ok = BoundedSeparatedProcessResult(
+            termination: .exited(0),
+            stdout: "{\"version\":\"11.49.1\",\"capabilities\":[\(caps)]}\n",
+            stderr: ""
+        )
+        let parsed = OnboardingViewModel.evaluatePymobiledevice3Probe(ok)
+        XCTAssertTrue(parsed.installed)
+        XCTAssertEqual(parsed.version, "11.49.1")
+        XCTAssertTrue(parsed.valid)
+
+        let missingCap = BoundedSeparatedProcessResult(
+            termination: .exited(0),
+            stdout: "{\"version\":\"11.49.1\",\"capabilities\":[\"dvt_provider\"]}\n",
+            stderr: ""
+        )
+        let partial = OnboardingViewModel.evaluatePymobiledevice3Probe(missingCap)
+        XCTAssertTrue(partial.installed)
+        XCTAssertEqual(partial.version, "11.49.1")
+        XCTAssertFalse(partial.valid)
+
+        let failed = BoundedSeparatedProcessResult(termination: .exited(1), stdout: "", stderr: "ModuleNotFoundError")
+        let absent = OnboardingViewModel.evaluatePymobiledevice3Probe(failed)
+        XCTAssertFalse(absent.installed)
+        XCTAssertNil(absent.version)
+        XCTAssertFalse(absent.valid)
+
+        XCTAssertEqual(viewModel.dependenciesPrimaryButtonTitle, "Continue Anyway")
+        viewModel.dependencyResult = DependencyCheckResult(
+            python3Installed: true, pythonVersion: "Python 3.13.14",
+            pymobiledevice3Installed: true, pymobiledevice3Version: "11.49.1",
+            pythonVersionValid: true, pymobiledevice3VersionValid: true
+        )
+        XCTAssertEqual(viewModel.dependenciesPrimaryButtonTitle, "Next")
+    }
 }
 
 // MARK: - Dependency Check Result Tests

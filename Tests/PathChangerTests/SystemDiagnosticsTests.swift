@@ -402,6 +402,16 @@ final class SystemDiagnosticsTests: XCTestCase {
         XCTAssertNil(SystemDiagnostics.usbmuxIdentifiers("Traceback (most recent call last)"))
     }
 
+    /// AUDIT-17: bracketed warnings on stderr (merged with stdout in DiagnosticsCommandRunning)
+    /// must not break parsing of the valid JSON UDID array.
+    func testUsbmuxIdentifiersIgnoresBracketedStderrNoise() {
+        let withPrefix = "[WARNING] deprecated call\n[\n    \"00008110-001A2B3C4D5E6F70\"\n]\n"
+        XCTAssertEqual(SystemDiagnostics.usbmuxIdentifiers(withPrefix), ["00008110-001A2B3C4D5E6F70"])
+        let withSuffix = "[\n    \"00008110-001A2B3C4D5E6F70\"\n]\n[INFO] finished\n"
+        XCTAssertEqual(SystemDiagnostics.usbmuxIdentifiers(withSuffix), ["00008110-001A2B3C4D5E6F70"])
+        XCTAssertNil(SystemDiagnostics.usbmuxIdentifiers("] ["))
+    }
+
     func testUsbmuxReportsHowItListsTheSelectedPhone() async {
         let runner = RecordingDiagnosticsRunner(respond: Fixture.healthyResponse)
         let results = await diagnostics(runner: runner).run(connectedSnapshot())
@@ -477,5 +487,18 @@ extension SystemDiagnosticsTests {
         for arguments in commands {
             XCTAssertFalse(arguments.contains("pip") || arguments.contains("install") || arguments.contains("venv"), "\(arguments)")
         }
+    }
+
+    /// AUDIT-17: lock-drift and unreadable-inventory warnings advertise an in-app rebuild action,
+    /// while a matching lock or missing bundled lock does not.
+    func testTestedLockSetsOffersRuntimeRebuildOnlyWhenRebuildIsActionable() async throws {
+        let (drift, _) = await lockResult(inventory: #"{"pymobiledevice3": "11.49.1", "six": "1.16.0"}"#)
+        XCTAssertTrue(try XCTUnwrap(drift).offersRuntimeRebuild)
+        let (unreadable, _) = await lockResult(inventory: nil)
+        XCTAssertTrue(try XCTUnwrap(unreadable).offersRuntimeRebuild)
+        let (matching, _) = await lockResult(inventory: Fixture.matchingInventory)
+        XCTAssertFalse(try XCTUnwrap(matching).offersRuntimeRebuild)
+        let (noLock, _) = await lockResult(inventory: Fixture.matchingInventory, lockText: nil)
+        XCTAssertFalse(try XCTUnwrap(noLock).offersRuntimeRebuild)
     }
 }

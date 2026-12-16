@@ -607,6 +607,39 @@ final class DiagnosticsTunnelEndpointTests: XCTestCase {
         XCTAssertNil(try XCTUnwrap(TunnelEndpointLines(Self.info(port: 62078, interface: nil))).interface)
     }
 
+    /// AUDIT-17: helper userspace connections have no RSD address/port; showing blank
+    /// "RSD address: " and "Port: 0" is misleading.
+    func testHelperUserspaceConnectionShowsNoRSDEndpoint() {
+        let helper = TunnelInfo(
+            rsdAddress: "", rsdPort: 0, mode: .wifi, interface: nil,
+            processId: 4242, channel: .helperUserspace, deviceId: "00008110-001A2B3C4D5E6F70"
+        )
+        XCTAssertFalse(helper.exposesRSDEndpoint)
+        XCTAssertNil(TunnelEndpointLines(helper))
+        let invalidRSD = TunnelInfo(rsdAddress: "   ", rsdPort: 0, mode: .wifi, interface: nil, processId: nil)
+        XCTAssertNil(TunnelEndpointLines(invalidRSD))
+    }
+
+    /// AUDIT-17: lock-drift diagnostics tell users to press "Install pymobiledevice3",
+    /// so DiagnosticsView must render a reachable button wired to DependencyValidator.
+    func testDiagnosticsViewProvidesReachableInstallButtonForLockDrift() {
+        let view = Self.source("PathChanger/UI/DiagnosticsView.swift")
+        XCTAssertTrue(view.contains("result.offersRuntimeRebuild"),
+                      "DiagnosticResultRow must gate the rebuild button on offersRuntimeRebuild")
+        XCTAssertTrue(view.contains("\"Install pymobiledevice3\""),
+                      "DiagnosticsView must show the Install pymobiledevice3 button named in lock-drift guidance")
+        XCTAssertTrue(view.contains("installLatestPymobiledevice3()"),
+                      "Install pymobiledevice3 in DiagnosticsView must run the staged lock-checked rebuild")
+        XCTAssertTrue(view.contains("\"diagnostics.installPymobiledevice3\""))
+        let onboarding = Self.source("PathChanger/UI/OnboardingView.swift")
+        XCTAssertFalse(onboarding.contains("minPymobiledevice3Version"),
+                       "OnboardingView must not hardcode the minimum floor as a version placeholder")
+        XCTAssertTrue(onboarding.contains("evaluatePymobiledevice3Probe("),
+                      "OnboardingViewModel.checkDependencies must decode the real capability probe version")
+        XCTAssertTrue(onboarding.contains("dependenciesPrimaryButtonTitle"),
+                      "OnboardingView dependencies step must switch button label to Next when dependencies are met")
+    }
+
     /// The sheet reads the one tunnel owner and shows every line, read only.
     func testTheDiagnosticsSheetShowsTheEndpointLines() {
         let view = Self.source("PathChanger/UI/DiagnosticsView.swift")
