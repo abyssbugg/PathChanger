@@ -1,6 +1,6 @@
 # CircleCI — development validation only (no deployment, no signing, no release).
 # The only development CI (owner decision 2026-12-15): GitHub Actions keeps only the
-# release workflows. Toolchain: Xcode 27.2 on Apple Silicon. Device, privileged and managed-runtime tests are off;
+# release workflows and the (owner-gated) weekly pymobiledevice3 bump proposal. Toolchain: Xcode 27.2 on Apple Silicon. Device, privileged and managed-runtime tests are off;
 # the managed-runtime suite runs only in the local FlowDeck gate (docs/test-gates.md).
 version: 2.1
 
