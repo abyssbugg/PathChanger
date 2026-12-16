@@ -54,3 +54,41 @@ final class UpdaterController: ObservableObject {
     }
 }
 
+/// What launch and the menu need from Sparkle: a seam so tests never create Sparkle.
+@MainActor
+protocol UpdateChecking: AnyObject {
+    func checkForUpdates()
+}
+
+extension UpdaterController: UpdateChecking {}
+
+/// Creates Sparkle's updater once, when the app finishes launching, so its scheduled update
+/// checks run (AUDIT-14: a `lazy` updater was created only by the Check for Updates menu item,
+/// so automatic checks never started). It is created only while background services are
+/// allowed, never under a test host.
+@MainActor
+final class UpdaterLaunch {
+    private let backgroundServicesAllowed: @MainActor () -> Bool
+    private let makeUpdater: @MainActor () -> any UpdateChecking
+    private(set) var updater: (any UpdateChecking)?
+
+    init(
+        backgroundServicesAllowed: @escaping @MainActor () -> Bool = { AppRuntimeEnvironment.allowsAutomaticStartup },
+        makeUpdater: @escaping @MainActor () -> any UpdateChecking = { UpdaterController() }
+    ) {
+        self.backgroundServicesAllowed = backgroundServicesAllowed
+        self.makeUpdater = makeUpdater
+    }
+
+    /// Called from `applicationDidFinishLaunching`; later calls keep the same updater.
+    func startIfAllowed() {
+        guard updater == nil, backgroundServicesAllowed() else { return }
+        updater = makeUpdater()
+    }
+
+    /// The Check for Updates menu item. Under a test host nothing exists, so nothing happens.
+    func checkForUpdates() {
+        startIfAllowed()
+        updater?.checkForUpdates()
+    }
+}
