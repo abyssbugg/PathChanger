@@ -5,6 +5,7 @@
 //  Tests for ProcessEnvironment centralized configuration
 //
 
+import AppKit
 import XCTest
 @testable import PathChanger
 
@@ -347,5 +348,90 @@ final class ProcessEnvironmentTests: XCTestCase {
         let path = ProcessEnvironment.pathString
         XCTAssertFalse(path.contains("/tmp/"), "PATH should not contain /tmp/")
         XCTAssertFalse(path.contains("/var/tmp/"), "PATH should not contain /var/tmp/")
+    }
+}
+
+@MainActor
+private final class FakeUpdater: UpdateChecking {
+    private(set) var checks = 0
+    func checkForUpdates() { checks += 1 }
+}
+
+@MainActor
+private final class FakeUpdaterFactory {
+    let updater = FakeUpdater()
+    private(set) var made = 0
+    func make() -> any UpdateChecking {
+        made += 1
+        return updater
+    }
+}
+
+/// AUDIT-14: Sparkle's updater is created when the app finishes launching, so its scheduled
+/// checks run; it is never created under a test host; the Check for Updates menu item reaches it.
+@MainActor
+final class UpdaterLaunchTests: XCTestCase {
+
+    func testLaunchCreatesTheUpdaterOnceWhenBackgroundServicesAreAllowed() {
+        let factory = FakeUpdaterFactory()
+        let launch = UpdaterLaunch(backgroundServicesAllowed: { true }, makeUpdater: factory.make)
+        XCTAssertEqual(factory.made, 0, "Nothing is created before launch")
+        launch.startIfAllowed()
+        launch.startIfAllowed()
+        XCTAssertEqual(factory.made, 1)
+        XCTAssertTrue(launch.updater === factory.updater)
+    }
+
+    func testUnderATestHostTheUpdaterIsNeverCreated() {
+        let factory = FakeUpdaterFactory()
+        let launch = UpdaterLaunch(backgroundServicesAllowed: { false }, makeUpdater: factory.make)
+        launch.startIfAllowed()
+        launch.checkForUpdates()
+        XCTAssertEqual(factory.made, 0)
+        XCTAssertNil(launch.updater)
+        XCTAssertEqual(factory.updater.checks, 0)
+    }
+
+    func testTheDefaultLaunchNeverStartsSparkleInsideTheTestHost() {
+        XCTAssertFalse(AppRuntimeEnvironment.allowsAutomaticStartup)
+        let launch = UpdaterLaunch()
+        launch.startIfAllowed()
+        XCTAssertNil(launch.updater, "Sparkle must never start inside the test host")
+    }
+
+    func testCheckForUpdatesReachesTheUpdaterCreatedAtLaunch() {
+        let factory = FakeUpdaterFactory()
+        let launch = UpdaterLaunch(backgroundServicesAllowed: { true }, makeUpdater: factory.make)
+        launch.startIfAllowed()
+        launch.checkForUpdates()
+        launch.checkForUpdates()
+        XCTAssertEqual(factory.made, 1)
+        XCTAssertEqual(factory.updater.checks, 2)
+    }
+
+    func testTheAppDelegateCreatesTheUpdaterWhenTheAppFinishesLaunching() async {
+        let factory = FakeUpdaterFactory()
+        let delegate = AppDelegate()
+        delegate.updaterLaunch = UpdaterLaunch(backgroundServicesAllowed: { true }, makeUpdater: factory.make)
+        XCTAssertEqual(factory.made, 0, "Not created before launch")
+        delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+        for _ in 0..<200 where factory.made == 0 {
+            await Task.yield()
+        }
+        XCTAssertEqual(factory.made, 1)
+    }
+
+    func testTheMenuItemAsksTheLaunchCreatedUpdater() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let app = try String(contentsOf: root.appendingPathComponent("PathChanger/PathChangerApp.swift"), encoding: .utf8)
+        XCTAssertTrue(app.contains("appDelegate.updaterLaunch.checkForUpdates()"))
+        let delegate = try String(
+            contentsOf: root.appendingPathComponent("PathChanger/Device/TunneldManager.swift"),
+            encoding: .utf8
+        )
+        XCTAssertFalse(delegate.contains("lazy var updaterController"), "A lazy updater starts only on a menu click")
     }
 }
