@@ -392,11 +392,16 @@ final class UpdaterLaunchTests: XCTestCase {
         XCTAssertEqual(factory.updater.checks, 0)
     }
 
-    func testTheDefaultLaunchNeverStartsSparkleInsideTheTestHost() {
+    func testTheDefaultGuardNeverCreatesTheUpdaterInsideTheTestHost() {
+        // The default guard with a fake factory: a broken guard must fail here without ever
+        // creating real Sparkle in the test host (which shares the app's preferences domain).
         XCTAssertFalse(AppRuntimeEnvironment.allowsAutomaticStartup)
-        let launch = UpdaterLaunch()
+        let factory = FakeUpdaterFactory()
+        let launch = UpdaterLaunch(makeUpdater: factory.make)
         launch.startIfAllowed()
-        XCTAssertNil(launch.updater, "Sparkle must never start inside the test host")
+        launch.checkForUpdates()
+        XCTAssertEqual(factory.made, 0, "The updater must never be created inside the test host")
+        XCTAssertNil(launch.updater)
     }
 
     func testCheckForUpdatesReachesTheUpdaterCreatedAtLaunch() {
