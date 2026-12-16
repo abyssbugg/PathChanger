@@ -307,7 +307,7 @@ final class TunnelReconnectBudgetTests: XCTestCase {
         XCTAssertEqual(limit, AutoReconnectBudget.maxDuration, "the same 30 minutes as the location recovery")
         XCTAssertEqual(Policy.evaluate(inputs(sinceLoss: limit)), .stop(.budgetExhausted(.duration)))
         XCTAssertEqual(Policy.evaluate(inputs(attempts: Policy.maximumAttempts)), .stop(.budgetExhausted(.attempts)))
-        XCTAssertEqual(Policy.evaluate(inputs(attempts: Policy.maximumAttempts - 1, since: 5)), .attempt(deviceID: udid))
+        XCTAssertEqual(Policy.evaluate(inputs(since: 5, attempts: Policy.maximumAttempts - 1)), .attempt(deviceID: udid))
         XCTAssertEqual(Policy.evaluate(inputs(since: 0, failures: 9, sinceLoss: limit - 3)), .wait(seconds: 3),
                        "the last wait ends with the budget")
         XCTAssertEqual(Policy.evaluate(inputs(since: 30, failures: 9, sinceLoss: limit - 3)), .attempt(deviceID: udid))
