@@ -563,7 +563,8 @@ final class CancelledHelperCommandTests: XCTestCase {
             withUnsafeCurrentTask { $0?.cancel() }  // the caller is cancelled (Stop)
             return await CancelledCommandReconciliation.recordedResponse(
                 deviceID: deviceID, requestID: requestID, generation: 7,
-                readRecord: { await reads.next() < 2 ? nil : journal },
+                // A read in the cancelled caller's task fails, as the real socket read does.
+                readRecord: { Task.isCancelled ? nil : (await reads.next() < 2 ? nil : journal) },
                 sleep: { _ in }
             )
         }
