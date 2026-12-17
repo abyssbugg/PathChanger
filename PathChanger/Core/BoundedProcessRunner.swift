@@ -394,3 +394,68 @@ struct BoundedProcessRunner: Sendable {
         }
     }
 }
+
+/// Arrays of JSON objects in command output that mixes them with log lines, found bracket-aware: a "]" inside a
+/// string or before any "[" never ends an array, so malformed output degrades to no array, never a range trap
+/// (F-14, AUDIT-02). A neutral home, so TunneldManager and DeviceManager share one parser without depending on
+/// each other (PR 11 review).
+enum JSONObjectArrayScanner {
+    /// Every top-level `[...]` in `output` that parses as an array of objects, in order. A bracketed span that does
+    /// not parse is searched again from just after its "[", so an array inside it is still found.
+    static func arrays(in output: String) -> [[[String: Any]]] {
+        var found: [[[String: Any]]] = []
+        scan(output) { found.append($0); return true }
+        return found
+    }
+
+    /// The first array of objects in `output`, or nil when there is none.
+    static func first(in output: String) -> [[String: Any]]? {
+        var first: [[String: Any]]?
+        scan(output) { first = $0; return false }
+        return first
+    }
+
+    /// Calls `visit` with each array of objects in order until it returns false.
+    private static func scan(_ output: String, _ visit: ([[String: Any]]) -> Bool) {
+        var searchStart = output.startIndex
+        while let openIndex = output[searchStart...].firstIndex(of: "[") {
+            if let closeIndex = matchingClose(in: output, from: openIndex),
+               let data = String(output[openIndex...closeIndex]).data(using: .utf8),
+               let array = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+                guard visit(array) else { return }
+                searchStart = output.index(after: closeIndex)
+            } else {
+                searchStart = output.index(after: openIndex)
+            }
+        }
+    }
+
+    /// The "]" that closes the "[" at `open`, skipping brackets inside strings, or nil when it is never closed.
+    private static func matchingClose(in output: String, from open: String.Index) -> String.Index? {
+        var depth = 0
+        var inString = false
+        var escaped = false
+        var index = open
+        while index < output.endIndex {
+            let character = output[index]
+            if inString {
+                if escaped {
+                    escaped = false
+                } else if character == "\\" {
+                    escaped = true
+                } else if character == "\"" {
+                    inString = false
+                }
+            } else if character == "\"" {
+                inString = true
+            } else if character == "[" {
+                depth += 1
+            } else if character == "]" {
+                depth -= 1
+                if depth == 0 { return index }
+            }
+            index = output.index(after: index)
+        }
+        return nil
+    }
+}

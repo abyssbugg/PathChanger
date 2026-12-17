@@ -1491,12 +1491,10 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
         // Still this Start's to finish: no Stop and no newer Start since it began.
         let isCurrent = { self.connectAttempt == attempt && self.stateMachine.currentState == .starting }
         defer { if connectAttempt == attempt { isWaitingForDevice = false } }
-        if mode == .usb {
-            guard await usbmuxReportsUSB(for: deviceId) else {
-                guard isCurrent() else { return true }
-                lastError = "USB is not visible to this Mac. Use a data cable, unlock the phone, and tap Trust. Wi‑Fi is still available — choose Wi‑Fi to use it."
-                return false
-            }
+        if mode == .usb, let refusal = Self.usbStartRefusal(await usbmuxReportsUSB(for: deviceId)) {
+            guard isCurrent() else { return true }
+            lastError = refusal
+            return false
         }
         // A Stop during the usbmux probe overtook this Start: claim nothing.
         guard isCurrent() else { return true }
@@ -1639,29 +1637,19 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
 
     /// True only when usbmux lists a USB attachment (not Network).
     func isUSBDeviceConnected() async -> Bool {
-        await usbmuxReportsUSB(for: nil)
+        await usbmuxReportsUSB(for: nil) == .usb
     }
 
     /// Parses `usbmux list` JSON per device instead of substring-matching: a USB
     /// attachment for ANY phone must not satisfy a check for THIS one. With no
     /// deviceId, any USB attachment counts (the pill's generic USB indicator).
-    private func usbmuxReportsUSB(for deviceId: String?) async -> Bool {
+    private func usbmuxReportsUSB(for deviceId: String?) async -> USBProbe {
         let result = await BoundedProcessRunner(timeout: AppSettings.shared.commandTimeout).runSeparatingStreams(
             executable: python3Path, arguments: ["-m", "pymobiledevice3", "usbmux", "list"])
-        return Self.usbmuxListReportsUSB(result, for: deviceId)
-    }
-
-    /// Whether `usbmux list` names `deviceId` (any device when nil) on USB. Only standard output of a clean exit
-    /// counts, parsed bracket-aware: slicing merged output from the first "[" to the last "]" trapped when a "]"
-    /// came first and ended the app (AUDIT-02).
-    static func usbmuxListReportsUSB(_ result: BoundedSeparatedProcessResult, for deviceId: String?) -> Bool {
-        guard result.succeeded, let devices = DeviceManager.firstJSONObjectArray(in: result.stdout) else { return false }
-        return devices.contains { device in
-            if let deviceId, (device["UniqueDeviceID"] as? String ?? device["Identifier"] as? String) != deviceId {
-                return false
-            }
-            return (device["ConnectionType"] as? String)?.caseInsensitiveCompare("USB") == .orderedSame
-        }
+        if let event = Self.usbmuxSecurityEvent(result) { Logger.error(event, category: .security) }
+        let probe = Self.usbmuxProbe(result, for: deviceId)
+        if case .failed(let reason) = probe { Logger.error("[Tunnel] USB check failed: \(reason)", category: .device) }
+        return probe
     }
 
     // MARK: - Private Methods

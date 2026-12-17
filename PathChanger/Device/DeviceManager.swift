@@ -1210,44 +1210,7 @@ class DeviceManager: ObservableObject {
     /// `JSONSerialization` + the `[[String: Any]]` cast decide — malformed,
     /// truncated, or bracket-salad output degrades to nil, never a crash.
     private static func parseJSONObjectArray(from output: String) -> [[String: Any]]? {
-        var searchStart = output.startIndex
-        while let openIndex = output[searchStart...].firstIndex(of: "[") {
-            var depth = 0
-            var inString = false
-            var escaped = false
-            var index = openIndex
-            var closeIndex: String.Index?
-            while index < output.endIndex {
-                let character = output[index]
-                if inString {
-                    if escaped {
-                        escaped = false
-                    } else if character == "\\" {
-                        escaped = true
-                    } else if character == "\"" {
-                        inString = false
-                    }
-                } else if character == "\"" {
-                    inString = true
-                } else if character == "[" {
-                    depth += 1
-                } else if character == "]" {
-                    depth -= 1
-                    if depth == 0 {
-                        closeIndex = index
-                        break
-                    }
-                }
-                index = output.index(after: index)
-            }
-            if let closeIndex,
-               let data = String(output[openIndex...closeIndex]).data(using: .utf8),
-               let array = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
-                return array
-            }
-            searchStart = output.index(after: openIndex)
-        }
-        return nil
+        JSONObjectArrayScanner.first(in: output)
     }
 
     private func parseDeviceListJSON(_ output: String, connectionType: ConnectionType) -> [Device] {
@@ -1501,13 +1464,5 @@ class DeviceManager: ObservableObject {
                 wifiDirectDeviceIds = []
             }
         }
-    }
-}
-
-extension DeviceManager {
-    /// The first JSON array of objects in `output`, skipping noise around it and bracket pairs that are not one.
-    /// TunneldManager's USB check shares it (AUDIT-02).
-    static func firstJSONObjectArray(in output: String) -> [[String: Any]]? {
-        parseJSONObjectArray(from: output)
     }
 }
