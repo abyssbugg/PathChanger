@@ -114,5 +114,72 @@ class ScannerTests(unittest.TestCase):
         self.assertEqual(rc, 0, out)
 
 
+    # --- PR 14 review (BL-008, BL-026, BL-027) ---------------------------------
+
+    def scan_exit(self, paths, environ=None, config_path=None):
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            with self.assertRaises(SystemExit) as raised:
+                csd.run(paths, self.root, environ or {}, config_path or self.no_file)
+        return raised.exception.code, err.getvalue()
+
+    def test_in_ci_with_no_names_source_the_scan_fails_closed(self):
+        rel = self.write("docs/clean.md", "nothing here\n")
+        code, err = self.scan_exit([rel], {"CI": "true"})
+        self.assertEqual(code, 2)
+        self.assertIn("PATHCHANGER_PERSONAL_NAMES", err)
+
+    def test_no_hit_prints_the_matched_identifier(self):
+        rel = self.write("docs/spec.md", f"phone UDID `{MASKED_UDID}` seen\n")
+        rc, out, _ = self.scan([rel], {"PATHCHANGER_PERSONAL_NAMES": NAME})
+        self.assertEqual(rc, 1)
+        self.assertIn("docs/spec.md:1: masked-udid", out)
+        self.assertNotIn("9A001C", out)
+
+    def test_another_hit_in_a_file_with_a_name_is_still_reported(self):
+        rel = self.write("docs/spec.md", f"{NAME} wrote this\nUDID `{MASKED_UDID}`\n")
+        rc, out, _ = self.scan([rel], {"PATHCHANGER_PERSONAL_NAMES": NAME})
+        self.assertEqual(rc, 1)
+        self.assertIn("docs/spec.md:2: masked-udid", out)
+        self.assertIn("docs/spec.md: personal-name (file only", out)
+        self.assertNotIn(NAME, out)
+
+    def test_a_name_in_a_tracked_path_is_a_hit_and_the_printed_path_hides_it(self):
+        rel = self.write(f"docs/{NAME}-notes.md", "nothing here\n")
+        rc, out, _ = self.scan([rel], {"PATHCHANGER_PERSONAL_NAMES": NAME})
+        self.assertEqual(rc, 1)
+        self.assertIn("personal-name", out)
+        self.assertNotIn(NAME, out)
+
+    def test_an_unreadable_names_file_never_prints_its_path(self):
+        unreadable = self.root / f"home-{OTHER}" / "personal-names.txt"
+        unreadable.mkdir(parents=True)  # a directory: read_text fails with OSError
+        code, err = self.scan_exit([], config_path=unreadable)
+        self.assertEqual(code, 2)
+        self.assertNotIn(OTHER, err)
+
+    def test_a_names_file_that_is_not_utf8_fails_closed(self):
+        bad = self.root / "personal-names.txt"
+        bad.write_bytes(b"\xff\xfe\xfa\n")
+        code, err = self.scan_exit([], config_path=bad)
+        self.assertEqual(code, 2)
+        self.assertNotIn("Traceback", err)
+
+    def test_an_accented_name_matches_in_either_unicode_form(self):
+        composed, decomposed = NAME + "\u00e9", NAME + "e\u0301"
+        for listed, written in ((composed, decomposed), (decomposed, composed)):
+            rel = self.write("docs/spec.md", f"by {written} today\n")
+            rc, out, _ = self.scan([rel], {"PATHCHANGER_PERSONAL_NAMES": listed})
+            self.assertEqual(rc, 1, (listed, written))
+            self.assertNotIn(NAME, out)
+
+    def test_a_masked_udid_with_one_visible_digit_or_a_trailing_mask_is_a_hit(self):
+        for text in ("0000" + "8130-" + "\u2026" + "A", "0000" + "8130-0011" + "\u2026", "0000" + "8130-0011" + "..."):
+            rel = self.write("docs/spec.md", f"UDID {text} seen\n")
+            rc, out, _ = self.scan([rel], {"PATHCHANGER_PERSONAL_NAMES": NAME})
+            self.assertEqual(rc, 1, text)
+            self.assertIn("masked-udid", out)
+
+
 if __name__ == "__main__":
     unittest.main()
