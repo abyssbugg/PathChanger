@@ -88,6 +88,7 @@ import os
 import re
 import subprocess
 import sys
+import unicodedata
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -112,9 +113,12 @@ RESIDENTIAL_RE = re.compile(
     r"court|ct|place|pl|way|circle|cir|terrace|ter|highway|hwy|parkway|pkwy|"
     r"square|sq|trail|trl|loop|alley|crossing|xing)\b\.?"
 )
-# A partly masked dashed UDID still leaks the chip prefix and serial digits.
+# A partly masked dashed UDID still leaks the chip prefix and serial digits:
+# any visible serial digit before or after the mask (PR 14 review, BL-027).
 MASKED_UDID_RE = re.compile(
-    r"\b0000[0-9A-Fa-f]{4}-[0-9A-Fa-f]{0,15}(?:\u2026|\.{3})[0-9A-Fa-f]{2,15}\b"
+    r"\b0000[0-9A-Fa-f]{4}-"
+    r"(?:[0-9A-Fa-f]{1,15}(?:\u2026|\.{3})[0-9A-Fa-f]{0,15}|(?:\u2026|\.{3})[0-9A-Fa-f]{1,15})"
+    r"(?![0-9A-Fa-f])"
 )
 # Personal names are never stored here (AUDIT-07); see load_personal_names().
 PERSONAL_NAMES_ENV = "PATHCHANGER_PERSONAL_NAMES"
@@ -305,25 +309,42 @@ def load_personal_names(environ, config_path: Path) -> list[str]:
         file_text = config_path.read_text(encoding="utf-8")
     except FileNotFoundError:
         file_text = ""
-    except OSError as error:
-        sys.stderr.write(f"check-sensitive-data: cannot read {config_path}: {error.strerror}\n")
+    except (OSError, UnicodeError) as error:
+        # A fixed label: the path holds the account name (PR 14 review, BL-026/027).
+        sys.stderr.write(
+            "check-sensitive-data: cannot read the local personal-names file "
+            f"({type(error).__name__})\n"
+        )
         raise SystemExit(2)
     candidates += [line for line in file_text.splitlines() if not line.strip().startswith("#")]
     names: list[str] = []
     seen: set[str] = set()
     for candidate in candidates:
-        name = candidate.strip()
+        name = _nfc(candidate.strip())
         if name and name.casefold() not in seen:
             seen.add(name.casefold())
             names.append(name)
     return names
 
 
+def _nfc(text: str) -> str:
+    return unicodedata.normalize("NFC", text)
+
+
+# A word character or a combining mark: a name ends only where neither follows,
+# so a decomposed accent cannot hide the boundary (PR 14 review, BL-027).
+_NAME_EDGE = r"[\w\u0300-\u036f]"
+
+
 def personal_name_regex(names: list[str]) -> "re.Pattern[str] | None":
     if not names:
         return None
-    return re.compile(r"\b(?:" + "|".join(re.escape(name) for name in names) + r")\b",
-                      re.IGNORECASE)
+    alternatives = "|".join(re.escape(_nfc(name)) for name in names)
+    return re.compile(rf"(?<!{_NAME_EDGE})(?:{alternatives})(?!{_NAME_EDGE})", re.IGNORECASE)
+
+
+def ci_requires_names(environ) -> bool:
+    return environ.get("CI", "").strip().lower() not in ("", "0", "false")
 
 
 def find_violations(
@@ -335,6 +356,9 @@ def find_violations(
     scanners = SCANNERS + ((("personal", personal_re),) if personal_re else ())
     violations: list[tuple[str, int, str, str]] = []
     for rel_path in paths:
+        # A listed name in a tracked path is a hit too (PR 14 review, BL-027).
+        if personal_re and personal_re.search(_nfc(rel_path)):
+            violations.append((rel_path, 0, PATTERN_NAMES["personal"], ""))
         file_path = root / rel_path
         try:
             raw = file_path.read_bytes()
@@ -346,7 +370,8 @@ def find_violations(
             if _line_exempt(rel_path, line):
                 continue
             for key, regex in scanners:
-                for match in regex.finditer(line):
+                subject = _nfc(line) if key == "personal" else line
+                for match in regex.finditer(subject):
                     if _classify(key, match):
                         continue
                     violations.append(
@@ -357,23 +382,31 @@ def find_violations(
 
 def run(paths: list[str], root: Path, environ, config_path: Path) -> int:
     personal_re = personal_name_regex(load_personal_names(environ, config_path))
+    if personal_re is None and ci_requires_names(environ):
+        # CI must never report clean without the personal-name rule (PR 14 review, BL-008).
+        sys.stderr.write(
+            f"check-sensitive-data: CI has no personal-names source; set {PERSONAL_NAMES_ENV}\n"
+        )
+        raise SystemExit(2)
     if personal_re is None:
         print(
             "check-sensitive-data: personal-name rule is off (set "
             f"{PERSONAL_NAMES_ENV} or create ~/.config/pathchanger/personal-names.txt)"
         )
     violations = find_violations(paths, root, personal_re)
-    # A hit whose text holds a listed name is reported by file only (AUDIT-07).
-    name_files = sorted({
-        path for path, _, pattern_name, matched in violations
-        if pattern_name == "personal-name" or (personal_re and personal_re.search(matched))
-    })
-    for path, line_number, pattern_name, matched in violations:
-        if path in name_files:
-            continue
-        print(f"{path}:{line_number}: {pattern_name}: {matched!r}")
+
+    def shown(path: str) -> str:
+        # A listed name in a path is hidden too (PR 14 review, BL-026).
+        return personal_re.sub("<listed name>", _nfc(path)) if personal_re else path
+
+    # No hit prints its matched text: CI logs are public, and the text is the
+    # sensitive part (PR 14 review, BL-026). A personal name is reported by file only.
+    name_files = sorted({path for path, _, name, _ in violations if name == PATTERN_NAMES["personal"]})
+    for path, line_number, pattern_name, _ in violations:
+        if pattern_name != PATTERN_NAMES["personal"]:
+            print(f"{shown(path)}:{line_number}: {pattern_name}")
     for path in name_files:
-        print(f"{path}: personal-name (file only; the match is not shown)")
+        print(f"{shown(path)}: personal-name (file only; the match is not shown)")
     if violations:
         print(
             f"\ncheck-sensitive-data: {len(violations)} unallowlisted "
