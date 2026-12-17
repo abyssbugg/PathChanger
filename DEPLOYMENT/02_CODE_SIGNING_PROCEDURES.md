@@ -127,12 +127,23 @@ xcodebuild archive \
 ### Step 5: Code Sign the App
 
 ```bash
-# Option A: Using codesign command (manual control)
-codesign --deep \
-  --force \
-  --verify \
+# Option A: Using codesign command (manual inside-out signing; never use Apple-deprecated --deep)
+IDENTITY="Developer ID Application: Your Name (TEAM_ID)"
+SPARKLE="./build/PathChanger.app/Contents/Frameworks/Sparkle.framework"
+
+# 1. Sign nested Sparkle XPC services, Autoupdate, Updater.app, and Sparkle.framework
+codesign --force --options runtime --timestamp --sign "$IDENTITY" "$SPARKLE/Versions/B/XPCServices/Installer.xpc"
+codesign --force --options runtime --timestamp --sign "$IDENTITY" "$SPARKLE/Versions/B/XPCServices/Downloader.xpc"
+codesign --force --options runtime --timestamp --sign "$IDENTITY" "$SPARKLE/Versions/B/Autoupdate"
+codesign --force --options runtime --timestamp --sign "$IDENTITY" "$SPARKLE/Versions/B/Updater.app"
+codesign --force --options runtime --timestamp --sign "$IDENTITY" "$SPARKLE"
+
+# 2. Sign the outer app bundle with its entitlements
+codesign --force \
+  --options runtime \
+  --timestamp \
   --verbose \
-  --sign "Developer ID Application: Your Name (TEAM_ID)" \
+  --sign "$IDENTITY" \
   --entitlements Resources/PathChanger.entitlements \
   ./build/PathChanger.app
 

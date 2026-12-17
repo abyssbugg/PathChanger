@@ -6,7 +6,7 @@
 - All Swift code must pass SwiftLint validation
 - CI automatically runs `swiftlint lint` on every PR (see `.github/workflows/ci.yml`)
 - Install locally: `brew install swiftlint`
-- Run before committing: `swiftlint lint --strict`
+- Run before committing: `scripts/lint.sh --base-ref origin/main` (checks new SwiftLint violations against `.swiftlint-baseline.json` and size rules against `.swiftlint-size-ratchet.json`)
 
 ### Swift Conventions
 - Follow Swift API Design Guidelines
@@ -18,9 +18,9 @@
 
 ### Before Submitting
 1. Fork the repository and create a feature branch
-2. Run tests locally: `./scripts/test.sh` (wraps `swift test` with scratch-path/framework-linking workarounds for iCloud-synced checkouts; plain `swift test` also works in a normal checkout)
-3. Verify SwiftLint passes: `swiftlint lint --strict`
-4. Check code coverage: `./scripts/coverage.sh`
+2. Run the app-hosted `ReleaseTesting` scheme gate (Xcode Test or FlowDeck; see [docs/test-gates.md](docs/test-gates.md)) and Python tests (`scripts/run-python-tests.sh`)
+3. Verify SwiftLint and size ratchets pass: `scripts/lint.sh --base-ref origin/main`
+4. Check code coverage when needed: `./scripts/coverage.sh`
 
 ### CI Pipeline
 All PRs trigger automated checks (`.github/workflows/ci.yml`):
@@ -45,12 +45,17 @@ All PRs trigger automated checks (`.github/workflows/ci.yml`):
 - Add tests for new features/bug fixes; device- and privilege-dependent tests stay opt-in via `PATHCHANGER_RUN_DEVICE_TESTS=1`
 
 ### Running Tests
-```bash
-# Run all tests
-swift test
+See [docs/test-gates.md](docs/test-gates.md) for what each test gate proves. Plain `swift test` runs outside the app bundle (where `Bundle.main` is `xctest`, so resource, localization, and layout tests skip or fail); use the app-hosted `PathChanger` scheme (`ReleaseTesting`) in Xcode or via FlowDeck for the full suite.
 
-# Run with coverage
-swift test --enable-code-coverage
+```bash
+# Verify SwiftPM Debug and Release builds
+swift build -c debug && swift build -c release
+
+# Run Python helper and tooling tests
+scripts/run-python-tests.sh
+
+# Run SwiftLint baseline and size-ratchet check
+scripts/lint.sh --base-ref origin/main
 
 # Generate HTML coverage report
 ./scripts/coverage.sh --html
@@ -85,10 +90,10 @@ Use **Conventional Commits** specification:
 
 ### Examples
 ```
-feat(device): add iOS 18+ version detection
+feat(device): add iOS 18+ caution indicator
 
-Implements version parsing in Device model and validation
-in DevLocationBridge to detect unsupported iOS versions.
+Surfaces an advisory caution banner for iOS 18 and newer devices
+without blocking location simulation.
 
 Closes #123
 ```
