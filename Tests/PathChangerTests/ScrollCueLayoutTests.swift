@@ -682,6 +682,23 @@ extension GUIArrangementSnapshotTests {
                                      : min(LocationPanelMetrics.searchBaseWidth, atLaunch.plan.side), accuracy: 0.5)
     }
 
+    /// AUDIT-18 item 2: measured in the real app host, narrower status forms must never grow
+    /// wider than `.iconActions` by reverting Clear/Reapply back to full text labels.
+    func testNarrowerStatusFormsNeverExpandWiderThanIconActions() async {
+        let state = makeState(mode: .teleport)
+        _ = await measureOverlays(state, ContentViewInitialState(mode: .teleport),
+                                  size: WindowLayout.minimumContentSize, name: "compact-status-monotonic")
+        guard let row = MapOverlayFrames.locationRow else { return XCTFail("locationRow not measured") }
+        let iconWidth = row.widths.width(of: .iconActions)
+        let appliedShortWidth = row.widths.width(of: .appliedShort)
+        let compactWidth = row.widths.width(of: .connectionCompact)
+        XCTAssertGreaterThan(iconWidth, 0)
+        XCTAssertLessThanOrEqual(appliedShortWidth, iconWidth + 0.5,
+                                 ".appliedShort (\(appliedShortWidth) pt) must not widen past .iconActions (\(iconWidth) pt)")
+        XCTAssertLessThanOrEqual(compactWidth, appliedShortWidth + 0.5,
+                                 ".connectionCompact (\(compactWidth) pt) must not widen past .appliedShort (\(appliedShortWidth) pt)")
+    }
+
     /// UX-3 (owner option A, 2026-12-04): at the minimum window every mode card, a running Jump card and the
     /// Saved card start below the bars and end one inset above the map bottom; Move and Reset stay reachable.
     func testEveryCardFitsUnderTheBarsAtTheMinimumWindow() async {
