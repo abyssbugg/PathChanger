@@ -127,9 +127,12 @@ xcodebuild archive \
 ### Step 5: Code Sign the App
 
 ```bash
-# Option A: Using codesign command (manual inside-out signing; never use Apple-deprecated --deep)
+# Option A: Using codesign command (manual inside-out signing; avoids Apple-deprecated --deep
+# for signing — note that build-app-bundle.sh still uses --deep until AUDIT-06 / BL-001 migrates it)
+set -euo pipefail
 IDENTITY="Developer ID Application: Your Name (TEAM_ID)"
-SPARKLE="./build/PathChanger.app/Contents/Frameworks/Sparkle.framework"
+APP="./PathChanger.xcarchive/Products/Applications/PathChanger.app"
+SPARKLE="$APP/Contents/Frameworks/Sparkle.framework"
 
 # 1. Sign nested Sparkle XPC services, Autoupdate, Updater.app, and Sparkle.framework
 codesign --force --options runtime --timestamp --sign "$IDENTITY" "$SPARKLE/Versions/B/XPCServices/Installer.xpc"
@@ -145,7 +148,7 @@ codesign --force \
   --verbose \
   --sign "$IDENTITY" \
   --entitlements Resources/PathChanger.entitlements \
-  ./build/PathChanger.app
+  "$APP"
 
 # Option B: Using notarytool with code-sign option
 # Credentials come from a keychain profile — never pass secrets on argv
@@ -157,20 +160,22 @@ notarytool store-credentials "pathchanger-notary" \
 
 notarytool submit \
   --keychain-profile pathchanger-notary \
-  ./PathChanger.app
+  "$APP"
 ```
 
 ### Step 6: Verify Code Signature
 
 ```bash
-# Verify signature
-codesign --verify --verbose ./build/PathChanger.app
+APP="./PathChanger.xcarchive/Products/Applications/PathChanger.app"
+
+# Recursively verify the outer app and all nested Sparkle signatures
+codesign --verify --deep --strict --verbose=2 "$APP"
 
 # Check entitlements
-codesign --display --entitlements - ./build/PathChanger.app
+codesign --display --entitlements - "$APP"
 
 # Detailed signature info
-spctl -a -v ./build/PathChanger.app
+spctl -a -v "$APP"
 ```
 
 ---

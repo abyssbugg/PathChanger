@@ -6,7 +6,7 @@
 [![Swift](https://img.shields.io/badge/Swift-5.9-orange.svg)](https://swift.org)
 [![License](https://img.shields.io/badge/license-MIT-lightgrey.svg)](LICENSE)
 
-**Status: Not release-ready / NOT PRODUCTION READY.** The production-remediation baseline has merged into `main`, with remediation follow-up PRs and owner acceptance still in progress. Stage 2 device-acceptance gates G1–G3 are **not passed** — Wi-Fi discovery visibility is a documented real-device limitation (see `AGENTS.md` open items). Do not publish a release until the ten-case USB/Wi-Fi matrix, interruption checks, signing, and evidence gates pass.
+**Status: Not release-ready / NOT PRODUCTION READY.** The production-remediation baseline merged into `main` (PR #4), with remediation follow-up PRs and owner acceptance still in progress. Stage 2 device-acceptance gates G1–G3 are **not passed** — Wi-Fi discovery visibility is a documented real-device limitation (see `AGENTS.md` open items). Do not publish a release until the ten-case USB/Wi-Fi matrix, interruption checks, signing, and evidence gates pass.
 
 PathChanger is a macOS SwiftUI application backed by a managed Python 3.13 runtime that the app builds itself from a tested, hashed lock (`pymobiledevice3` pinned exactly; see [pymobiledevice3 updates](docs/pymobiledevice3-updates.md)). Runtime support is selected by capability probes rather than a hard-coded maximum iOS or pymobiledevice3 version. Provider acknowledgements are the source of truth for applied location state.
 
@@ -43,7 +43,7 @@ During agent-driven development, use FlowDeck for package resolution, builds, te
 
 ## Testing
 
-The suite is 60+ XCTest files / ~2,200 tests. The authoritative local test gate is the app-hosted Xcode scheme test action under the `ReleaseTesting` configuration (run via Xcode Test or FlowDeck in agent-driven development; see [docs/test-gates.md](docs/test-gates.md)), paired with `scripts/run-python-tests.sh` and `scripts/lint.sh --base-ref origin/main`. `./scripts/test.sh` wraps SwiftPM `swift test` with scratch-path and framework-linking workarounds for iCloud-synced checkouts, but runs outside the app bundle (so resource, localization, and layout tests skip or fail there). Device- and privilege-dependent tests stay skipped unless `PATHCHANGER_RUN_DEVICE_TESTS=1` is set explicitly.
+The suite is 60+ XCTest files / ~2,200 tests. The authoritative local test gate is the app-hosted `PathChanger` scheme test action under the `ReleaseTesting` configuration via FlowDeck (which includes the 71 managed-runtime tests; see [docs/test-gates.md](docs/test-gates.md)), paired with `scripts/run-python-tests.sh` and `scripts/lint.sh --base-ref origin/main`. `./scripts/test.sh` wraps SwiftPM `swift test` with scratch-path and framework-linking workarounds for iCloud-synced checkouts, but runs outside the app bundle (so resource, localization, and layout tests skip or fail there). Device- and privilege-dependent tests stay skipped unless their respective opt-ins (`PATHCHANGER_RUN_DEVICE_TESTS=1` and `PATHCHANGER_RUN_PRIVILEGED_TESTS=1`) are set explicitly.
 
 ## Verification
 

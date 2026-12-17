@@ -18,9 +18,9 @@
 
 ### Before Submitting
 1. Fork the repository and create a feature branch
-2. Run the app-hosted `ReleaseTesting` scheme gate (Xcode Test or FlowDeck; see [docs/test-gates.md](docs/test-gates.md)) and Python tests (`scripts/run-python-tests.sh`)
+2. Run the app-hosted `ReleaseTesting` scheme gate via FlowDeck (see [docs/test-gates.md](docs/test-gates.md)) and Python tests (`scripts/run-python-tests.sh`)
 3. Verify SwiftLint and size ratchets pass: `scripts/lint.sh --base-ref origin/main`
-4. Check code coverage when needed: `./scripts/coverage.sh`
+4. Check SwiftPM-only coverage when needed: `./scripts/coverage.sh` (app-hosted tests are not included)
 
 ### CI Pipeline
 All PRs trigger automated checks (`.github/workflows/ci.yml`):
@@ -40,16 +40,16 @@ All PRs trigger automated checks (`.github/workflows/ci.yml`):
 ## Testing Requirements
 
 ### Standards
-- **All tests must pass** — the suite is 60+ XCTest files / ~2000 tests; CI runs the app-hosted Scheme Gate (`ReleaseTesting`) with device tests disabled; the SwiftPM job only builds
-- **Code coverage** is measured via `scripts/coverage.sh` ; there is no enforced percentage threshold — do not claim a coverage number without a fresh measurement
-- Add tests for new features/bug fixes; device- and privilege-dependent tests stay opt-in via `PATHCHANGER_RUN_DEVICE_TESTS=1`
+- **All tests must pass** — the suite is 60+ XCTest files / ~2,200 tests; CI runs the app-hosted Scheme Gate (`ReleaseTesting`) with device, privileged, and managed-runtime tests disabled; the SwiftPM job only builds
+- **Code coverage** (SwiftPM-only, excluding app-hosted tests) is measured via `scripts/coverage.sh`; there is no enforced percentage threshold — do not claim a coverage number without a fresh measurement
+- Add tests for new features/bug fixes; device- and privilege-dependent tests stay opt-in via `PATHCHANGER_RUN_DEVICE_TESTS=1` and `PATHCHANGER_RUN_PRIVILEGED_TESTS=1`
 
 ### Running Tests
-See [docs/test-gates.md](docs/test-gates.md) for what each test gate proves. Plain `swift test` runs outside the app bundle (where `Bundle.main` is `xctest`, so resource, localization, and layout tests skip or fail); use the app-hosted `PathChanger` scheme (`ReleaseTesting`) in Xcode or via FlowDeck for the full suite.
+See [docs/test-gates.md](docs/test-gates.md) for what each test gate proves. Plain `swift test` runs outside the app bundle (where `Bundle.main` is `xctest`, so resource, localization, and layout tests skip or fail); use FlowDeck for the full local `ReleaseTesting` scheme gate (including the 71 managed-runtime tests when `PATHCHANGER_MANAGED_RUNTIME_PRESENT=1` and the managed runtime are installed). Agent-driven development must use FlowDeck only for Apple builds and tests (`AGENTS.md` decision 7).
 
 ```bash
-# Verify SwiftPM Debug and Release builds
-swift build -c debug && swift build -c release
+# Run the full local app-hosted scheme gate (ReleaseTesting) via FlowDeck
+flowdeck test -w PathChanger.xcodeproj -s PathChanger -D 'My Mac'
 
 # Run Python helper and tooling tests
 scripts/run-python-tests.sh
@@ -57,7 +57,7 @@ scripts/run-python-tests.sh
 # Run SwiftLint baseline and size-ratchet check
 scripts/lint.sh --base-ref origin/main
 
-# Generate HTML coverage report
+# Generate SwiftPM-only HTML coverage report (app-hosted tests are not included)
 ./scripts/coverage.sh --html
 ```
 

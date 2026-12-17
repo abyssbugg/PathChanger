@@ -3,8 +3,8 @@
 ## Status
 Accepted — updated 2026-12
 
-> **Update:** `actor DeviceCache` (`PathChanger/Device/DeviceCache.swift`) remains
-> in active use by `DeviceManager` (`DeviceManager.swift`) to cache enriched USB
+> **Update:** `actor DeviceCache` (`PathChanger/Device/DeviceManager.swift`) remains
+> in active use by `DeviceManager` to cache enriched USB
 > lockdown metadata alongside `DeviceManager`'s async refresh tasks (`mobdev2`
 > browse + transport observation, `[weak self]`, bounded runners).
 

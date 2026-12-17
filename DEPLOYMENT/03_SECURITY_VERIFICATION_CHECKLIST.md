@@ -107,7 +107,7 @@
 
 ### 7. User Data Protection
 - [ ] **Local Persistence & Sensitive Data Posture**
-  - [ ] User-saved Favorites/Recents (`UserDefaults`), saved routes (`routes.json`), and managed-helper session recovery state (`helper.json`, mode `0o600`) persist coordinates intentionally; production logs redact coordinates (`PathChanger/Core/Logger.swift`) and `FileLogger` is disabled by default
+  - [ ] User-saved Favorites/Recents (`UserDefaults`), saved routes (`routes.json`), and managed-helper session recovery state (`helper.json`, mode `0o600`) persist coordinates intentionally; production logs redact labeled coordinates and parenthesized `(lat, lon)` pairs (`PathChanger/Core/Logger.swift`; bare unparenthesized decimal pairs are tracked under `AUDIT-15` / `BL-018`) and `FileLogger` is disabled by default
   - [ ] Device credentials not stored
   - [ ] Tunnel tokens not logged
 
@@ -183,7 +183,7 @@
 
 - [ ] **Export Compliance**
   - [ ] Not subject to EAR encryption regulations
-  - [ ] Only encrypts local transit (MultipeerConnectivity)
+  - [ ] Only uses standard Apple-exempt HTTPS/TLS (Sparkle feed checks, MapKit) and local USB/Wi-Fi device channels (lockdown/RSD/RemotePairing); MultipeerConnectivity is not used in the shipping macOS app (F-05)
   - [ ] Status: Self-certified for export
 
 ### 12. Performance Security
@@ -213,10 +213,10 @@
 
 Historical percentages below predate the remediation suite (~2,200 tests); treat as
 stale until re-measured on the release candidate. Canonical local verification:
-app-hosted `ReleaseTesting` scheme gate via Xcode or FlowDeck (see
-`docs/test-gates.md`), `scripts/run-python-tests.sh`, `scripts/lint.sh --base-ref origin/main`,
+app-hosted `ReleaseTesting` scheme gate via FlowDeck (see `docs/test-gates.md`),
+`scripts/run-python-tests.sh`, `scripts/lint.sh --base-ref origin/main`,
 and `python3 scripts/check-sensitive-data.py`. `PATHCHANGER_RUN_DEVICE_TESTS=1`
-stays unset — device tests remain skipped.
+and `PATHCHANGER_RUN_PRIVILEGED_TESTS=1` stay unset — device and privileged tests remain skipped.
 
 | Test Suite | Coverage | Critical | Status |
 |-----------|----------|----------|--------|
