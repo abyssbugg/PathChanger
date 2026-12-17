@@ -52,10 +52,11 @@ final class TunnelPillEnablementTests: XCTestCase {
                       "TunnelPillModel.resolve must pass isRunning into isEnabled")
     }
 
-    /// AUDIT-08: an unconfirmed Stop must actually render its status text beside Start
-    /// tunnel (a visibly wider non-primary face), rather than hiding behind "Start tunnel".
+    /// AUDIT-08: an unconfirmed Stop must visibly render its localized short warning label
+    /// beside Start and still fit OrganicTitleBar within WindowLayout.minimumContentSize.
     @MainActor
-    func testTunnelPillFaceRendersUnconfirmedStopStatusVisually() {
+    func testTunnelPillFaceRendersUnconfirmedStopStatusVisually() throws {
+        try PathChangerTestEnvironment.skipUnlessAppHosted("Measures rendered SwiftUI title bar and localized warning copy in the app host.")
         let confirmed = TunnelPillModel.resolve(
             isRunning: false, requiresLocationQuitDecision: false,
             isWaitingForDevice: false, isStarting: false, isError: false,
@@ -68,40 +69,183 @@ final class TunnelPillEnablementTests: XCTestCase {
             isAutoReconnecting: false, hasSelectedDevice: true,
             stopUnconfirmed: true, retryRemaining: 2, retryBudget: 3
         )
+        let unconfirmedFace = TunnelPillFace(model: unconfirmed)
+        let expectedShortWarning = L10n.text("tunnel.pill.stopUnconfirmedShort", "Stop unconfirmed")
+        let expectedShortStart = L10n.text("tunnel.pill.startShort", "Start")
+        XCTAssertEqual(
+            unconfirmedFace.pillStatusText,
+            expectedShortWarning,
+            "TunnelPillFace must display the localized unconfirmed-stop warning text, not a generic or wrong label"
+        )
+        XCTAssertEqual(
+            unconfirmedFace.pillActionText,
+            expectedShortStart,
+            "TunnelPillFace must pair the unconfirmed-stop warning with the compact Start label"
+        )
+        XCTAssertEqual(
+            unconfirmed.accessibilityValue,
+            L10n.text("tunnel.pill.stopUnconfirmed", "Stop requested — disconnection not confirmed."),
+            "VoiceOver accessibilityValue must preserve the full unconfirmed-stop explanation"
+        )
+        let chrome = try Self.source("OrganicChrome.swift")
+        let faceStart = try XCTUnwrap(chrome.range(of: "struct TunnelPillFace: View {"))
+        let faceBody = String(chrome[faceStart.lowerBound...])
+        XCTAssertTrue(faceBody.contains("Text(pillStatusText)"), "TunnelPillFace must render pillStatusText directly")
+        XCTAssertTrue(faceBody.contains("if let action = pillActionText"), "TunnelPillFace must render pillActionText directly")
+
         let confirmedWidth = NSHostingView(rootView: TunnelPillFace(model: confirmed)).fittingSize.width
-        let unconfirmedWidth = NSHostingView(rootView: TunnelPillFace(model: unconfirmed)).fittingSize.width
+        let unconfirmedWidth = NSHostingView(rootView: unconfirmedFace).fittingSize.width
         XCTAssertGreaterThan(
             unconfirmedWidth,
-            confirmedWidth + 80,
-            "unconfirmed Stop face (\(unconfirmedWidth) pt) must show statusText beside Start tunnel, not only Start tunnel (\(confirmedWidth) pt)"
+            confirmedWidth + 40,
+            "unconfirmed Stop face (\(unconfirmedWidth) pt) must show warning text beside Start, not only Start tunnel (\(confirmedWidth) pt)"
         )
-        XCTAssertLessThan(
-            unconfirmedWidth,
-            290,
-            "unconfirmed Stop face (\(unconfirmedWidth) pt) must stay compact enough to preserve the 800×560 minimum window width"
+
+        // Derive the width ceiling directly from WindowLayout.minimumContentSize and the real
+        // OrganicTitleBar chrome rather than a magic constant.
+        let state = AppState(startBackgroundServices: false, locationInjector: FakeLocationInjector())
+        state.selectedDevice = Device(
+            id: "00000000-0000000000000001",
+            displayName: "Test iPhone 16 Pro",
+            connectionType: .wifi,
+            productVersion: "18.2"
+        )
+        let titleBar = OrganicTitleBar(
+            appState: state,
+            showDeviceMenu: .constant(false),
+            showSettings: .constant(false),
+            appearanceRaw: .constant(OrganicAppearance.light.rawValue),
+            onRefresh: {}
+        )
+        .overridingTunnelPillModel(unconfirmed)
+        .environmentObject(state)
+        .environmentObject(TunneldManager.shared)
+        let titleBarWidth = NSHostingView(rootView: titleBar).fittingSize.width
+        XCTAssertLessThanOrEqual(
+            titleBarWidth,
+            WindowLayout.minimumContentSize.width,
+            "OrganicTitleBar with unconfirmed Stop (\(titleBarWidth) pt) must fit within WindowLayout.minimumContentSize.width (\(WindowLayout.minimumContentSize.width) pt)"
         )
     }
 
-    /// AUDIT-08: `.disabled(!isTunnelPillEnabled)` and the pill's accessibility identity
-    /// must apply to the tunnel pill Button before attaching the Retry Disconnect overlay,
-    /// so Retry Disconnect stays clickable when no device is selected.
+    /// AUDIT-08: behavioral UI test sending real AppKit mouse clicks to TunnelPillControl when
+    /// no device is selected, proving Retry Disconnect activates while the disabled pill ignores clicks.
+    @MainActor
+    func testRetryDisconnectStaysEnabledAndActivatableWhenPillIsDisabled() async throws {
+        try PathChangerTestEnvironment.skipUnlessAppHosted("Mounts TunnelPillControl in a live TestAppWindow to dispatch real AppKit click events.")
+        let unconfirmedNoDevice = TunnelPillModel.resolve(
+            isRunning: false, requiresLocationQuitDecision: false,
+            isWaitingForDevice: false, isStarting: false, isError: false,
+            isAutoReconnecting: false, hasSelectedDevice: false,
+            stopUnconfirmed: true, retryRemaining: 2, retryBudget: 3
+        )
+        XCTAssertFalse(unconfirmedNoDevice.isEnabled, "precondition: tunnel pill is disabled with no selected device")
+        XCTAssertNotNil(unconfirmedNoDevice.retryDisconnectTitle, "precondition: Retry Disconnect is shown")
+
+        var primaryTapped = false
+        var retryTapped = false
+        MapOverlayFrames.frames = [:]
+        let size = CGSize(width: 420, height: 140)
+        let controlHost = NSHostingView(
+            rootView: TunnelPillControl(
+                model: unconfirmedNoDevice,
+                isEnabled: unconfirmedNoDevice.isEnabled,
+                helpText: unconfirmedNoDevice.statusText,
+                onPrimaryAction: { primaryTapped = true },
+                onRetryDisconnect: { retryTapped = true }
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        )
+        let window = TestAppWindow.make(size: size)
+        window.isReleasedWhenClosed = false
+        window.contentView = controlHost
+        defer { window.close() }
+
+        await TestAppWindow.settle(window, controlHost, size: size) {
+            MapOverlayFrames.frames["tunnel.pill"] != nil
+                && MapOverlayFrames.frames["tunnel.retryDisconnect"] != nil
+        }
+
+        let pillFrame = try XCTUnwrap(MapOverlayFrames.frames["tunnel.pill"], "expected tunnel.pill frame")
+        let retryFrame = try XCTUnwrap(MapOverlayFrames.frames["tunnel.retryDisconnect"], "expected tunnel.retryDisconnect frame")
+        XCTAssertGreaterThan(retryFrame.width, 0)
+        XCTAssertGreaterThan(retryFrame.height, 0)
+
+        // Clicking the disabled tunnel pill must NOT fire onPrimaryAction.
+        Self.sendClick(atTopLeftPoint: CGPoint(x: pillFrame.midX, y: pillFrame.midY), in: window)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        XCTAssertFalse(primaryTapped, "disabled tunnel.pill must ignore clicks when no device is selected")
+
+        // Clicking Retry Disconnect MUST fire onRetryDisconnect even though tunnel.pill is disabled.
+        XCTAssertGreaterThan(retryFrame.midY, pillFrame.maxY - 2,
+                             "Retry Disconnect (\(retryFrame)) should sit below tunnel.pill (\(pillFrame))")
+        Self.sendClick(atTopLeftPoint: CGPoint(x: retryFrame.midX, y: retryFrame.midY), in: window)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        XCTAssertTrue(
+            retryTapped,
+            "Retry Disconnect must activate on click even when tunnel.pill is disabled (pill=\(pillFrame), retry=\(retryFrame))"
+        )
+        XCTAssertFalse(primaryTapped, "clicking Retry Disconnect must not fire the disabled tunnel.pill action")
+    }
+
+    /// AUDIT-08: `TunnelPillControl` attaches the Retry Disconnect overlay after `.disabled(!isEnabled)`
+    /// and `OrganicTitleBar` wires `appState.retryStopDisconnect()`.
     func testRetryDisconnectOverlayIsOutsideTunnelPillDisabledModifier() throws {
         let chrome = try Self.source("OrganicChrome.swift")
-        let startRange = try XCTUnwrap(chrome.range(of: "private var tunnelButton: some View {"))
-        let endRange = try XCTUnwrap(chrome.range(of: "private func chromeIconButton(", range: startRange.upperBound..<chrome.endIndex))
-        let codeLines = chrome[startRange.lowerBound..<endRange.lowerBound]
+        let controlStart = try XCTUnwrap(chrome.range(of: "struct TunnelPillControl: View {"))
+        let controlEnd = try XCTUnwrap(chrome.range(of: "struct TunnelPillFace: View {", range: controlStart.upperBound..<chrome.endIndex))
+        let codeLines = chrome[controlStart.lowerBound..<controlEnd.lowerBound]
             .split(separator: "\n", omittingEmptySubsequences: false)
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.hasPrefix("//") }
-        let disabledIndex = try XCTUnwrap(codeLines.firstIndex(of: ".disabled(!isTunnelPillEnabled)"))
+        let disabledIndex = try XCTUnwrap(codeLines.firstIndex(of: ".disabled(!isEnabled)"))
         let pillIdIndex = try XCTUnwrap(codeLines.firstIndex(of: ".accessibilityIdentifier(\"tunnel.pill\")"))
         let retryOverlayIndex = try XCTUnwrap(codeLines.firstIndex(where: { $0.hasPrefix(".overlay(alignment: .bottomTrailing)") }))
         let retryIdIndex = try XCTUnwrap(codeLines.firstIndex(of: ".accessibilityIdentifier(\"tunnel.retryDisconnect\")"))
         XCTAssertLessThan(disabledIndex, retryOverlayIndex,
-                          "Retry Disconnect overlay must be attached after .disabled(!isTunnelPillEnabled)")
+                          "Retry Disconnect overlay must be attached after .disabled(!isEnabled)")
         XCTAssertLessThan(pillIdIndex, retryOverlayIndex,
                           "Retry Disconnect overlay must be attached after tunnel.pill accessibility modifiers")
         XCTAssertLessThan(retryOverlayIndex, retryIdIndex)
+
+        let barStart = try XCTUnwrap(chrome.range(of: "private var tunnelButton: some View {"))
+        let barEnd = try XCTUnwrap(chrome.range(of: "private func handleTunnelPillAction()", range: barStart.upperBound..<chrome.endIndex))
+        let barBody = String(chrome[barStart.lowerBound..<barEnd.lowerBound])
+        XCTAssertTrue(barBody.contains("TunnelPillControl("))
+        XCTAssertTrue(barBody.contains("onRetryDisconnect: { Task { await appState.retryStopDisconnect() } }"))
+    }
+
+    @MainActor
+    private static func sendClick(atTopLeftPoint point: CGPoint, in window: NSWindow) {
+        let contentHeight = window.contentView?.bounds.height ?? window.frame.height
+        let windowPoint = NSPoint(x: point.x, y: contentHeight - point.y)
+        let now = ProcessInfo.processInfo.systemUptime
+        if let mouseDown = NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: windowPoint,
+            modifierFlags: [],
+            timestamp: now,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 1,
+            clickCount: 1,
+            pressure: 1.0
+        ) {
+            window.sendEvent(mouseDown)
+        }
+        if let mouseUp = NSEvent.mouseEvent(
+            with: .leftMouseUp,
+            location: windowPoint,
+            modifierFlags: [],
+            timestamp: now + 0.01,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 2,
+            clickCount: 1,
+            pressure: 0.0
+        ) {
+            window.sendEvent(mouseUp)
+        }
     }
 
     private static func source(_ name: String) throws -> String {
