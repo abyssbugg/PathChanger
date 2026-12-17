@@ -313,8 +313,30 @@ final class TunnelReconnectBudgetTests: XCTestCase {
         XCTAssertEqual(Policy.evaluate(inputs(since: 30, failures: 9, sinceLoss: limit - 3)), .attempt(deviceID: udid))
         XCTAssertEqual(Policy.evaluate(inputs(tunnel: .running, sinceLoss: limit)), .stop(.connected))
         XCTAssertEqual(Policy.evaluate(inputs(stopped: true, sinceLoss: limit)), .stop(.stoppedByUser))
-        XCTAssertEqual(Policy.evaluate(inputs(tunnel: .starting, sinceLoss: limit)), .busy,
-                       "a Start in flight is never overlapped, even at the limit")
+        // PR 16 review: the budget ends the wait for a Start in flight too (ending it starts nothing).
+        XCTAssertEqual(Policy.evaluate(inputs(tunnel: .starting, sinceLoss: limit)), .stop(.budgetExhausted(.duration)))
+        XCTAssertEqual(Policy.evaluate(inputs(tunnel: .stopping, attempts: Policy.maximumAttempts)),
+                       .stop(.budgetExhausted(.attempts)))
+        XCTAssertEqual(Policy.evaluate(inputs(tunnel: .starting, sinceLoss: limit - 1)), .busy,
+                       "within the budget a Start in flight is never overlapped")
+    }
+
+    /// PR 16 review: a Start that stays in flight past the budget ends the reconnect, with the notice.
+    func testAStartStuckPastTheBudgetEndsTheReconnectWithTheNotice() async throws {
+        let tunnel = FakeReconnectTunnel()
+        let rig = makeReconnector(tunnel)
+        let reconnector = rig.reconnector, sleeper = rig.sleeper, clock = rig.clock
+        loseTunnel(tunnel)
+        try await waitUntil("the first wait") { await sleeper.pendingCount() == 1 }
+        tunnel.state = .starting // a Start the reconnect did not make, still in flight
+        try await waitUntil("the busy recheck") {
+            let requests = await sleeper.recordedRequests(), pending = await sleeper.pendingCount()
+            return requests.last == Policy.busyRecheck && pending == 1
+        }
+        clock.now += Policy.maximumDuration
+        await sleeper.releaseOldest()
+        try await waitUntil("the budget ran out") { reconnector.exhaustedLimit == .duration }
+        XCTAssertFalse(reconnector.isReconnecting)
     }
 
     func testAPhoneThatNeverReturnsStopsAfterThirtyMinutes() async throws {
