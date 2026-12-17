@@ -161,7 +161,7 @@ final class BoundedProcessRunnerTests: XCTestCase {
 
 /// AUDIT-02 (external audit 2026-12-13): the USB check sliced merged stdout+stderr from the first "[" to the last
 /// "]", so a "]" before the first "[" trapped (Range requires lowerBound <= upperBound) and ended the app. The check
-/// now reads standard output of a clean exit only, through DeviceManager's bracket-aware parser.
+/// now reads standard output of a clean exit only, through the bracket-aware scanner it shares with DeviceManager.
 @MainActor
 final class UsbmuxListUSBCheckTests: XCTestCase {
     private let usbPhone = #"[{"UniqueDeviceID": "00000000-0000000000000000", "ConnectionType": "USB"}]"#
@@ -234,5 +234,15 @@ final class UsbmuxListUSBCheckTests: XCTestCase {
         XCTAssertNil(TunneldManager.usbmuxSecurityEvent(result(stdout: usbPhone)))
         XCTAssertEqual(TunneldManager.usbmuxSecurityEvent(result(.outputLimitExceeded, stdout: "")),
                        "[SECURITY] usbmux list output exceeded the limit")
+    }
+
+    /// PR 11 review: a USB Start refused by a failed check says the check failed, never that USB is not visible.
+    func testAFailedUSBCheckRefusesStartWithItsOwnMessage() {
+        XCTAssertNil(TunneldManager.usbStartRefusal(.usb))
+        let notListed = TunneldManager.usbStartRefusal(.notListed) ?? ""
+        let failed = TunneldManager.usbStartRefusal(.failed("usbmux list timed out")) ?? ""
+        XCTAssertTrue(notListed.hasPrefix("USB is not visible to this Mac."), notListed)
+        XCTAssertTrue(failed.hasPrefix("This Mac could not check USB"), failed)
+        XCTAssertFalse(failed.contains("not visible"), failed)
     }
 }
