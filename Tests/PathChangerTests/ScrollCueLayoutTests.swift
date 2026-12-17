@@ -289,9 +289,13 @@ enum TestAppWindow {
     /// store for every window, and a closed window's late onDisappear can remove keys this window recorded
     /// (CI-4, CircleCI job 81fcb262); at an unchanged size nothing records them again. So every 0.3 s
     /// without them the window is laid out one point wider and back: each frame is recorded afresh, and
-    /// the last record is taken at `size` itself.
+    /// the last record is taken at `size` itself. It runs on the main actor, so `ready` and every AppKit call stay
+    /// on the main thread after each `await`, and it returns whether `ready` held: a caller that needs it fails when
+    /// the bound passes instead of measuring frames that never settled (PR 9 review, BL-009).
+    @MainActor
+    @discardableResult
     static func settle(_ window: NSWindow, _ view: NSView, size: CGSize, within seconds: TimeInterval = 3,
-                       until ready: () -> Bool) async {
+                       until ready: () -> Bool) async -> Bool {
         await settle(window, view, size: size)
         let deadline = Date().addingTimeInterval(seconds)
         var nextRelayout = Date().addingTimeInterval(0.3)
@@ -309,6 +313,7 @@ enum TestAppWindow {
             RunLoop.main.run(until: Date().addingTimeInterval(0.03))
             await Task.yield()
         }
+        return ready()
     }
 
     /// Close, minimise and zoom in top-left coordinates of the window.

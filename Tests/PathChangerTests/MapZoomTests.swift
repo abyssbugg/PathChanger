@@ -42,6 +42,8 @@ final class MapZoomTests: XCTestCase {
 /// What one grid window recorded after its final layout pass (`MapOverlayFrames.settled`).
 struct GridMeasurement {
     let frames: [String: CGRect]
+    /// Whether the compared frames held still for five passes before the bound passed (PR 9 review, BL-009).
+    let settled: Bool
     /// The text of every caption the window draws (`CardCaption.frameKeyPrefix`).
     var captions: [String] {
         frames.keys.filter { $0.hasPrefix(CardCaption.frameKeyPrefix) }
@@ -79,14 +81,14 @@ extension GUIArrangementSnapshotTests {
         // still for five passes in a row.
         var last: [String: CGRect] = [:]
         var steadyPasses = 0
-        await relayoutAndSettle(container, size: size) {
+        let settled = await relayoutAndSettle(container, size: size) {
             let now = MapOverlayFrames.settled
             let complete = Self.sameInBothThemes.allSatisfy { now[$0] != nil }
             steadyPasses = complete && now == last ? steadyPasses + 1 : 0
             last = now
             return steadyPasses >= 5
         }
-        return GridMeasurement(frames: MapOverlayFrames.settled)
+        return GridMeasurement(frames: MapOverlayFrames.settled, settled: settled)
     }
 
     private func inside(_ frame: CGRect, _ bounds: CGRect) -> Bool {
@@ -96,8 +98,8 @@ extension GUIArrangementSnapshotTests {
 
     func gridProblems(_ measured: GridMeasurement, size: CGSize, name: String, captions expected: [String]) -> [String] {
         let bounds = CGRect(origin: .zero, size: size)
-        guard let card = measured.frames["modeCard"] else { return ["\(name): the mode card was not measured"] }
-        var problems: [String] = []
+        var problems = measured.settled ? [] : ["\(name): the compared frames did not hold still for five passes"]
+        guard let card = measured.frames["modeCard"] else { return problems + ["\(name): the mode card was not measured"] }
         if !inside(card, bounds) { problems.append("\(name): the mode card \(card) is cut by the window \(bounds)") }
         if let footer = measured.frames["cardFooter"] {
             if !inside(footer, card) || !inside(footer, bounds) {
@@ -228,17 +230,93 @@ private struct BottomLeadingCase {
     let overlay: String
 }
 
+/// One window that drew no Legal link: its case, size, the bound it waited, and what MapKit drew instead.
+private struct LegalLinkMiss {
+    let item: BottomLeadingCase
+    let size: CGSize
+    let bound: TimeInterval
+    let detail: String
+}
+
 /// The MapKit attribution check (UI-005) and its helpers, kept here so StopPanelLayoutTests.swift stays under
 /// the file-length limit.
 extension GUIArrangementSnapshotTests {
     /// Whether a run without MapKit's Legal link in any window fails instead of skipping: only when
     /// `PATHCHANGER_REQUIRE_MAPKIT_ATTRIBUTION` is exactly "1". xcodebuild hands the test host only
     /// `TEST_RUNNER_`-prefixed variables, without the prefix, so CI sets
-    /// `TEST_RUNNER_PATHCHANGER_REQUIRE_MAPKIT_ATTRIBUTION`.
+    /// `TEST_RUNNER_PATHCHANGER_REQUIRE_MAPKIT_ATTRIBUTION`; a host that sees the prefixed name counts it too.
     static func requiresMapKitAttribution(
         _ environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Bool {
-        environment["PATHCHANGER_REQUIRE_MAPKIT_ATTRIBUTION"] == "1"
+        ["PATHCHANGER_REQUIRE_MAPKIT_ATTRIBUTION", "TEST_RUNNER_PATHCHANGER_REQUIRE_MAPKIT_ATTRIBUTION"]
+            .contains { environment[$0] == "1" }
+    }
+
+    /// How long one window waits for MapKit's Legal link: the full bound, or the short one once a window waited the
+    /// full bound for nothing and none has drawn it yet.
+    static let fullLegalWait: TimeInterval = 15
+    static let shortLegalWait: TimeInterval = 3
+
+    static func legalWaitBound(legalDrawn: Bool, anyWindowWithout: Bool) -> TimeInterval {
+        legalDrawn || !anyWindowWithout ? fullLegalWait : shortLegalWait
+    }
+
+    /// The windows without a Legal link to measure again with the full bound: once another window drew the link,
+    /// a window that waited only the short bound may simply have been slower (PR 9 review).
+    fileprivate static func missesToMeasureAgain(_ misses: [LegalLinkMiss], legalDrawn: Bool) -> [LegalLinkMiss] {
+        legalDrawn ? misses.filter { $0.bound < fullLegalWait } : []
+    }
+
+    fileprivate enum AttributionResult { case harness, drawn, missing(LegalLinkMiss) }
+
+    /// The windows that still drew no Legal link: each that waited only the short bound is measured again with the
+    /// full bound before it can fail.
+    fileprivate func remainingMisses(_ misses: [LegalLinkMiss], legalDrawn: Bool) async -> [LegalLinkMiss] {
+        var remaining = legalDrawn ? misses.filter { $0.bound >= Self.fullLegalWait } : misses
+        for miss in Self.missesToMeasureAgain(misses, legalDrawn: legalDrawn) {
+            if case .missing(let still) = await checkAttribution(miss.item, size: miss.size, bound: Self.fullLegalWait,
+                                                                 again: true) {
+                remaining.append(still)
+            }
+        }
+        return remaining
+    }
+
+    /// Measures one window, checks its overlay one inset clear of MapKit's logo and Legal link, and says whether
+    /// MapKit drew the link within `bound`.
+    fileprivate func checkAttribution(_ item: BottomLeadingCase, size: CGSize, bound: TimeInterval,
+                                      again: Bool) async -> AttributionResult {
+        let state = makeState(mode: item.mode, stops: item.mode == .jump ? [firstStop] : [])
+        let name = "attribution-\(item.name)-\(label(size))\(again ? "-again" : "")"
+        let measured = await measureOverlays(state, ContentViewInitialState(mode: item.mode, cardOpen: item.cardOpen),
+                                             size: size, name: name, legalWait: bound)
+        let logo = measured.mapKit["logo"] ?? [], legal = measured.mapKit["legal"] ?? []
+        let waited = String(format: "%.1f s", lastLegalWait)
+        print("attribution \(item.name) \(label(size)): \(legal.count) Legal link after \(waited) (bound \(Int(bound)) s)")
+        guard let overlay = measured.overlays[item.overlay], logo.count == 1, legal.count <= 1,
+              let required = measured.requiredInset else {
+            XCTFail("harness: \(item.overlay), one logo and at most one Legal link measured (\(item.name), \(label(size))): "
+                    + "\(measured); MapKit drew: \(lastMapKitInventory.joined(separator: "; "))")
+            return .harness
+        }
+        var attribution = ["Apple Maps logo": logo]
+        let result: AttributionResult
+        if legal.isEmpty {
+            result = .missing(LegalLinkMiss(item: item, size: size, bound: bound, detail: "\(item.name) \(label(size)) "
+                + "after \(waited), MapKit drew: \(lastMapKitInventory.joined(separator: "; "))"))
+        } else {
+            result = .drawn
+            attribution["Legal link"] = legal
+        }
+        XCTAssertGreaterThanOrEqual(overlay.minX - measured.map.minX, required,
+                                    "\(item.overlay) \(overlay) is one inset from the map's leading edge (\(label(size)))")
+        for (kind, frames) in attribution {
+            let frame = frames[0]
+            guard frame.minX < overlay.maxX, overlay.minX < frame.maxX else { continue }
+            XCTAssertGreaterThanOrEqual(frame.minY - overlay.maxY, required,
+                                        "\(item.overlay) \(overlay) ends one inset above MapKit's \(kind) \(frame) (\(label(size)))")
+        }
+        return result
     }
 
     /// PR 9 review (BL-009): a grid window whose compared frames never held still for five passes is reported,
@@ -302,8 +380,9 @@ extension GUIArrangementSnapshotTests {
     /// Maps logo and Legal link, and one inset from the map's leading edge. On 598ac22 the
     /// dial overlapped the logo and the Jump card covered both at 1180×760.
     /// MapKit draws its Legal link only once its map data has loaded, seconds late on a loaded host (gate 62b642b
-    /// run 3; MapKit then drew its logo and no attribution label at all). Each window waits up to 15 s for it. A
-    /// window without it still checks the logo; the test fails if another window of the run drew the link. If no
+    /// run 3; MapKit then drew its logo and no attribution label at all). Each window waits up to 15 s for it, or 3 s
+    /// once one waited 15 s for nothing. A window without it still checks the logo; once another window of the run drew
+    /// the link, a window that waited only 3 s is measured again with 15 s, and a window still without it fails. If no
     /// window did, this host cannot draw it: the test is skipped with every measured wait (tag
     /// `mapkit-legal-link-unavailable`, the one environmental skip a local gate accepts, owner 2026-12-10), except
     /// when `PATHCHANGER_REQUIRE_MAPKIT_ATTRIBUTION` is "1" (CI sets it): then it fails.
@@ -313,41 +392,21 @@ extension GUIArrangementSnapshotTests {
             BottomLeadingCase(name: "joystick", mode: .joystick, cardOpen: false, overlay: "joystickDial"),
             BottomLeadingCase(name: "jump", mode: .jump, cardOpen: true, overlay: "modeCard")
         ]
-        var withoutLegal: [String] = []
+        var misses: [LegalLinkMiss] = []
         var legalDrawn = false
         for size in Self.overlayWindowSizes {
             for item in cases {
-                let state = makeState(mode: item.mode, stops: item.mode == .jump ? [firstStop] : [])
-                // Once a first window has waited the full 15 s for nothing, later windows wait 3 s until one draws it.
-                let legalWait: TimeInterval = legalDrawn || withoutLegal.isEmpty ? 15 : 3
-                let measured = await measureOverlays(state, ContentViewInitialState(mode: item.mode, cardOpen: item.cardOpen),
-                                              size: size, name: "attribution-\(item.name)-\(label(size))", legalWait: legalWait)
-                let logo = measured.mapKit["logo"] ?? [], legal = measured.mapKit["legal"] ?? []
-                let waited = String(format: "%.1f s", lastLegalWait)
-                print("attribution \(item.name) \(label(size)): \(legal.count) Legal link after \(waited) (bound \(Int(legalWait)) s)")
-                guard let overlay = measured.overlays[item.overlay], logo.count == 1, legal.count <= 1,
-                      let required = measured.requiredInset else {
-                    XCTFail("harness: \(item.overlay), one logo and at most one Legal link measured (\(item.name), \(label(size))): "
-                            + "\(measured); MapKit drew: \(lastMapKitInventory.joined(separator: "; "))")
-                    continue
-                }
-                var attribution = ["Apple Maps logo": logo]
-                if legal.isEmpty {
-                    withoutLegal.append("\(item.name) \(label(size)) after \(waited), MapKit drew: \(lastMapKitInventory.joined(separator: "; "))")
-                } else {
-                    legalDrawn = true
-                    attribution["Legal link"] = legal
-                }
-                XCTAssertGreaterThanOrEqual(overlay.minX - measured.map.minX, required,
-                                            "\(item.overlay) \(overlay) is one inset from the map's leading edge (\(label(size)))")
-                for (name, frames) in attribution {
-                    let frame = frames[0]
-                    guard frame.minX < overlay.maxX, overlay.minX < frame.maxX else { continue }
-                    XCTAssertGreaterThanOrEqual(frame.minY - overlay.maxY, required,
-                                                "\(item.overlay) \(overlay) ends one inset above MapKit's \(name) \(frame) (\(label(size)))")
+                // Once a first window has waited the full bound for nothing, later windows wait the short bound until
+                // one draws the link.
+                let bound = Self.legalWaitBound(legalDrawn: legalDrawn, anyWindowWithout: !misses.isEmpty)
+                switch await checkAttribution(item, size: size, bound: bound, again: false) {
+                case .harness: continue
+                case .drawn: legalDrawn = true
+                case .missing(let miss): misses.append(miss)
                 }
             }
         }
+        let withoutLegal = await remainingMisses(misses, legalDrawn: legalDrawn).map(\.detail)
         guard !withoutLegal.isEmpty else { return }
         guard legalDrawn else {
             let measured = withoutLegal.joined(separator: " | ")

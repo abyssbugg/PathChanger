@@ -817,17 +817,21 @@ extension GUIArrangementSnapshotTests {
     /// CI-4 for one measurement: lays `container`'s window out one point wider and back, so every frame is recorded
     /// again at `size` itself (a frame recorded while the window was briefly another size is replaced), then keeps
     /// laying out, at most `seconds` (3 by default) with the same nudge every 0.3 s, until `ready` holds. A test that
-    /// needs what `ready` checks still fails when the bound passes.
+    /// needs what `ready` checks still fails when the bound passes: it returns whether `ready` held.
+    @discardableResult
     func relayoutAndSettle(_ container: NSView, size: CGSize, within seconds: TimeInterval = 3,
-                           until ready: @escaping () -> Bool) async {
-        guard let window = container.window else { return XCTFail("harness: the measured view has no window") }
+                           until ready: @escaping () -> Bool) async -> Bool {
+        guard let window = container.window else {
+            XCTFail("harness: the measured view has no window")
+            return false
+        }
         for width in [size.width + 1, size.width] {
             window.setContentSize(CGSize(width: width, height: size.height))
             container.layoutSubtreeIfNeeded()
             RunLoop.main.run(until: Date().addingTimeInterval(0.03))
             await Task.yield()
         }
-        await TestAppWindow.settle(window, container, size: size, within: seconds, until: ready)
+        return await TestAppWindow.settle(window, container, size: size, within: seconds, until: ready)
     }
 
     /// The map and MapKit's own controls in `container`, in top-left coordinates; no overlays.
