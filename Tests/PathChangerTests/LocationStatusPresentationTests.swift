@@ -672,8 +672,12 @@ final class LocationRowPlanTests: XCTestCase {
         let start = try XCTUnwrap(content.range(of: "private func statusBarPanel("))
         let end = try XCTUnwrap(content.range(of: "private var searchField: some View", range: start.upperBound..<content.endIndex))
         let body = String(content[start.lowerBound..<end.lowerBound])
-        XCTAssertTrue(body.contains("form.usesIconActions"),
+        XCTAssertTrue(body.contains("let iconActions = form.usesIconActions"),
                       "statusBarPanel must derive iconActions from form.usesIconActions")
+        XCTAssertTrue(body.contains("reapplyLocationButton(iconOnly: iconActions)"),
+                      "statusBarPanel must pass iconActions to reapplyLocationButton")
+        XCTAssertTrue(body.contains("clearLocationButton(iconOnly: iconActions)"),
+                      "statusBarPanel must pass iconActions to clearLocationButton")
         XCTAssertFalse(body.contains("form == .iconActions"),
                        "statusBarPanel must not revert narrower forms to full text buttons")
     }
