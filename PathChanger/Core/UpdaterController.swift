@@ -65,7 +65,7 @@ extension UpdaterController: UpdateChecking {}
 /// Creates Sparkle's updater once, when the app finishes launching, so its scheduled update
 /// checks run (AUDIT-14: a `lazy` updater was created only by the Check for Updates menu item,
 /// so automatic checks never started). It is created only while background services are
-/// allowed, never under a test host.
+/// allowed: never under a test host, never in a scripted release-testing run (PR 15 review).
 @MainActor
 final class UpdaterLaunch {
     private let backgroundServicesAllowed: @MainActor () -> Bool
@@ -73,11 +73,22 @@ final class UpdaterLaunch {
     private(set) var updater: (any UpdateChecking)?
 
     init(
-        backgroundServicesAllowed: @escaping @MainActor () -> Bool = { AppRuntimeEnvironment.allowsAutomaticStartup },
+        backgroundServicesAllowed: @escaping @MainActor () -> Bool = {
+            UpdaterLaunch.allowsUpdater(automaticStartup: AppRuntimeEnvironment.allowsAutomaticStartup)
+        },
         makeUpdater: @escaping @MainActor () -> any UpdateChecking = { UpdaterController() }
     ) {
         self.backgroundServicesAllowed = backgroundServicesAllowed
         self.makeUpdater = makeUpdater
+    }
+
+    /// Background services are allowed (not a test host) and this is not a scripted run.
+    nonisolated static func allowsUpdater(
+        automaticStartup: Bool,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        buildFlavor: LocationInjectorBuildFlavor = .current
+    ) -> Bool {
+        automaticStartup && !LocationInjectorFactory.usesScriptedInjector(environment: environment, buildFlavor: buildFlavor)
     }
 
     /// Called from `applicationDidFinishLaunching`; later calls keep the same updater.
