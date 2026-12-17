@@ -258,22 +258,45 @@ final class MountedUIHonestyTests: XCTestCase {
                        "README must reflect that production-remediation already merged into main")
         XCTAssertTrue(readme.contains("docs/test-gates.md"),
                       "README Testing section must link docs/test-gates.md")
+        XCTAssertTrue(readme.contains("FlowDeck"),
+                      "README Testing section must direct local runs through FlowDeck")
+        XCTAssertTrue(readme.contains("PATHCHANGER_RUN_DEVICE_TESTS=1"),
+                      "README Testing section must name device-test opt-in")
+        XCTAssertTrue(readme.contains("PATHCHANGER_RUN_PRIVILEGED_TESTS=1"),
+                      "README Testing section must name privileged-test opt-in")
 
         let contributing = try Self.source("CONTRIBUTING.md")
         XCTAssertFalse(contributing.contains("swiftlint lint --strict"),
                        "CONTRIBUTING must point contributors to scripts/lint.sh, not swiftlint --strict")
         XCTAssertTrue(contributing.contains("scripts/lint.sh"),
                       "CONTRIBUTING must document scripts/lint.sh")
+        XCTAssertTrue(contributing.contains("flowdeck test -w PathChanger.xcodeproj -s PathChanger"),
+                      "CONTRIBUTING must document the FlowDeck app-hosted scheme gate")
+        XCTAssertTrue(contributing.contains("~2,200 tests"),
+                      "CONTRIBUTING suite count must match README (~2,200 tests)")
+        XCTAssertTrue(contributing.contains("SwiftPM-only"),
+                      "CONTRIBUTING must label scripts/coverage.sh as SwiftPM-only")
+        XCTAssertTrue(contributing.contains("PATHCHANGER_RUN_PRIVILEGED_TESTS=1"),
+                      "CONTRIBUTING must name both device and privileged opt-ins")
         XCTAssertFalse(contributing.contains("detect unsupported iOS versions"),
                        "CONTRIBUTING example must not contradict iOS 18+ caution-only policy")
-        XCTAssertFalse(contributing.contains("\nswift test\n"),
-                       "CONTRIBUTING must not present bare swift test as the full app-hosted suite")
+        let nonCaveatSwiftTestLines = contributing
+            .components(separatedBy: .newlines)
+            .filter { $0.contains("swift test") && !$0.contains("Plain `swift test` runs outside the app bundle") }
+        XCTAssertTrue(nonCaveatSwiftTestLines.isEmpty,
+                      "CONTRIBUTING must not recommend swift test anywhere (inline or fenced): \(nonCaveatSwiftTestLines)")
 
         let secChecklist = try Self.source("DEPLOYMENT/03_SECURITY_VERIFICATION_CHECKLIST.md")
         XCTAssertFalse(secChecklist.contains("GPS coordinates not persisted to disk"),
                        "DEPLOYMENT/03 must accurately document saved favorites/routes and 0o600 helper.json")
         XCTAssertFalse(secChecklist.contains("MultipeerConnectivity: ✓ TLS encrypted"),
                        "DEPLOYMENT/03 must reflect that the macOS companion host was removed (F-05)")
+        XCTAssertFalse(secChecklist.contains("Only encrypts local transit (MultipeerConnectivity)"),
+                       "DEPLOYMENT/03 export compliance must not claim MultipeerConnectivity encryption")
+        XCTAssertFalse(secChecklist.contains("via Xcode or FlowDeck"),
+                       "DEPLOYMENT/03 canonical local verification must specify FlowDeck")
+        XCTAssertTrue(secChecklist.contains("PATHCHANGER_RUN_PRIVILEGED_TESTS=1"),
+                      "DEPLOYMENT/03 must name both device and privileged opt-ins")
 
         let signingGuide = try Self.source("DEPLOYMENT/02_CODE_SIGNING_PROCEDURES.md")
         let step5Start = try XCTUnwrap(signingGuide.range(of: "### Step 5: Code Sign the App"))
@@ -281,14 +304,22 @@ final class MountedUIHonestyTests: XCTestCase {
         let step5Body = String(signingGuide[step5Start.lowerBound..<step6Start.lowerBound])
         XCTAssertFalse(step5Body.contains("codesign --deep"),
                        "DEPLOYMENT/02 Step 5 must not instruct Apple-deprecated codesign --deep")
+        XCTAssertTrue(step5Body.contains("set -euo pipefail"),
+                      "DEPLOYMENT/02 Step 5 must fail fast so nested signing failures cannot go unnoticed")
+        XCTAssertTrue(step5Body.contains("./PathChanger.xcarchive/Products/Applications/PathChanger.app"),
+                      "DEPLOYMENT/02 Step 5 must target the app bundle produced by Step 4's archive")
+        let step6End = signingGuide.range(of: "## Notarization Process", range: step6Start.upperBound..<signingGuide.endIndex)?.lowerBound ?? signingGuide.endIndex
+        let step6Body = String(signingGuide[step6Start.lowerBound..<step6End])
+        XCTAssertTrue(step6Body.contains("codesign --verify --deep --strict"),
+                      "DEPLOYMENT/02 Step 6 must recursively verify nested signatures")
 
         let adr002 = try Self.source("docs/adr/002-actor-based-caching.md")
         XCTAssertFalse(adr002.contains("rather than the actor/TTL design described below"),
                        "ADR-002 must accurately note that actor DeviceCache is still used by DeviceManager")
-
-        let pmd3Updates = try Self.source("docs/pymobiledevice3-updates.md")
-        XCTAssertTrue(pmd3Updates.contains("Diagnostics"),
-                      "pymobiledevice3-updates.md must mention Diagnostics rebuild flow")
+        XCTAssertFalse(adr002.contains("DeviceCache.swift"),
+                       "ADR-002 must not reference non-existent DeviceCache.swift")
+        XCTAssertTrue(adr002.contains("`actor DeviceCache` (`PathChanger/Device/DeviceManager.swift`)"),
+                      "ADR-002 must positively point to actor DeviceCache in DeviceManager.swift")
     }
 
     /// Dead prototypes leave the shipping target (F-26): the four unmounted panels are

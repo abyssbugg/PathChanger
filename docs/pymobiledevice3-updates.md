@@ -46,7 +46,7 @@ The age limit is lifted only for that manual run, with both fields filled in; a 
 After a merged bump, or when Diagnostics shows "Tested lock" as a warning ("Rebuild recommended"):
 
 1. Make sure Python 3.13 is installed (`brew install python@3.13`, or `pyenv install 3.13`).
-2. In PathChanger, press **Install pymobiledevice3** in Diagnostics (under the "Tested lock" warning) or on the dependency screen. The app builds the runtime from the bundled lock, checks the hashes and runs the capability probe.
+2. In PathChanger, press **Install pymobiledevice3** on the dependency screen. The app builds the runtime from the bundled lock, checks the hashes and runs the capability probe.
 3. Run Diagnostics again: "Tested lock" should read "Matches the tested lock (pymobiledevice3 <version>, <n> packages)".
 
 Until the rebuild, PathChanger keeps using the current runtime. Never `pip install` into the managed runtime or into Apple's system Python.
