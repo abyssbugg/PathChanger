@@ -331,7 +331,8 @@ final class TunnelReconnectBudgetTests: XCTestCase {
         tunnel.state = .starting // a Start the reconnect did not make, still in flight
         try await waitUntil("the busy recheck") {
             let requests = await sleeper.recordedRequests(), pending = await sleeper.pendingCount()
-            return requests.last == Policy.busyRecheck && pending == 1
+            // The first wait, then the busy recheck (both 5 s, so count them).
+            return requests.count == 2 && requests.last == Policy.busyRecheck && pending == 1
         }
         clock.now += Policy.maximumDuration
         await sleeper.releaseOldest()
