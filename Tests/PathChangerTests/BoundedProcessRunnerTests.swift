@@ -204,4 +204,35 @@ final class UsbmuxListUSBCheckTests: XCTestCase {
         XCTAssertFalse(check(#"[{"UniqueDeviceID": "00000000-0000000000000000", "ConnectionType": "Network"}]"#, nil))
         XCTAssertFalse(check("[]", nil))
     }
+
+    /// PR 11 review: an empty array printed before the list does not hide the phone the list names.
+    func testAnEmptyArrayBeforeTheListDoesNotHideTheUSBPhone() {
+        XCTAssertTrue(TunneldManager.usbmuxListReportsUSB(result(stdout: "[]\n" + usbPhone), for: nil))
+        XCTAssertTrue(TunneldManager.usbmuxListReportsUSB(result(stdout: "[]\n" + usbPhone),
+                                                          for: "00000000-0000000000000000"))
+    }
+
+    /// PR 11 review: the scanner both managers share finds every array of objects on its own, in order, so
+    /// TunneldManager no longer calls DeviceManager's parser.
+    func testTheSharedScannerFindsEveryObjectArrayInOrder() {
+        let arrays = JSONObjectArrayScanner.arrays(in: "x [1/2] [] y " + usbPhone + #" [{"a": "]"}]"#)
+        XCTAssertEqual(arrays.map(\.count), [0, 1, 1])
+        XCTAssertEqual(JSONObjectArrayScanner.first(in: "noise " + usbPhone)?.count, 1)
+        XCTAssertNil(JSONObjectArrayScanner.first(in: "] no array ["))
+    }
+
+    /// PR 11 review: a failed probe is told apart from a phone usbmux does not list, with its reason and the last line
+    /// of its error output, and only an oversized output is a security event.
+    func testAFailedUSBProbeExplainsItself() {
+        XCTAssertEqual(TunneldManager.usbmuxProbe(result(stdout: usbPhone), for: nil), .usb)
+        XCTAssertEqual(TunneldManager.usbmuxProbe(result(stdout: "[]"), for: nil), .notListed)
+        let failed = TunneldManager.usbmuxProbe(result(.exited(1), stdout: usbPhone, stderr: "first\nlast line\n"), for: nil)
+        guard case .failed(let reason) = failed else { return XCTFail("a failed run is a failed probe: \(failed)") }
+        XCTAssertTrue(reason.contains("exited with status 1") && reason.contains("last line") && !reason.contains("first"),
+                      reason)
+        XCTAssertNil(TunneldManager.usbmuxSecurityEvent(result(.exited(1), stdout: "")))
+        XCTAssertNil(TunneldManager.usbmuxSecurityEvent(result(stdout: usbPhone)))
+        XCTAssertEqual(TunneldManager.usbmuxSecurityEvent(result(.outputLimitExceeded, stdout: "")),
+                       "[SECURITY] usbmux list output exceeded the limit")
+    }
 }
