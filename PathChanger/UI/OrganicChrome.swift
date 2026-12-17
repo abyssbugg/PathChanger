@@ -305,6 +305,7 @@ struct OrganicTitleBar: View {
     private let deviceMenuShown: Bool
     private let settingsShown: Bool
     private let appearanceValue: String
+    private var tunnelPillModelOverride: TunnelPillModel?
 
     init(
         appState: AppState,
@@ -487,45 +488,23 @@ struct OrganicTitleBar: View {
         appState.selectedDevice.map(reachability(of:)) ?? .notReachable
     }
 
+    func overridingTunnelPillModel(_ model: TunnelPillModel) -> OrganicTitleBar {
+        var copy = self; copy.tunnelPillModelOverride = model; return copy
+    }
+
     private var tunnelButton: some View {
-        Button {
-            // Computed from live state at the click, as the face it shows.
-            switch tunnelPillModel.action {
-            case .confirmStop:
-                confirmStopIsForReconnect = false
-                confirmTunnelStop = true
-            case .stop:
-                // A live tunnel, or a wait that can run for minutes: clicking cancels it.
-                tunneldManager.stopTunnel()
-            case .stopReconnecting:
-                appState.stopTunnelReconnect()
-            case .confirmStopReconnecting:
-                confirmStopIsForReconnect = true
-                confirmTunnelStop = true
-            case .reconnect:
-                Task { await appState.reconnectTunnel() }
-            case .start:
-                Task { await appState.startSelectedTunnel() }
-            case .none:
-                break
-            }
-        } label: {
-            TunnelPillFace(model: tunnelPillModel)
-        }
-        .buttonStyle(.plain)
-        .disabled(!isTunnelPillEnabled)
-        .accessibilityLabel(tunnelPillModel.accessibilityLabel)
-        .accessibilityValue(tunnelPillModel.accessibilityValue)
-        .accessibilityIdentifier("tunnel.pill")
-        .help(tunnelPillModel.stopUnconfirmed && tunnelPillModel.phase == .stopped
-              ? tunnelPillModel.statusText
-              : (appState.isTunnelAutoReconnecting && !tunneldManager.isRunning
-                 ? "PathChanger keeps trying to reconnect. Click to stop reconnecting."
-                 : connectionHelp))
-        .confirmationDialog(
-            "Stop the tunnel?",
-            isPresented: $confirmTunnelStop
-        ) {
+        TunnelPillControl(
+            model: tunnelPillModel,
+            isEnabled: isTunnelPillEnabled,
+            helpText: tunnelPillModel.stopUnconfirmed && tunnelPillModel.phase == .stopped
+                ? tunnelPillModel.statusText
+                : (appState.isTunnelAutoReconnecting && !tunneldManager.isRunning
+                   ? "PathChanger keeps trying to reconnect. Click to stop reconnecting."
+                   : connectionHelp),
+            onPrimaryAction: handleTunnelPillAction,
+            onRetryDisconnect: { Task { await appState.retryStopDisconnect() } }
+        )
+        .confirmationDialog("Stop the tunnel?", isPresented: $confirmTunnelStop) {
             Button("Stop Tunnel", role: .destructive) {
                 if confirmStopIsForReconnect { appState.stopTunnelReconnect() } else { tunneldManager.stopTunnel() }
             }
@@ -533,17 +512,17 @@ struct OrganicTitleBar: View {
         } message: {
             Text("The simulated location is held over this tunnel. Stopping it ends the location on the device.")
         }
-        // AUDIT-08: attach after .disabled(!isTunnelPillEnabled) and tunnel.pill AX modifiers
-        // so Retry Disconnect stays clickable and distinct even when no device is selected.
-        .overlay(alignment: .bottomTrailing) {
-            if let retryTitle = tunnelPillModel.retryDisconnectTitle {
-                Button(retryTitle) { Task { await appState.retryStopDisconnect() } }
-                    .buttonStyle(.plain)
-                    .font(Organic.body(11, weight: .medium))
-                    .foregroundStyle(Organic.accent700)
-                    .offset(y: 26)
-                    .accessibilityIdentifier("tunnel.retryDisconnect")
-            }
+    }
+
+    private func handleTunnelPillAction() {
+        switch tunnelPillModel.action {
+        case .confirmStop: confirmStopIsForReconnect = false; confirmTunnelStop = true
+        case .stop: tunneldManager.stopTunnel()
+        case .stopReconnecting: appState.stopTunnelReconnect()
+        case .confirmStopReconnecting: confirmStopIsForReconnect = true; confirmTunnelStop = true
+        case .reconnect: Task { await appState.reconnectTunnel() }
+        case .start: Task { await appState.startSelectedTunnel() }
+        case .none: break
         }
     }
 
@@ -596,7 +575,8 @@ struct OrganicTitleBar: View {
     }
 
     private var tunnelPillModel: TunnelPillModel {
-        TunnelPillModel.resolve(
+        if let tunnelPillModelOverride { return tunnelPillModelOverride }
+        return TunnelPillModel.resolve(
             isRunning: tunneldManager.isRunning,
             requiresLocationQuitDecision: appState.requiresLocationQuitDecision,
             isWaitingForDevice: tunneldManager.isWaitingForDevice,
@@ -651,6 +631,8 @@ extension OrganicTitleBar: Equatable {
                 && lhs.deviceMenuShown == rhs.deviceMenuShown
                 && lhs.settingsShown == rhs.settingsShown
                 && lhs.appearanceValue == rhs.appearanceValue
+                && lhs.tunnelPillModelOverride?.stopUnconfirmed == rhs.tunnelPillModelOverride?.stopUnconfirmed
+                && lhs.tunnelPillModelOverride?.statusText == rhs.tunnelPillModelOverride?.statusText
         }
     }
 }
@@ -865,6 +847,42 @@ struct OrganicDevicePopover: View {
     }
 }
 
+/// The tunnel pill button paired with its Retry Disconnect overlay. Attaching the overlay
+/// after `.disabled(!isEnabled)` and `tunnel.pill` accessibility modifiers keeps Retry
+/// Disconnect clickable even when no device is selected (AUDIT-08).
+struct TunnelPillControl: View {
+    let model: TunnelPillModel
+    let isEnabled: Bool
+    let helpText: String
+    let onPrimaryAction: () -> Void
+    let onRetryDisconnect: () -> Void
+
+    var body: some View {
+        ZStack {
+            Button(action: onPrimaryAction) { TunnelPillFace(model: model) }
+                .buttonStyle(.plain)
+                .disabled(!isEnabled)
+                .accessibilityLabel(model.accessibilityLabel)
+                .accessibilityValue(model.accessibilityValue)
+                .accessibilityIdentifier("tunnel.pill")
+                .help(helpText)
+                .recordsMapOverlayFrame("tunnel.pill")
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if let retryTitle = model.retryDisconnectTitle {
+                Button(retryTitle, action: onRetryDisconnect)
+                    .buttonStyle(.plain)
+                    .font(Organic.body(11, weight: .medium))
+                    .foregroundStyle(Organic.accent700)
+                    .contentShape(Rectangle())
+                    .accessibilityIdentifier("tunnel.retryDisconnect")
+                    .recordsMapOverlayFrame("tunnel.retryDisconnect")
+                    .offset(y: 26)
+            }
+        }
+    }
+}
+
 /// The tunnel pill's face: where the tunnel stands, then (after a hairline) what a click
 /// does. A stopped tunnel is one filled "Start tunnel" button, the title bar's only filled
 /// call to action. Drawn from `TunnelPillModel` alone, so every phase renders in the GUI
@@ -884,7 +902,7 @@ struct TunnelPillFace: View {
                 Text(pillStatusText)
                     .font(Organic.body(12, weight: .semibold))
                     .foregroundStyle(statusInk)
-                if let action = model.actionText {
+                if let action = pillActionText {
                     Rectangle()
                         .fill(stroke)
                         .frame(width: 1, height: 16)
@@ -920,8 +938,12 @@ struct TunnelPillFace: View {
 
     private var isUnconfirmedStop: Bool { model.phase == .stopped && model.stopUnconfirmed }
 
-    private var pillStatusText: String {
+    var pillStatusText: String {
         isUnconfirmedStop ? L10n.text("tunnel.pill.stopUnconfirmedShort", "Stop unconfirmed") : model.statusText
+    }
+
+    var pillActionText: String? {
+        isUnconfirmedStop && model.action == .start ? L10n.text("tunnel.pill.startShort", "Start") : model.actionText
     }
 
     private var dot: Color {
