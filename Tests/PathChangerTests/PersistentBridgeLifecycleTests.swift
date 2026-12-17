@@ -522,3 +522,75 @@ final class DeadBridgeMachineryTests: XCTestCase {
                        "the live AppState Clear is missing")
     }
 }
+
+/// PR 12 review (BL-003, BL-005): cancellation versus helper failure, and what a
+/// cancelled set_location the helper already applied reports.
+final class CancelledHelperCommandTests: XCTestCase {
+    private typealias ClientError = ManagedLocationHelperClient.ClientError
+    private let deviceID = "00008130-0011223344556677"
+
+    func testAReadOrWriteFailingAfterTheCallerCancelledIsACancellation() {
+        XCTAssertTrue(ClientError.failure(.readFailed(EBADF), cancelled: true) is CancellationError)
+        XCTAssertTrue(ClientError.failure(.writeFailed(EPIPE), cancelled: true) is CancellationError)
+        guard case .readFailed(EBADF)? = ClientError.failure(.readFailed(EBADF), cancelled: false) as? ClientError else {
+            return XCTFail("an uncancelled read failure stays a helper failure")
+        }
+    }
+
+    private func record(withResultFor requestID: UUID, generation: UInt64) throws -> ManagedLocationHelperRecord {
+        let json: [String: Any] = [
+            "protocol_version": 1, "helper_id": UUID().uuidString, "pid": 4242,
+            "socket_path": "/x/s", "python_path": "/x/p", "python_sha256": "a", "bridge_path": "/x/b",
+            "bridge_sha256": "b", "token_sha256": "c", "active_sessions": [],
+            "recent_results": [[
+                "cmd": "set_location",
+                "device_id_sha256": ManagedLocationHelperSession.deviceIDHash(deviceID),
+                "request_id": requestID.uuidString, "session_generation": generation,
+                "success": true, "physical_transport": "network", "requested_transport": "wifi",
+                "actual_channel": "usbmuxDirect", "endpoint_class": "direct",
+                "coordinate": ["latitude": 35.0, "longitude": 139.0], "completed_at": 1.0
+            ]]
+        ]
+        let data = try JSONSerialization.data(withJSONObject: json)
+        return try JSONDecoder().decode(ManagedLocationHelperRecord.self, from: data)
+    }
+
+    func testACancelledSetLocationReportsWhatTheHelperRecorded() async throws {
+        let requestID = UUID()
+        let journal = try record(withResultFor: requestID, generation: 7)
+        let reads = ReadCounter()
+        let lookup = Task {
+            withUnsafeCurrentTask { $0?.cancel() }  // the caller is cancelled (Stop)
+            return await CancelledCommandReconciliation.recordedResponse(
+                deviceID: deviceID, requestID: requestID, generation: 7,
+                readRecord: { await reads.next() < 2 ? nil : journal },
+                sleep: { _ in }
+            )
+        }
+        let response = await lookup.value
+        XCTAssertEqual(response?.success, true, "the helper applied it; the app must say so")
+        XCTAssertEqual(response?.request_id, requestID)
+        let count = await reads.count
+        XCTAssertEqual(count, 3, "read until the helper's record shows the result")
+    }
+
+    func testNothingRecordedInTimeLeavesTheCancellation() async {
+        let reads = ReadCounter()
+        let response = await CancelledCommandReconciliation.recordedResponse(
+            deviceID: deviceID, requestID: UUID(), generation: 7,
+            readRecord: { _ = await reads.next(); return nil },
+            sleep: { _ in }
+        )
+        XCTAssertNil(response)
+        let count = await reads.count
+        XCTAssertEqual(count, CancelledCommandReconciliation.attempts, "bounded")
+    }
+}
+
+private actor ReadCounter {
+    private(set) var count = 0
+    func next() -> Int {
+        defer { count += 1 }
+        return count
+    }
+}

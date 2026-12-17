@@ -233,4 +233,90 @@ final class EngineUnwindBeforeMoveTests: XCTestCase {
         await move.value
         await state.stopSimulation()
     }
+
+    /// Lets every pending apply through without waiting when none is pending.
+    private func releaseAll(_ fake: FakeLocationInjector, rounds: Int = 4) async {
+        for _ in 0..<rounds {
+            for _ in 0..<200 { await Task.yield() }
+            await fake.releaseNextApplication(session: Self.session)
+        }
+    }
+
+    /// PR 12 review (BL-004): a Clear that ran while Teleport waited for the ended run
+    /// supersedes the Teleport; its target is never sent afterwards.
+    func testAClearDuringTheWaitSupersedesTheTeleport() async {
+        let inFlight = await makeRunWithAnApplyInFlight()
+        let state = inFlight.state
+        let fake = inFlight.fake
+        state.activeMode = .teleport
+        state.stageLocation(target, for: .teleport)
+        let move = Task { await state.startSimulation() }
+        for _ in 0..<200 { await Task.yield() }
+        let clear = Task { await state.clearLocation() }
+        await releaseAll(fake)
+        await inFlight.run.value
+        await clear.value
+        await releaseAll(fake)
+        await move.value
+        let applied = await appliedCoordinates(fake)
+        XCTAssertFalse(applied.contains(target), "a Clear during the wait wins over the waiting Teleport")
+    }
+
+    /// PR 12 review (BL-004): Stop while Teleport waits for the ended run cancels the Teleport.
+    func testAStopDuringTheWaitCancelsTheTeleport() async {
+        let inFlight = await makeRunWithAnApplyInFlight()
+        let state = inFlight.state
+        let fake = inFlight.fake
+        state.activeMode = .teleport
+        state.stageLocation(target, for: .teleport)
+        let move = Task { await state.startSimulation() }
+        for _ in 0..<200 { await Task.yield() }
+        await state.stopSimulation()
+        await releaseAll(fake)
+        await inFlight.run.value
+        await move.value
+        let applied = await appliedCoordinates(fake)
+        XCTAssertEqual(applied, [stop1, stop2], "Stop during the wait sends nothing more")
+    }
+
+    /// PR 12 review (BL-006): a second Teleport Move while the first waits is refused;
+    /// the target is sent once.
+    func testASecondTeleportMoveDuringTheWaitIsRefused() async {
+        let inFlight = await makeRunWithAnApplyInFlight()
+        let state = inFlight.state
+        let fake = inFlight.fake
+        state.activeMode = .teleport
+        state.stageLocation(target, for: .teleport)
+        let first = Task { await state.startSimulation() }
+        for _ in 0..<200 { await Task.yield() }
+        let second = Task { await state.startSimulation() }
+        await releaseAll(fake)
+        await inFlight.run.value
+        await releaseAll(fake)
+        await first.value
+        await second.value
+        let applied = await appliedCoordinates(fake)
+        XCTAssertEqual(applied.filter { $0 == target }.count, 1, "one Teleport target, not two")
+        XCTAssertEqual(state.currentLocation, target)
+    }
+
+    /// PR 12 review (BL-007): the joystick starts from where the ended run left the phone,
+    /// not from the point held before the wait.
+    func testJoystickStartsFromTheEndedRunsLastAppliedPoint() async {
+        let inFlight = await makeRunWithAnApplyInFlight()
+        let state = inFlight.state
+        let fake = inFlight.fake
+        state.activeMode = .joystick
+        let move = Task { await state.startSimulation() }
+        for _ in 0..<200 { await Task.yield() }
+        await fake.releaseNextApplication(session: Self.session)
+        await inFlight.run.value
+        await fake.waitUntilApplicationPending()
+        let applied = await appliedCoordinates(fake)
+        XCTAssertEqual(applied.count, 3)
+        XCTAssertEqual(applied.last, stop2, "the start point is the ended run's last applied stop")
+        await fake.releaseNextApplication(session: Self.session)
+        await move.value
+        await state.stopSimulation()
+    }
 }
