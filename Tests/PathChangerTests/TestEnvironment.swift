@@ -661,12 +661,19 @@ final class TestProcessWatchdogTests: XCTestCase {
     func testStandardOutputIsReadAfterTheWaitSoAGrandchildHoldingItCannotBlock() throws {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = ["-c", "echo out; /bin/sleep 3 &"]
+        // The grandchild holds standard output for 30 s, far past the 15 s bound, so only a read that waits for it
+        // fails; a slow host's process start-up and scheduling stay far inside the bound (PR 10 review). It prints
+        // its PID so the test ends it.
+        process.arguments = ["-c", "echo out; /bin/sleep 30 & echo $!"]
         process.standardError = FileHandle.nullDevice
         let started = ContinuousClock.now
         let output = try TestProcessWatchdog.runCapturing(.standardOutput, of: process, label: "sh with a background sleep")
-        XCTAssertLessThan(started.duration(to: .now), .seconds(2), "the grandchild's open descriptor does not hold the read")
-        XCTAssertEqual(String(bytes: output, encoding: .utf8), "out\n")
+        let elapsed = started.duration(to: .now)
+        let lines = (String(bytes: output, encoding: .utf8) ?? "").split(separator: "\n").map(String.init)
+        if let pid = lines.last.flatMap({ pid_t($0) }), pid > 1 { kill(pid, SIGTERM) }
+        XCTAssertLessThan(elapsed, .seconds(15), "the grandchild's open descriptor does not hold the read")
+        XCTAssertEqual(lines.count, 2, "the output line and the grandchild's PID: \(lines)")
+        XCTAssertEqual(lines.first, "out")
     }
 
     func testStandardOutputAndErrorShareOneFileInTheOrderWritten() throws {
