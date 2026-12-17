@@ -390,8 +390,10 @@ class DeviceConnection:
         self._ddi_prefetch = None
         self._already_mounted_error = None
         self._ddi_mount_locks: dict = {}
-        # Per device: mounts that succeeded (a mount queued behind one returns mounted), and
-        # the image download in flight (one at a time, also across a timed-out mount).
+        # Per device: the count of mounts that succeeded and the connection (provider) the
+        # last one mounted over (a mount queued behind one returns mounted while that
+        # connection is still held), and the image download in flight (one at a time,
+        # also across a timed-out mount).
         self._ddi_mount_successes: dict = {}
         self._ddi_prefetch_tasks: dict = {}
         self._open_locks: dict = {}
@@ -844,17 +846,20 @@ class DeviceConnection:
             return {"success": False, "error": self._DDI_UNSUPPORTED}
         key = self._cache_key(udid, connection_type)
         lock = self._ddi_mount_locks.setdefault(key, asyncio.Lock())
-        mounts_before = self._ddi_mount_successes.get(key, 0)
+        mounts_before = self._ddi_mount_successes.get(key, (0, None))[0]
         # The budget starts once this mount holds the lock (review 2026-11-03 issue 5): it
         # used to include the wait behind another mount, so a second mount timed out while
         # the first mounted the image. The wait is bounded by the holder's own budget.
         async with lock:
-            if self._ddi_mount_successes.get(key, 0) != mounts_before:
-                # The mount this one queued behind mounted the image: what was asked for.
-                return {"success": True, "mounted": True}
             provider = self._held_provider(udid, connection_type)
             if provider is None:
                 return dict(self._DDI_NOT_CONNECTED)
+            mounts, mounted_over = self._ddi_mount_successes.get(key, (0, None))
+            if mounts != mounts_before and mounted_over is provider:
+                # The mount this one queued behind mounted the image over this same
+                # connection: what was asked for. After a reboot and reconnect (a new
+                # provider) that result belongs to the old connection (PR 13 review).
+                return {"success": True, "mounted": True}
             timeout = DDI_MOUNT_TIMEOUT_SECONDS
             try:
                 await asyncio.wait_for(self._mount_ddi(key, provider), timeout)
@@ -864,7 +869,7 @@ class DeviceConnection:
                 already = self._already_mounted_error
                 if already is None or not isinstance(error, already):
                     return {"success": False, "error": f"{type(error).__name__}: {error}"}
-            self._ddi_mount_successes[key] = self._ddi_mount_successes.get(key, 0) + 1
+            self._ddi_mount_successes[key] = (self._ddi_mount_successes.get(key, (0, None))[0] + 1, provider)
         return {"success": True, "mounted": True}
 
     async def _mount_ddi(self, key: str, provider) -> None:
