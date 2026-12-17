@@ -10,6 +10,7 @@ import asyncio
 import importlib.util
 import json
 import os
+import secrets
 import shutil
 import sys
 import tempfile
@@ -23,7 +24,7 @@ lb = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(lb)
 
 UDID = "00008120-000A1B2C3D4E5F60"
-TOKEN = "test-token"
+TOKEN = secrets.token_hex(16)  # a fresh fixture token per run
 PROMPT = 1.0  # a probe answered within this many seconds was not queued behind the mount
 
 
@@ -78,9 +79,11 @@ class HeldDevice:
 
 class DDIMountDoesNotStarveProbes(unittest.TestCase):
     def setUp(self):
-        # A short private directory: AF_UNIX paths are limited to ~104 bytes.
-        self.directory = tempfile.mkdtemp(prefix="pc-a01-", dir="/tmp")
+        # A private directory (mkdtemp: mode 0700, a unique name) in the user's temp
+        # directory; AF_UNIX paths are limited to ~104 bytes.
+        self.directory = tempfile.mkdtemp(prefix="pc-a01-")
         self.socket_path = os.path.join(self.directory, "h.sock")
+        self.assertLess(len(os.fsencode(self.socket_path)), 104, self.socket_path)
         self.record_path = os.path.join(self.directory, "helper.json")
         self.streams = []
 
