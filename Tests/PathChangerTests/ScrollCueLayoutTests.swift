@@ -233,6 +233,8 @@ final class PersistentScrollCueTests: XCTestCase {
     func testTheBoundedSettleStaysOnTheMainThreadAndReportsWhetherReadyHeld() async throws {
         let size = CGSize(width: 320, height: 200)
         let window = TestAppWindow.make(size: size)
+        // tearDown closes it and the test keeps its own reference, as `host` does.
+        window.isReleasedWhenClosed = false
         let view = NSView(frame: CGRect(origin: .zero, size: size))
         window.contentView = view
         windows.append(window)
