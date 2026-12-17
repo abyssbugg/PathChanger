@@ -378,15 +378,16 @@ enum TunnelAutoReconnectPolicy {
     static func evaluate(_ inputs: Inputs) -> Decision {
         guard inputs.isEnabled else { return .stop(.disabled) }
         guard !inputs.isStoppedByUser else { return .stop(.stoppedByUser) }
+        if case .running = inputs.tunnel { return .stop(.connected) }
+        // PR 16 review: the budget also ends the wait for a Start or Stop in flight (ending
+        // the reconnect starts nothing, so it never overlaps one).
+        if let limit = exhaustedLimit(inputs) { return .stop(.budgetExhausted(limit)) }
         switch inputs.tunnel {
-        case .running:
-            return .stop(.connected)
         case .starting, .stopping:
             return .busy
-        case .idle, .error:
+        case .idle, .error, .running:
             break
         }
-        if let limit = exhaustedLimit(inputs) { return .stop(.budgetExhausted(limit)) }
         // No wait outlasts the budget: the 30 minutes end even with no wake.
         let remaining = maximumDuration - max(inputs.secondsSinceLoss, 0)
         guard let deviceID = inputs.deviceID, ArgumentSanitizer.isValidDeviceUDID(deviceID) else {
