@@ -522,6 +522,7 @@ final class OnboardingViewModelTests: XCTestCase {
         XCTAssertTrue(parsed.installed)
         XCTAssertEqual(parsed.version, "11.49.1")
         XCTAssertTrue(parsed.valid)
+        XCTAssertFalse(parsed.capabilitiesMissing)
 
         let missingCap = BoundedSeparatedProcessResult(
             termination: .exited(0),
@@ -532,12 +533,37 @@ final class OnboardingViewModelTests: XCTestCase {
         XCTAssertTrue(partial.installed)
         XCTAssertEqual(partial.version, "11.49.1")
         XCTAssertFalse(partial.valid)
+        XCTAssertTrue(partial.capabilitiesMissing)
+
+        let missingCapCard = DependencyCard(
+            title: "pymobiledevice3", installed: partial.installed, valid: partial.valid,
+            version: partial.version, capabilitiesMissing: partial.capabilitiesMissing,
+            installCommand: nil, onInstall: nil
+        )
+        XCTAssertEqual(
+            missingCapCard.statusText,
+            NSLocalizedString("onboarding.dependency.capabilitiesMissing", comment: "")
+        )
+        XCTAssertNotEqual(
+            missingCapCard.statusText,
+            NSLocalizedString("onboarding.dependency.versionTooOld", comment: ""),
+            "missing capabilities on a current version must not be labeled Version too old"
+        )
+        let oldPythonCard = DependencyCard(
+            title: "Python", installed: true, valid: false, version: "3.11.0",
+            installCommand: nil, onInstall: nil
+        )
+        XCTAssertEqual(
+            oldPythonCard.statusText,
+            NSLocalizedString("onboarding.dependency.versionTooOld", comment: "")
+        )
 
         let failed = BoundedSeparatedProcessResult(termination: .exited(1), stdout: "", stderr: "ModuleNotFoundError")
         let absent = OnboardingViewModel.evaluatePymobiledevice3Probe(failed)
         XCTAssertFalse(absent.installed)
         XCTAssertNil(absent.version)
         XCTAssertFalse(absent.valid)
+        XCTAssertFalse(absent.capabilitiesMissing)
 
         XCTAssertEqual(viewModel.dependenciesPrimaryButtonTitle, "Continue Anyway")
         viewModel.dependencyResult = DependencyCheckResult(

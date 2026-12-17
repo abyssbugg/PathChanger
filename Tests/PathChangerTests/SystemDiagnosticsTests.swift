@@ -19,9 +19,14 @@ private final class RecordingDiagnosticsRunner: DiagnosticsCommandRunning, @unch
     private let lock = NSLock()
     private var recorded: [Command] = []
     private let respond: @Sendable ([String]) -> BoundedProcessResult
+    private let respondSeparated: (@Sendable ([String]) -> BoundedSeparatedProcessResult)?
 
-    init(respond: @escaping @Sendable ([String]) -> BoundedProcessResult) {
+    init(
+        respond: @escaping @Sendable ([String]) -> BoundedProcessResult,
+        respondSeparated: (@Sendable ([String]) -> BoundedSeparatedProcessResult)? = nil
+    ) {
         self.respond = respond
+        self.respondSeparated = respondSeparated
     }
 
     var commands: [Command] {
@@ -35,6 +40,17 @@ private final class RecordingDiagnosticsRunner: DiagnosticsCommandRunning, @unch
         recorded.append(Command(executable: executable, arguments: arguments))
         lock.unlock()
         return respond(arguments)
+    }
+
+    func runSeparatingStreams(executable: String, arguments: [String]) async -> BoundedSeparatedProcessResult {
+        if let respondSeparated {
+            lock.lock()
+            recorded.append(Command(executable: executable, arguments: arguments))
+            lock.unlock()
+            return respondSeparated(arguments)
+        }
+        let merged = await run(executable: executable, arguments: arguments)
+        return BoundedSeparatedProcessResult(termination: merged.termination, stdout: merged.output, stderr: "")
     }
 }
 
@@ -402,14 +418,48 @@ final class SystemDiagnosticsTests: XCTestCase {
         XCTAssertNil(SystemDiagnostics.usbmuxIdentifiers("Traceback (most recent call last)"))
     }
 
-    /// AUDIT-17: bracketed warnings on stderr (merged with stdout in DiagnosticsCommandRunning)
-    /// must not break parsing of the valid JSON UDID array.
+    /// AUDIT-17 / PR #18 review: single-pass O(n) bracket matching avoids quadratic work on
+    /// malformed runs of `[`, prefers the final valid JSON string array over earlier warning
+    /// arrays, and `checkUsbmux` parses stdout separately from stderr.
     func testUsbmuxIdentifiersIgnoresBracketedStderrNoise() {
         let withPrefix = "[WARNING] deprecated call\n[\n    \"00008110-001A2B3C4D5E6F70\"\n]\n"
         XCTAssertEqual(SystemDiagnostics.usbmuxIdentifiers(withPrefix), ["00008110-001A2B3C4D5E6F70"])
         let withSuffix = "[\n    \"00008110-001A2B3C4D5E6F70\"\n]\n[INFO] finished\n"
         XCTAssertEqual(SystemDiagnostics.usbmuxIdentifiers(withSuffix), ["00008110-001A2B3C4D5E6F70"])
+        let withEarlierEmptyArray = "[]\n[\"00008110-001A2B3C4D5E6F70\"]\n"
+        XCTAssertEqual(SystemDiagnostics.usbmuxIdentifiers(withEarlierEmptyArray), ["00008110-001A2B3C4D5E6F70"])
+        let withEarlierStringArray = "[\"warning\"]\n[\"00008110-001A2B3C4D5E6F70\"]\n"
+        XCTAssertEqual(SystemDiagnostics.usbmuxIdentifiers(withEarlierStringArray), ["00008110-001A2B3C4D5E6F70"])
+        let malformedPrefix = String(repeating: "[", count: 20_000) + "[\"00008110-001A2B3C4D5E6F70\"]"
+        let startedAt = Date()
+        XCTAssertEqual(SystemDiagnostics.usbmuxIdentifiers(malformedPrefix), ["00008110-001A2B3C4D5E6F70"])
+        XCTAssertLessThan(Date().timeIntervalSince(startedAt), 1.0, "usbmuxIdentifiers must stay linear on unmatched `[` runs")
         XCTAssertNil(SystemDiagnostics.usbmuxIdentifiers("] ["))
+    }
+
+    func testCheckUsbmuxIgnoresJsonArrayPrintedToStderr() async {
+        let runner = RecordingDiagnosticsRunner(
+            respond: Fixture.healthyResponse,
+            respondSeparated: { arguments in
+                if arguments == SystemDiagnostics.usbmuxListNetworkArguments {
+                    return BoundedSeparatedProcessResult(
+                        termination: .exited(0),
+                        stdout: "[\"00008110-001A2B3C4D5E6F70\"]\n",
+                        stderr: "[]\n[\"stderr-warning\"]\n"
+                    )
+                }
+                if arguments == SystemDiagnostics.usbmuxListUSBArguments {
+                    return BoundedSeparatedProcessResult(termination: .exited(0), stdout: "[]\n", stderr: "[\"stderr-usb\"]\n")
+                }
+                let merged = Fixture.healthyResponse(arguments)
+                return BoundedSeparatedProcessResult(termination: merged.termination, stdout: merged.output, stderr: "")
+            }
+        )
+        let results = await diagnostics(runner: runner).run(connectedSnapshot())
+        let usbmux = result("usbmux", in: results)
+        XCTAssertEqual(usbmux?.status, .success)
+        XCTAssertTrue(usbmux?.message.contains("Network") ?? false, usbmux?.message ?? "")
+        XCTAssertFalse(usbmux?.message.contains("USB") ?? true, "stderr array on USB call must not pollute device list")
     }
 
     func testUsbmuxReportsHowItListsTheSelectedPhone() async {
@@ -489,8 +539,8 @@ extension SystemDiagnosticsTests {
         }
     }
 
-    /// AUDIT-17: lock-drift and unreadable-inventory warnings advertise an in-app rebuild action,
-    /// while a matching lock or missing bundled lock does not.
+    /// AUDIT-17 / PR #18 review: Python-runtime, pymobiledevice3-capability, and tested-lock
+    /// failures advertise an in-app rebuild ONLY when the bundled tested lock is readable.
     func testTestedLockSetsOffersRuntimeRebuildOnlyWhenRebuildIsActionable() async throws {
         let (drift, _) = await lockResult(inventory: #"{"pymobiledevice3": "11.49.1", "six": "1.16.0"}"#)
         XCTAssertTrue(try XCTUnwrap(drift).offersRuntimeRebuild)
@@ -500,5 +550,22 @@ extension SystemDiagnosticsTests {
         XCTAssertFalse(try XCTUnwrap(matching).offersRuntimeRebuild)
         let (noLock, _) = await lockResult(inventory: Fixture.matchingInventory, lockText: nil)
         XCTAssertFalse(try XCTUnwrap(noLock).offersRuntimeRebuild)
+
+        let brokenPythonAndCaps = RecordingDiagnosticsRunner { arguments in
+            if arguments == SystemDiagnostics.pythonVersionArguments {
+                return BoundedProcessResult(termination: .launchFailed("missing"), output: "")
+            }
+            if arguments == SystemDiagnostics.capabilityProbeArguments {
+                return BoundedProcessResult(termination: .exited(0), output: #"{"version":"11.49.1","capabilities":["dvt_provider"]}"#)
+            }
+            return Fixture.healthyResponse(arguments)
+        }
+        let withLock = await diagnostics(runner: brokenPythonAndCaps, lockText: Fixture.lockText).run(idleSnapshot())
+        XCTAssertTrue(try XCTUnwrap(result("Python runtime", in: withLock)).offersRuntimeRebuild)
+        XCTAssertTrue(try XCTUnwrap(result("pymobiledevice3", in: withLock)).offersRuntimeRebuild)
+
+        let withoutLock = await diagnostics(runner: brokenPythonAndCaps, lockText: nil).run(idleSnapshot())
+        XCTAssertFalse(try XCTUnwrap(result("Python runtime", in: withoutLock)).offersRuntimeRebuild)
+        XCTAssertFalse(try XCTUnwrap(result("pymobiledevice3", in: withoutLock)).offersRuntimeRebuild)
     }
 }
