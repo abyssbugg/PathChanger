@@ -149,7 +149,7 @@ final class TunnelPillEnablementTests: XCTestCase {
         let controlHost = NSHostingView(
             rootView: TunnelPillControl(
                 model: unconfirmedNoDevice,
-                isEnabled: unconfirmedNoDevice.isEnabled,
+                isTunnelPillEnabled: unconfirmedNoDevice.isEnabled,
                 helpText: unconfirmedNoDevice.statusText,
                 onPrimaryAction: { primaryTapped = true },
                 onRetryDisconnect: { retryTapped = true }
@@ -188,7 +188,7 @@ final class TunnelPillEnablementTests: XCTestCase {
         XCTAssertFalse(primaryTapped, "clicking Retry Disconnect must not fire the disabled tunnel.pill action")
     }
 
-    /// AUDIT-08: `TunnelPillControl` attaches the Retry Disconnect overlay after `.disabled(!isEnabled)`
+    /// AUDIT-08: `TunnelPillControl` attaches the Retry Disconnect overlay after `.disabled(!isTunnelPillEnabled)`
     /// and `OrganicTitleBar` wires `appState.retryStopDisconnect()`.
     func testRetryDisconnectOverlayIsOutsideTunnelPillDisabledModifier() throws {
         let chrome = try Self.source("OrganicChrome.swift")
@@ -198,12 +198,12 @@ final class TunnelPillEnablementTests: XCTestCase {
             .split(separator: "\n", omittingEmptySubsequences: false)
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.hasPrefix("//") }
-        let disabledIndex = try XCTUnwrap(codeLines.firstIndex(of: ".disabled(!isEnabled)"))
+        let disabledIndex = try XCTUnwrap(codeLines.firstIndex(of: ".disabled(!isTunnelPillEnabled)"))
         let pillIdIndex = try XCTUnwrap(codeLines.firstIndex(of: ".accessibilityIdentifier(\"tunnel.pill\")"))
         let retryOverlayIndex = try XCTUnwrap(codeLines.firstIndex(where: { $0.hasPrefix(".overlay(alignment: .bottomTrailing)") }))
         let retryIdIndex = try XCTUnwrap(codeLines.firstIndex(of: ".accessibilityIdentifier(\"tunnel.retryDisconnect\")"))
         XCTAssertLessThan(disabledIndex, retryOverlayIndex,
-                          "Retry Disconnect overlay must be attached after .disabled(!isEnabled)")
+                          "Retry Disconnect overlay must be attached after .disabled(!isTunnelPillEnabled)")
         XCTAssertLessThan(pillIdIndex, retryOverlayIndex,
                           "Retry Disconnect overlay must be attached after tunnel.pill accessibility modifiers")
         XCTAssertLessThan(retryOverlayIndex, retryIdIndex)

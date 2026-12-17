@@ -495,7 +495,7 @@ struct OrganicTitleBar: View {
     private var tunnelButton: some View {
         TunnelPillControl(
             model: tunnelPillModel,
-            isEnabled: isTunnelPillEnabled,
+            isTunnelPillEnabled: isTunnelPillEnabled,
             helpText: tunnelPillModel.stopUnconfirmed && tunnelPillModel.phase == .stopped
                 ? tunnelPillModel.statusText
                 : (appState.isTunnelAutoReconnecting && !tunneldManager.isRunning
@@ -852,7 +852,7 @@ struct OrganicDevicePopover: View {
 /// Disconnect clickable even when no device is selected (AUDIT-08).
 struct TunnelPillControl: View {
     let model: TunnelPillModel
-    let isEnabled: Bool
+    let isTunnelPillEnabled: Bool
     let helpText: String
     let onPrimaryAction: () -> Void
     let onRetryDisconnect: () -> Void
@@ -861,7 +861,7 @@ struct TunnelPillControl: View {
         ZStack {
             Button(action: onPrimaryAction) { TunnelPillFace(model: model) }
                 .buttonStyle(.plain)
-                .disabled(!isEnabled)
+                .disabled(!isTunnelPillEnabled)
                 .accessibilityLabel(model.accessibilityLabel)
                 .accessibilityValue(model.accessibilityValue)
                 .accessibilityIdentifier("tunnel.pill")
