@@ -227,6 +227,28 @@ final class PersistentScrollCueTests: XCTestCase {
         XCTAssertEqual(keys.map { MapOverlayFrames.frames[$0] }, measured, "the frames are measured at the window's own size")
         XCTAssertEqual(window.contentLayoutRect.size.width, size.width, accuracy: 0.5, "the window keeps its size")
     }
+
+    /// PR 9 review (BL-009): the bounded settle runs on the main actor, so `ready` and its AppKit layout run on the
+    /// main thread after every `await`, and it reports whether `ready` held before its bound passed.
+    func testTheBoundedSettleStaysOnTheMainThreadAndReportsWhetherReadyHeld() async throws {
+        let size = CGSize(width: 320, height: 200)
+        let window = TestAppWindow.make(size: size)
+        let view = NSView(frame: CGRect(origin: .zero, size: size))
+        window.contentView = view
+        windows.append(window)
+        var calls = 0, offMain = 0
+        let held = await TestAppWindow.settle(window, view, size: size, within: 2) {
+            calls += 1
+            if !Thread.isMainThread { offMain += 1 }
+            return calls >= 4
+        }
+        XCTAssertTrue(held, "ready held before the bound passed")
+        XCTAssertEqual(offMain, 0, "ready ran off the main thread \(offMain) of \(calls) times")
+        let start = ProcessInfo.processInfo.systemUptime
+        let timedOut = await TestAppWindow.settle(window, view, size: size, within: 0.5) { false }
+        XCTAssertFalse(timedOut, "a bound that passes without ready is reported")
+        XCTAssertGreaterThanOrEqual(ProcessInfo.processInfo.systemUptime - start, 0.5, "the bound is waited out")
+    }
 }
 
 /// The app's main window as `.windowStyle(.hiddenTitleBar)` builds it: titled, with the

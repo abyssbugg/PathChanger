@@ -241,6 +241,36 @@ extension GUIArrangementSnapshotTests {
         environment["PATHCHANGER_REQUIRE_MAPKIT_ATTRIBUTION"] == "1"
     }
 
+    /// PR 9 review (BL-009): a grid window whose compared frames never held still for five passes is reported,
+    /// so transient frames are never compared as settled ones.
+    func testAGridWindowThatNeverSettledIsAProblem() {
+        let size = CGSize(width: 800, height: 560)
+        let problems = gridProblems(GridMeasurement(frames: [:], settled: false), size: size, name: "w", captions: [])
+        XCTAssertTrue(problems.contains("w: the compared frames did not hold still for five passes"),
+                      problems.joined(separator: "\n"))
+    }
+
+    /// PR 9 review: the host may also see the variable with the `TEST_RUNNER_` prefix CircleCI sets; only "1" counts.
+    func testThePrefixedCIVariableAlsoRequiresMapKitAttribution() {
+        XCTAssertTrue(Self.requiresMapKitAttribution(["TEST_RUNNER_PATHCHANGER_REQUIRE_MAPKIT_ATTRIBUTION": "1"]))
+        for value in ["", "0", "true"] {
+            XCTAssertFalse(Self.requiresMapKitAttribution(["TEST_RUNNER_PATHCHANGER_REQUIRE_MAPKIT_ATTRIBUTION": value]), value)
+        }
+    }
+
+    /// PR 9 review: a window that waited only the short bound and drew no Legal link is measured again with the
+    /// full bound once another window drew the link, before it can fail; a window that waited the full bound is not.
+    func testOnlyShortWaitsAreMeasuredAgainOnceAnotherWindowDrewTheLegalLink() {
+        let item = BottomLeadingCase(name: "joystick", mode: .joystick, cardOpen: false, overlay: "joystickDial")
+        let misses = [LegalLinkMiss(item: item, size: CGSize(width: 800, height: 560), bound: Self.fullLegalWait, detail: "a"),
+                      LegalLinkMiss(item: item, size: CGSize(width: 960, height: 640), bound: Self.shortLegalWait, detail: "b")]
+        XCTAssertEqual(Self.missesToMeasureAgain(misses, legalDrawn: true).map(\.detail), ["b"])
+        XCTAssertEqual(Self.missesToMeasureAgain(misses, legalDrawn: false).map(\.detail), [])
+        XCTAssertEqual(Self.legalWaitBound(legalDrawn: false, anyWindowWithout: false), Self.fullLegalWait)
+        XCTAssertEqual(Self.legalWaitBound(legalDrawn: false, anyWindowWithout: true), Self.shortLegalWait)
+        XCTAssertEqual(Self.legalWaitBound(legalDrawn: true, anyWindowWithout: true), Self.fullLegalWait)
+    }
+
     func testOnlyTheExplicitVariableRequiresMapKitAttribution() {
         XCTAssertTrue(Self.requiresMapKitAttribution(["PATHCHANGER_REQUIRE_MAPKIT_ATTRIBUTION": "1"]))
         for value in ["", "0", "true", "yes", " 1"] {
