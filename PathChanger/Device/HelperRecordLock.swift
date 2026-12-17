@@ -31,3 +31,47 @@ enum HelperRecordLock {
         return try body()
     }
 }
+
+/// PR 12 review (BL-003): the helper record's entry for one command, if it finished.
+extension ManagedLocationHelperRecord {
+    func recordedResult(deviceID: String, requestID: UUID, generation: UInt64) -> ManagedLocationHelperResult? {
+        recentResults?.last { $0.matches(deviceID: deviceID, requestID: requestID, generation: generation) }
+    }
+}
+
+extension ManagedLocationHelperClient.ClientError {
+    /// A read or write that fails because the caller cancelled (the cancel shuts the
+    /// socket down) is the cancellation, not a helper failure that discards the helper.
+    static func failure(_ base: Self, cancelled: Bool) -> Error {
+        cancelled ? CancellationError() : base
+    }
+}
+
+/// PR 12 review (BL-005): a set_location the helper finished after its caller cancelled
+/// (Stop) is on the phone. Read the helper's record a few times for its result, so the
+/// app reports what the phone holds. The reads run in their own task, so the caller's
+/// cancellation cannot cut them short; they are bounded at about one second.
+enum CancelledCommandReconciliation {
+    static let attempts = 10
+    static let spacingNanoseconds: UInt64 = 100_000_000
+
+    static func recordedResponse(
+        deviceID: String,
+        requestID: UUID,
+        generation: UInt64,
+        readRecord: @escaping @Sendable () async -> ManagedLocationHelperRecord?,
+        sleep: @escaping @Sendable (UInt64) async -> Void = { try? await Task.sleep(nanoseconds: $0) }
+    ) async -> PersistentBridgeWireResponse? {
+        await Task {
+            for attempt in 0..<attempts {
+                if attempt > 0 { await sleep(spacingNanoseconds) }
+                if let result = await readRecord()?.recordedResult(
+                    deviceID: deviceID, requestID: requestID, generation: generation
+                ) {
+                    return try? result.wireResponse()
+                }
+            }
+            return nil
+        }.value
+    }
+}

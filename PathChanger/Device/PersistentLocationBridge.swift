@@ -420,7 +420,7 @@ struct ManagedLocationHelperClient: Sendable {
                         } else if count < 0, errno == EINTR {
                             continue
                         } else {
-                            throw ClientError.writeFailed(errno)
+                            throw ClientError.failure(.writeFailed(errno), cancelled: socketBox.isCancelled)
                         }
                     }
                 }
@@ -442,7 +442,7 @@ struct ManagedLocationHelperClient: Sendable {
                     } else if errno == EINTR {
                         continue
                     } else {
-                        throw ClientError.readFailed(errno)
+                        throw ClientError.failure(.readFailed(errno), cancelled: socketBox.isCancelled)
                     }
                 }
                 guard !socketBox.isCancelled else { throw CancellationError() }
@@ -3410,15 +3410,25 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
             lastError = error
             throw PersistentBridgeError.invalidResponse(error.localizedDescription)
         } catch is CancellationError {
-            // AUDIT-03: the caller cancelled (Stop, a mode change, a newer joystick point).
-            // The helper is healthy: keep it, and hand the cancel back unchanged.
-            Logger.info("[PersistentBridge] \(request.cmd) cancelled by its caller; the helper is kept", category: .device)
-            throw CancellationError()
+            return try await handleCancellation(request)
         } catch {
             Self.logCommandFailure(request.cmd, error.localizedDescription)
             invalidateManagedHelperState(after: error, failedOn: helperConnection)
             throw PersistentBridgeError.invalidResponse(error.localizedDescription)
         }
+    }
+
+    /// AUDIT-03, BL-003, BL-005: the caller cancelled (Stop, a mode change, a newer joystick point).
+    /// The helper is healthy: keep it. A set_location it already applied reports that result.
+    private func handleCancellation(_ request: BridgeRequest) async throws -> BridgeResponse {
+        if request.cmd == "set_location", let deviceID = request.udid, let controller = helperController,
+           let response = await CancelledCommandReconciliation.recordedResponse(
+               deviceID: deviceID, requestID: request.request_id, generation: request.session_generation,
+               readRecord: { try? await controller.refreshConnection().record }) {
+            return response
+        }
+        Logger.info("[PersistentBridge] \(request.cmd) cancelled by its caller; the helper is kept", category: .device)
+        throw CancellationError()
     }
 
     private func reconcileTimedOutCommand(
@@ -3432,9 +3442,8 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
 
         var lastReconciliationError: Error?
         for attempt in 0..<3 {
-            if attempt > 0 {
-                try? await Task.sleep(nanoseconds: 500_000_000)
-            }
+            if Task.isCancelled { return try await handleCancellation(request) }
+            if attempt > 0 { try? await Task.sleep(nanoseconds: 500_000_000) }
             do {
                 let connection = try await controller.refreshConnection()
                 if let adoptedHelperID,
@@ -3444,13 +3453,9 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
                 helperConnection = connection
                 adoptedHelperID = connection.record.helperID
                 adoptedHelperSessions = connection.record.activeSessions
-                if let result = connection.record.recentResults?.last(where: {
-                    $0.matches(
-                        deviceID: deviceID,
-                        requestID: request.request_id,
-                        generation: request.session_generation
-                    )
-                }) {
+                if let result = connection.record.recordedResult(
+                    deviceID: deviceID, requestID: request.request_id, generation: request.session_generation
+                ) {
                     lastError = nil
                     return try result.wireResponse()
                 }

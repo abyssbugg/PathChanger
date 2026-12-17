@@ -1002,6 +1002,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
     private var joystickStartTask: Task<Void, Never>?
     /// A Teleport or single Jump hop started by Move is still applying.
     private var isOneShotMoveInFlight = false
+    private var stopSimulationEpoch: UInt64 = 0  // a user Stop or quit during a wait wins (BL-004)
     /// A Move is waiting on a Developer Disk Image check or mount that was not cached.
     private var isPreparingDeviceForLocation = false
     /// A route or stop run is running (from Move until it ends). The Move button
@@ -2053,10 +2054,10 @@ class AppState: ObservableObject, LocationTerminationHandling {
         case .teleport(let coordinate):
             // A one-shot Move replaces any engine still running (latest intent wins)
             // instead of racing it on the device.
+            isOneShotMoveInFlight = true  // a second Move during the wait is refused (BL-006)
+            defer { isOneShotMoveInFlight = false }
             guard await awaitUnwindingEngine(for: activeMode, endingRunningEngine: true) else { return }
             isPaused = false
-            isOneShotMoveInFlight = true
-            defer { isOneShotMoveInFlight = false }
             await applyPlannedLocation(coordinate, mode: activeMode)
         case .route:
             // Only Two-Spot and Multi-Spot plan routes, and they run stop by stop above.
@@ -2617,6 +2618,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
     }
 
     func stopSimulation() async {
+        stopSimulationEpoch &+= 1
         simulationTask?.cancel()
         joystickTask?.cancel()
         // A joystick start still in flight must not apply its start point after Stop.
@@ -2816,11 +2818,13 @@ class AppState: ObservableObject, LocationTerminationHandling {
     private func awaitUnwindingEngine(for mode: AppMode, endingRunningEngine: Bool = false) async -> Bool {
         if endingRunningEngine, isMovementEngineRunning { await stopSimulation() }
         guard let unwinding = unwindingEngineTask else { return true }
+        let generation = locationOperationGeneration, stopEpoch = stopSimulationEpoch
         isAwaitingEngineUnwind = true
         await unwinding.value
         isAwaitingEngineUnwind = false
         if unwindingEngineTask == unwinding { unwindingEngineTask = nil }
-        guard canBeginLocationOperation, activeMode == mode,
+        guard canBeginLocationOperation, activeMode == mode, generation == locationOperationGeneration,
+              stopEpoch == stopSimulationEpoch,
               !isMovementEngineRunning, stopRun == nil else {
             Logger.info("[Move] Not started: a Clear, a mode change or another Move came first", category: .session)
             return false
@@ -3378,7 +3382,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
         guard await awaitUnwindingEngine(for: .joystick),
               locationClearTask == nil,
               operationGeneration == locationOperationGeneration else { return }
-
+        let start = targetLocation ?? currentLocation ?? start  // where the ended run left the phone (BL-007)
         guard await applyPlannedLocation(start, mode: .joystick) != nil,
               operationGeneration == locationOperationGeneration,
               engagementID == joystickEngagementID,
