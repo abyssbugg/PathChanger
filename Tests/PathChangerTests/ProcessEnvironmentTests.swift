@@ -361,8 +361,10 @@ private final class FakeUpdater: UpdateChecking {
 private final class FakeUpdaterFactory {
     let updater = FakeUpdater()
     private(set) var made = 0
+    var onMake: (() -> Void)?
     func make() -> any UpdateChecking {
         made += 1
+        onMake?()
         return updater
     }
 }
@@ -419,10 +421,11 @@ final class UpdaterLaunchTests: XCTestCase {
         let delegate = AppDelegate()
         delegate.updaterLaunch = UpdaterLaunch(backgroundServicesAllowed: { true }, makeUpdater: factory.make)
         XCTAssertEqual(factory.made, 0, "Not created before launch")
+        // PR 15 review: wait for the launch task itself, not a fixed number of yields.
+        let created = expectation(description: "the launch task created the updater")
+        factory.onMake = { created.fulfill() }
         delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
-        for _ in 0..<200 where factory.made == 0 {
-            await Task.yield()
-        }
+        await fulfillment(of: [created], timeout: 5)
         XCTAssertEqual(factory.made, 1)
     }
 
@@ -432,11 +435,43 @@ final class UpdaterLaunchTests: XCTestCase {
             .deletingLastPathComponent()
             .deletingLastPathComponent()
         let app = try String(contentsOf: root.appendingPathComponent("PathChanger/PathChangerApp.swift"), encoding: .utf8)
-        XCTAssertTrue(app.contains("appDelegate.updaterLaunch.checkForUpdates()"))
+        // PR 15 review: the call must be the menu button's own action, not text elsewhere.
+        let lines = app.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        let button = try XCTUnwrap(lines.firstIndex(of: "Button(\"Check for Updates...\") {"))
+        let action = lines[(button + 1)...].first { !$0.isEmpty && !$0.hasPrefix("//") }
+        XCTAssertEqual(action, "appDelegate.updaterLaunch.checkForUpdates()")
         let delegate = try String(
             contentsOf: root.appendingPathComponent("PathChanger/Device/TunneldManager.swift"),
             encoding: .utf8
         )
         XCTAssertFalse(delegate.contains("lazy var updaterController"), "A lazy updater starts only on a menu click")
+    }
+}
+
+/// PR 15 review: what the shipped configuration and scripted runs do with Sparkle.
+@MainActor
+final class UpdaterConfigurationTests: XCTestCase {
+    /// BL-002: the launch-created updater inherits this key; with it false, Sparkle never
+    /// schedules automatic checks on a fresh install. Reads the source Info.plist.
+    func testTheShippedInfoPlistEnablesAutomaticUpdateChecks() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let data = try Data(contentsOf: root.appendingPathComponent("Resources/Info.plist"))
+        let plist = try XCTUnwrap(
+            PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+        )
+        XCTAssertEqual(plist["SUEnableAutomaticChecks"] as? Bool, true)
+    }
+
+    /// A scripted release-testing run (the test location injector) runs no background
+    /// services, so it never creates Sparkle or contacts the update feed.
+    func testAScriptedRunNeverCreatesTheUpdater() {
+        let scripted = [ProcessEnvironment.Keys.testLocationInjector: "1"]
+        XCTAssertFalse(UpdaterLaunch.allowsUpdater(automaticStartup: true, environment: scripted, buildFlavor: .releaseTesting))
+        XCTAssertTrue(UpdaterLaunch.allowsUpdater(automaticStartup: true, environment: [:], buildFlavor: .releaseTesting))
+        XCTAssertTrue(UpdaterLaunch.allowsUpdater(automaticStartup: true, environment: scripted, buildFlavor: .shipping))
+        XCTAssertFalse(UpdaterLaunch.allowsUpdater(automaticStartup: false, environment: [:], buildFlavor: .shipping))
     }
 }
