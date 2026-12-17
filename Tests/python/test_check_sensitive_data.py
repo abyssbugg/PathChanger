@@ -181,5 +181,13 @@ class ScannerTests(unittest.TestCase):
             self.assertIn("masked-udid", out)
 
 
+    def test_a_name_ending_in_a_mark_with_no_composed_form_is_still_a_hit(self):
+        # q + U+0301 has no precomposed form, so NFC leaves the mark; it must still end the name.
+        listed = NAME + "q\u0301"
+        rel = self.write("docs/spec.md", f"by {listed} today\n")
+        rc, out, _ = self.scan([rel], {"PATHCHANGER_PERSONAL_NAMES": listed})
+        self.assertEqual(rc, 1, out)
+
+
 if __name__ == "__main__":
     unittest.main()
