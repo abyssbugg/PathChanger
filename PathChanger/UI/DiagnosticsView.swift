@@ -70,21 +70,115 @@ struct TunnelEndpointLines: Equatable {
     }
 }
 
+/// Pure policy for offering and guarding the Diagnostics runtime-rebuild action (AUDIT-17).
+enum DiagnosticsRebuildPolicy {
+    static func isRebuildAvailable(results: [DiagnosticResult]) -> Bool {
+        results.contains(where: \.offersRuntimeRebuild)
+    }
+
+    static func disabledReason(isRebuilding: Bool, sessionActive: Bool) -> String? {
+        if isRebuilding {
+            return "Rebuilding the managed runtime…"
+        }
+        if sessionActive {
+            return "Stop the active tunnel or location session before rebuilding the managed runtime."
+        }
+        return nil
+    }
+}
+
+/// Runs the staged managed-runtime rebuild from Diagnostics without flipping the main window
+/// into the blocking repair screen if an optional lock-drift rebuild fails (PR #18 review).
+@MainActor
+enum DiagnosticsRuntimeRebuilder {
+    struct Outcome: Equatable {
+        let succeeded: Bool
+        let errorMessage: String?
+    }
+
+    static func rebuild(
+        validator: DependencyValidator,
+        onProgress: @escaping @MainActor (String) -> Void,
+        performRebuild: (@MainActor (@escaping @MainActor (String) -> Void) async throws -> String)? = nil
+    ) async -> Outcome {
+        onProgress("Preparing the managed location runtime…")
+        do {
+            let output: String
+            if let performRebuild {
+                output = try await performRebuild(onProgress)
+            } else {
+                let bootstrapPython = try DependencyValidator.selectBootstrapPython(
+                    PythonPathResolver.bootstrapPythonCandidates,
+                    isExecutable: { FileManager.default.isExecutableFile(atPath: $0) }
+                )
+                output = try await DependencyValidator.stagedManagedRuntimeRebuild(
+                    managedPythonPath: PythonPathResolver.managedPythonPath,
+                    bootstrapPython: bootstrapPython,
+                    lockURL: ManagedRuntimeLock.bundledLockURL,
+                    runCommand: { executable, arguments, timeout in
+                        await BoundedProcessRunner(timeout: timeout).runSeparatingStreams(
+                            executable: executable,
+                            arguments: arguments
+                        )
+                    },
+                    progress: { message in
+                        Task { @MainActor in onProgress(message) }
+                    }
+                )
+            }
+            Logger.info("Diagnostics managed runtime rebuild finished:\n\(output.suffix(500))", category: .device)
+            onProgress("Install finished. Rechecking…")
+            await validator.validateAll()
+            return Outcome(succeeded: true, errorMessage: nil)
+        } catch {
+            Logger.error("Diagnostics managed runtime rebuild failed: \(error.localizedDescription)", category: .device)
+            // Re-validate the existing live runtime: if staging rolled back and the existing
+            // runtime still works, validateAll() keeps showsRepairView == false instead of
+            // locking the user out of the main UI.
+            await validator.validateAll()
+            return Outcome(succeeded: false, errorMessage: "Install failed: \(error.localizedDescription)")
+        }
+    }
+}
+
 /// Diagnostics view for troubleshooting
 struct DiagnosticsView: View {
     @EnvironmentObject var appState: AppState
-    /// The one tunnel owner; read only, for the endpoint lines.
+    /// The one tunnel owner; read only, for the endpoint lines and active-session guard.
     @ObservedObject var tunnel: TunneldManager = .shared
     @ObservedObject var dependencyValidator: DependencyValidator = .shared
 
     @State private var results: [DiagnosticResult] = []
     @State private var isRunning = false
+    @State private var isRebuildingRuntime = false
+    @State private var rebuildProgress = ""
+    @State private var rebuildErrorMessage: String?
     /// Bumped by Run Diagnostics; the run is the `.task(id:)` for it, which SwiftUI
     /// cancels when the sheet closes (review 2026-11-03 issue 6).
     @State private var diagnosticsRun = 0
     @State private var isExportingLogs = false
     @State private var exportedLogURL: URL?
     @State private var showExportSuccess = false
+
+    private var isAnyInstallActive: Bool {
+        isRebuildingRuntime || dependencyValidator.validationStatus == .installing
+    }
+
+    private var isSessionActiveForRebuild: Bool {
+        tunnel.state.isActive
+            || tunnel.isStarting
+            || tunnel.isWaitingForDevice
+            || tunnel.state == .stopping
+            || appState.isTunnelAutoReconnecting
+            || appState.requiresLocationQuitDecision
+    }
+
+    private var rebuildDisabledReason: String? {
+        DiagnosticsRebuildPolicy.disabledReason(
+            isRebuilding: isAnyInstallActive,
+            sessionActive: isSessionActiveForRebuild
+        )
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -113,7 +207,7 @@ struct DiagnosticsView: View {
                     Label(isRunning ? "Running..." : "Run Diagnostics", systemImage: "play.fill")
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(isRunning)
+                .disabled(isRunning || isAnyInstallActive)
             }
 
             Divider()
@@ -156,15 +250,11 @@ struct DiagnosticsView: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
+                        if DiagnosticsRebuildPolicy.isRebuildAvailable(results: results) {
+                            runtimeRebuildActionBanner
+                        }
                         ForEach(results) { result in
-                            DiagnosticResultRow(
-                                result: result,
-                                isInstalling: dependencyValidator.validationStatus == .installing,
-                                installProgress: dependencyValidator.installProgress,
-                                onInstallPymobiledevice3: result.offersRuntimeRebuild ? {
-                                    Task { await rebuildRuntimeFromTestedLock() }
-                                } : nil
-                            )
+                            DiagnosticResultRow(result: result)
                         }
                     }
                     .padding(.vertical, 8)
@@ -271,20 +361,79 @@ struct DiagnosticsView: View {
         guard !Task.isCancelled else { return }
         results = finished
     }
+    @MainActor
+    private var runtimeRebuildActionBanner: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Button {
+                    Task { await rebuildRuntimeFromTestedLock() }
+                } label: {
+                    if isAnyInstallActive {
+                        HStack(spacing: 6) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("Installing…")
+                        }
+                    } else {
+                        Label("Install pymobiledevice3", systemImage: "arrow.down.app")
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(rebuildDisabledReason != nil)
+                .help(rebuildDisabledReason ?? "Rebuild the managed Python 3.13 runtime from the bundled tested lock")
+                .accessibilityIdentifier("diagnostics.installPymobiledevice3")
+
+                if isAnyInstallActive, !rebuildProgress.isEmpty {
+                    Text(rebuildProgress)
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .lineLimit(2)
+                } else if let reason = rebuildDisabledReason {
+                    Text(reason)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
+
+            if let errorMessage = rebuildErrorMessage {
+                Text(errorMessage)
+                    .font(.caption)
+                    .foregroundColor(Organic.statusRed)
+                    .accessibilityIdentifier("diagnostics.rebuildError")
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.secondary.opacity(0.08))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
     /// AUDIT-17: explicit user-triggered rebuild from the bundled tested lock.
-    /// Diagnostics itself remains read-only until the user presses this button.
+    /// Diagnostics itself remains read-only until the user presses this button, and the
+    /// action stays disabled while any tunnel or location session is active.
     @MainActor
     func rebuildRuntimeFromTestedLock() async {
-        await dependencyValidator.installLatestPymobiledevice3()
+        guard rebuildDisabledReason == nil else { return }
+        isRebuildingRuntime = true
+        rebuildErrorMessage = nil
+        defer { isRebuildingRuntime = false }
+        let outcome = await DiagnosticsRuntimeRebuilder.rebuild(
+            validator: dependencyValidator,
+            onProgress: { message in
+                rebuildProgress = message
+            }
+        )
+        rebuildErrorMessage = outcome.errorMessage
+        if outcome.succeeded {
+            rebuildProgress = ""
+        }
         diagnosticsRun += 1
     }
 }
 
 struct DiagnosticResultRow: View {
     let result: DiagnosticResult
-    var isInstalling = false
-    var installProgress = ""
-    var onInstallPymobiledevice3: (() -> Void)?
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -305,36 +454,6 @@ struct DiagnosticResultRow: View {
                         .font(.caption)
                         .foregroundColor(Organic.statusBlue)
                         .padding(.top, 2)
-                }
-
-                if result.offersRuntimeRebuild, let onInstallPymobiledevice3 {
-                    HStack(spacing: 8) {
-                        Button {
-                            onInstallPymobiledevice3()
-                        } label: {
-                            if isInstalling {
-                                HStack(spacing: 6) {
-                                    ProgressView()
-                                        .controlSize(.small)
-                                    Text("Installing…")
-                                }
-                            } else {
-                                Label("Install pymobiledevice3", systemImage: "arrow.down.app")
-                            }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                        .disabled(isInstalling)
-                        .accessibilityIdentifier("diagnostics.installPymobiledevice3")
-
-                        if isInstalling, !installProgress.isEmpty {
-                            Text(installProgress)
-                                .font(.caption2)
-                                .foregroundColor(.secondary)
-                                .lineLimit(2)
-                        }
-                    }
-                    .padding(.top, 4)
                 }
             }
 

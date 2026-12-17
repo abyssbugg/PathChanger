@@ -331,6 +331,7 @@
 "onboarding.dependency.installed" = "インストール済み";
 "onboarding.dependency.notInstalled" = "未インストール";
 "onboarding.dependency.versionTooOld" = "バージョンが古すぎます";
+"onboarding.dependency.capabilitiesMissing" = "必要な機能が不足しています";
 
 /* D5 localization (2026-12-09) */
 "tunnel.stop.closeConfirmed" = "トンネルを停止しました — 接続を閉じたことで、シミュレートされた位置情報は終了しました";
