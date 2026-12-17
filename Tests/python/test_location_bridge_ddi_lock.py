@@ -158,6 +158,60 @@ class DDIMountDoesNotStarveProbes(unittest.TestCase):
 
         self.serve(device, scenario)
 
+    def test_a_queued_mount_never_reuses_a_mount_over_a_replaced_connection(self):
+        # PR 13 review: the phone rebooted and reconnected while the first mount ran.
+        # That mount's success belongs to the old connection; the queued mount mounts again.
+        device = HeldDevice()
+        held_mount = device.conn._mount_ddi
+        key = device.conn._cache_key(UDID, None)
+
+        async def mount_then_replace(cache_key, provider):
+            await held_mount(cache_key, provider)
+            if device.mounts == 1:
+                device.conn._service_cache[key]["provider"] = object()
+
+        device.conn._mount_ddi = mount_then_replace
+
+        async def scenario():
+            first = asyncio.ensure_future(self.send(await self.client(), "ddi_mount"))
+            await asyncio.wait_for(device.mount_started.wait(), 5.0)
+            second = asyncio.ensure_future(self.send(await self.client(), "ddi_mount"))
+            for _ in range(50):
+                await asyncio.sleep(0.01)
+            device.release_mount.set()
+            replies = await asyncio.gather(first, second)
+            for reply in replies:
+                self.assertTrue(reply.get("mounted"), reply)
+            self.assertEqual(device.mounts, 2, "the queued mount mounted over the new connection")
+
+        self.serve(device, scenario)
+
+    def test_a_queued_mount_reports_a_connection_that_closed(self):
+        # PR 13 review: the connection closed while the first mount ran (a disconnect).
+        device = HeldDevice()
+        held_mount = device.conn._mount_ddi
+        key = device.conn._cache_key(UDID, None)
+
+        async def mount_then_close(cache_key, provider):
+            await held_mount(cache_key, provider)
+            device.conn._service_cache.pop(key, None)
+
+        device.conn._mount_ddi = mount_then_close
+
+        async def scenario():
+            first = asyncio.ensure_future(self.send(await self.client(), "ddi_mount"))
+            await asyncio.wait_for(device.mount_started.wait(), 5.0)
+            second = asyncio.ensure_future(self.send(await self.client(), "ddi_mount"))
+            for _ in range(50):
+                await asyncio.sleep(0.01)
+            device.release_mount.set()
+            await first
+            reply = await second
+            self.assertFalse(reply.get("success"), reply)
+            self.assertEqual(reply.get("error"), "not connected", reply)
+
+        self.serve(device, scenario)
+
     def test_a_probe_still_waits_behind_a_location_command(self):
         # The DVT connection carries one command at a time: set_location and
         # connection_status both use it, so they stay serialized per device.
