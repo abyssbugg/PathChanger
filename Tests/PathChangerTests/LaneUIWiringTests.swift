@@ -250,6 +250,47 @@ final class MountedUIHonestyTests: XCTestCase {
         XCTAssertTrue(settings.contains("github.com/abyssbugg/PathChanger"))
     }
 
+    /// AUDIT-22: README, CONTRIBUTING, DEPLOYMENT docs, and ADRs must not instruct
+    /// retired commands or contradict the remediated codebase.
+    func testPublicAndDeploymentDocsAvoidRetiredCommandsAndContradictions() throws {
+        let readme = try Self.source("README.md")
+        XCTAssertFalse(readme.contains("`fix/production-remediation`) is pending owner merge"),
+                       "README must reflect that production-remediation already merged into main")
+        XCTAssertTrue(readme.contains("docs/test-gates.md"),
+                      "README Testing section must link docs/test-gates.md")
+
+        let contributing = try Self.source("CONTRIBUTING.md")
+        XCTAssertFalse(contributing.contains("swiftlint lint --strict"),
+                       "CONTRIBUTING must point contributors to scripts/lint.sh, not swiftlint --strict")
+        XCTAssertTrue(contributing.contains("scripts/lint.sh"),
+                      "CONTRIBUTING must document scripts/lint.sh")
+        XCTAssertFalse(contributing.contains("detect unsupported iOS versions"),
+                       "CONTRIBUTING example must not contradict iOS 18+ caution-only policy")
+        XCTAssertFalse(contributing.contains("\nswift test\n"),
+                       "CONTRIBUTING must not present bare swift test as the full app-hosted suite")
+
+        let secChecklist = try Self.source("DEPLOYMENT/03_SECURITY_VERIFICATION_CHECKLIST.md")
+        XCTAssertFalse(secChecklist.contains("GPS coordinates not persisted to disk"),
+                       "DEPLOYMENT/03 must accurately document saved favorites/routes and 0o600 helper.json")
+        XCTAssertFalse(secChecklist.contains("MultipeerConnectivity: ✓ TLS encrypted"),
+                       "DEPLOYMENT/03 must reflect that the macOS companion host was removed (F-05)")
+
+        let signingGuide = try Self.source("DEPLOYMENT/02_CODE_SIGNING_PROCEDURES.md")
+        let step5Start = try XCTUnwrap(signingGuide.range(of: "### Step 5: Code Sign the App"))
+        let step6Start = try XCTUnwrap(signingGuide.range(of: "### Step 6: Verify Code Signature", range: step5Start.upperBound..<signingGuide.endIndex))
+        let step5Body = String(signingGuide[step5Start.lowerBound..<step6Start.lowerBound])
+        XCTAssertFalse(step5Body.contains("codesign --deep"),
+                       "DEPLOYMENT/02 Step 5 must not instruct Apple-deprecated codesign --deep")
+
+        let adr002 = try Self.source("docs/adr/002-actor-based-caching.md")
+        XCTAssertFalse(adr002.contains("rather than the actor/TTL design described below"),
+                       "ADR-002 must accurately note that actor DeviceCache is still used by DeviceManager")
+
+        let pmd3Updates = try Self.source("docs/pymobiledevice3-updates.md")
+        XCTAssertTrue(pmd3Updates.contains("Diagnostics"),
+                      "pymobiledevice3-updates.md must mention Diagnostics rebuild flow")
+    }
+
     /// Dead prototypes leave the shipping target (F-26): the four unmounted panels are
     /// gone, and the live files no longer carry their dead declarations.
     func testDeadPrototypeFilesAreGone() {
