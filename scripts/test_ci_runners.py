@@ -73,6 +73,13 @@ def repository_checks() -> None:
     extra = sorted(w.name for w in workflows if w.name not in allowed)
     report(not extra, "GitHub Actions runs no development CI: CircleCI is the only CI (owner decision 2026-12-15)", str(extra))
     for path in workflows:
+        if path.name not in allowed:
+            continue
+        on = re.search(r"(?ms)^on:\n((?:^[ \t]+.*\n?)*)", path.read_text(encoding="utf-8"))
+        triggers = re.findall(r"(?m)^  ([a-z_]+):", on.group(1)) if on else []
+        dev = sorted(set(triggers) & {"push", "pull_request", "pull_request_target", "merge_group"})
+        report(bool(on) and not dev, f"{path.name} never runs on pushes or pull requests", str(dev or triggers))
+    for path in workflows:
         problems = workflow_problems(path.read_text(encoding="utf-8"))
         report(not problems, f"{path.name} uses {RUNNER} and pins Xcode 27.2", "; ".join(problems))
     doc = (ROOT / "docs/test-gates.md").read_text(encoding="utf-8")
