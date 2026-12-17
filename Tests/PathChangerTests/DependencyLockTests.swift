@@ -164,18 +164,24 @@ final class DependencyLockTests: XCTestCase {
             "PathChanger/UI/SettingsPanelSections.swift",
             "PathChanger/UI/DiagnosticsView.swift",
         ]
+        // AUDIT-07: any real home path, not one owner's name (synthetic and system names allowed).
+        // PR 14 review (BL-028): the allowed name must be the whole account name.
+        let homePath = #"/Users/(?!(?:example|test|shared|guest)(?:/|$|[^A-Za-z0-9._-]))[A-Za-z0-9._-]+"#
+        func flagsHome(_ text: String) -> Bool {
+            text.range(of: homePath, options: [.regularExpression, .caseInsensitive]) != nil
+        }
+        XCTAssertTrue(flagsHome("/Users/zqxwvname/Library"), "the guard must catch a real home path")
+        XCTAssertTrue(flagsHome("/Users/test-zqxwvname/Library"))
+        XCTAssertTrue(flagsHome("/Users/example.zqxwvname"))
+        XCTAssertFalse(flagsHome("/Users/test/Library"))
+        XCTAssertFalse(flagsHome("/Users/Shared"))
         for path in paths {
             let contents = try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8)
             XCTAssertFalse(contents.contains("iOS 17+"), "Stale version ceiling in \(path)")
             XCTAssertFalse(contents.contains("iOS 17.0 through"), "Stale bounded compatibility range in \(path)")
             XCTAssertFalse(contents.contains("iOS 18+ Limitations"), "Stale future-version warning in \(path)")
             XCTAssertFalse(contents.contains("Use iOS 17.6"), "Stale fixed-version recommendation in \(path)")
-            // AUDIT-07: any real home path, not one owner's name (synthetic and system names allowed).
-            XCTAssertNil(
-                contents.range(of: #"/Users/(?!(?:example|test|shared|guest)\b)[A-Za-z0-9._-]+"#,
-                               options: [.regularExpression, .caseInsensitive]),
-                "Personal home path in \(path)"
-            )
+            XCTAssertFalse(flagsHome(contents), "Personal home path in \(path)")
         }
     }
 
