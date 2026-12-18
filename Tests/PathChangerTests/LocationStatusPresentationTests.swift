@@ -507,6 +507,7 @@ final class AppliedLocationTextTests: XCTestCase {
 }
 
 /// Owner decision (2026-12-06): focus from a click or a key only, never by itself at launch.
+/// AUDIT-18 item 1: Location › Set Location… (⌘L) expands and focuses search, never behind Settings.
 final class SearchFocusPolicyTests: XCTestCase {
     func testOnlyAUserEventGivesTheSearchFieldFocus() {
         for event in [NSEvent.EventType.leftMouseDown, .leftMouseUp, .keyDown] {
@@ -515,6 +516,145 @@ final class SearchFocusPolicyTests: XCTestCase {
         for event in [nil, NSEvent.EventType.appKitDefined, .systemDefined, .applicationDefined, .mouseMoved] as [NSEvent.EventType?] {
             XCTAssertFalse(SearchFocusPolicy.acceptsFocus(during: event), String(describing: event?.rawValue))
         }
+    }
+
+    func testFocusRequestExpandsAndFocusesSearchWhenAllowedAndIgnoresBehindSettings() {
+        let wide = SearchFocusPolicy.resolveFocusRequest(
+            showSettings: false, isSettingsPanelShown: false, isSearchCollapsed: false, isSearchExpanded: false
+        )
+        XCTAssertEqual(wide, .init(shouldExpand: true, shouldRequestFocus: true, shouldFocusImmediately: true))
+
+        let collapsed = SearchFocusPolicy.resolveFocusRequest(
+            showSettings: false, isSettingsPanelShown: false, isSearchCollapsed: true, isSearchExpanded: false
+        )
+        XCTAssertEqual(
+            collapsed,
+            .init(shouldExpand: true, shouldRequestFocus: true, shouldFocusImmediately: false),
+            "collapsed search defers @FocusState assignment to .onAppear so SwiftUI does not collapse it mid-mount"
+        )
+
+        let alreadyExpanded = SearchFocusPolicy.resolveFocusRequest(
+            showSettings: false, isSettingsPanelShown: false, isSearchCollapsed: true, isSearchExpanded: true
+        )
+        XCTAssertEqual(alreadyExpanded, .init(shouldExpand: true, shouldRequestFocus: true, shouldFocusImmediately: true))
+
+        for (showSettings, panelShown) in [(true, false), (false, true), (true, true)] {
+            for collapsedFlag in [false, true] {
+                for expandedFlag in [false, true] {
+                    XCTAssertEqual(
+                        SearchFocusPolicy.resolveFocusRequest(
+                            showSettings: showSettings,
+                            isSettingsPanelShown: panelShown,
+                            isSearchCollapsed: collapsedFlag,
+                            isSearchExpanded: expandedFlag
+                        ),
+                        .ignored,
+                        "⌘L focus request must never act while Settings is open"
+                    )
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func testContentViewReactsToLocationSearchFocusRequestAndExpandsCollapsedSearch() async throws {
+        try PathChangerTestEnvironment.skipUnlessAppHosted("Mounts ContentView in a titled TestAppWindow.")
+
+        // 1. Mounted ContentView at minimum width (800x600): search starts collapsed (36 pt),
+        // and calling requestLocationSearchFocus() expands the search field to full width.
+        let openState = AppState(startBackgroundServices: false)
+        let size = WindowLayout.minimumContentSize
+        let openWindow = TestAppWindow.make(size: size)
+        openWindow.isReleasedWhenClosed = false
+        let openHost = NSHostingView(
+            rootView: ContentView(initialState: ContentViewInitialState(mode: .teleport))
+                .environmentObject(openState)
+                .environmentObject(TunneldManager.shared)
+                .defaultAppStorage(AppPreferences.store)
+        )
+        openHost.sizingOptions = []
+        openHost.frame = NSRect(origin: .zero, size: size)
+        openWindow.contentView = openHost
+        defer {
+            openWindow.orderOut(nil)
+            openWindow.close()
+        }
+
+        MapOverlayFrames.frames = [:]
+        MapOverlayFrames.settled = [:]
+        MapOverlayFrames.locationRow = nil
+        await TestAppWindow.settle(openWindow, openHost, size: size) {
+            MapOverlayFrames.locationRow?.plan.searchCollapsed == true
+                && MapOverlayFrames.settled["locationBar.search"] != nil
+        }
+        let initialWidth = try XCTUnwrap(MapOverlayFrames.settled["locationBar.search"]?.width)
+        XCTAssertEqual(initialWidth, LocationPanelMetrics.collapsedSearchWidth, accuracy: 1.0,
+                       "search starts collapsed at minimum window width")
+        XCTAssertEqual(MapOverlayFrames.locationRow?.searchFocused, false,
+                       "search must not take focus at launch")
+
+        openState.requestLocationSearchFocus()
+        await TestAppWindow.settle(openWindow, openHost, size: size) {
+            (MapOverlayFrames.settled["locationBar.search"]?.width ?? 0) > LocationPanelMetrics.collapsedSearchWidth + 100
+        }
+        let expandedWidth = try XCTUnwrap(MapOverlayFrames.settled["locationBar.search"]?.width)
+        XCTAssertGreaterThan(expandedWidth, LocationPanelMetrics.collapsedSearchWidth + 100,
+                             "requestLocationSearchFocus() must expand collapsed search in mounted ContentView")
+
+        // 2. Mounted ContentView with Settings open: search remains collapsed and unfocused.
+        let settingsState = AppState(startBackgroundServices: false)
+        let settingsWindow = TestAppWindow.make(size: size)
+        settingsWindow.isReleasedWhenClosed = false
+        let settingsHost = NSHostingView(
+            rootView: ContentView(initialState: ContentViewInitialState(mode: .teleport, showSettings: true))
+                .environmentObject(settingsState)
+                .environmentObject(TunneldManager.shared)
+                .defaultAppStorage(AppPreferences.store)
+        )
+        settingsHost.sizingOptions = []
+        settingsHost.frame = NSRect(origin: .zero, size: size)
+        settingsWindow.contentView = settingsHost
+        defer {
+            settingsWindow.orderOut(nil)
+            settingsWindow.close()
+        }
+
+        MapOverlayFrames.frames = [:]
+        MapOverlayFrames.settled = [:]
+        MapOverlayFrames.locationRow = nil
+        await TestAppWindow.settle(settingsWindow, settingsHost, size: size) {
+            settingsState.isSettingsPanelShown && MapOverlayFrames.settled["locationBar.search"] != nil
+        }
+        settingsState.requestLocationSearchFocus()
+        await TestAppWindow.settle(settingsWindow, settingsHost, size: size)
+        let widthBehindSettings = try XCTUnwrap(MapOverlayFrames.settled["locationBar.search"]?.width)
+        XCTAssertEqual(widthBehindSettings, LocationPanelMetrics.collapsedSearchWidth, accuracy: 1.0,
+                       "search must stay collapsed when Settings is open")
+        XCTAssertEqual(MapOverlayFrames.locationRow?.searchFocused, false,
+                       "search must never take focus behind Settings")
+
+        // 3. ContentView source wiring guards both the direct request handler and deferred .onAppear focus.
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let content = try String(contentsOf: root.appendingPathComponent("PathChanger/UI/ContentView.swift"), encoding: .utf8)
+        let onChangeStart = try XCTUnwrap(content.range(of: ".onChange(of: appState.locationSearchFocusRequest)"))
+        let onChangeEnd = try XCTUnwrap(content.range(of: ".collectsMapOverlayFrames()", range: onChangeStart.upperBound..<content.endIndex))
+        let onChangeSlice = String(content[onChangeStart.lowerBound..<onChangeEnd.lowerBound])
+        XCTAssertTrue(onChangeSlice.contains("SearchFocusPolicy.resolveFocusRequest("),
+                      "ContentView must route locationSearchFocusRequest through SearchFocusPolicy.resolveFocusRequest")
+        XCTAssertTrue(onChangeSlice.contains("showSettings"),
+                      "ContentView focus-request handler must pass showSettings")
+        XCTAssertTrue(onChangeSlice.contains("searchFocusRequested = true"),
+                      "ContentView focus-request handler must set searchFocusRequested = true")
+        XCTAssertTrue(onChangeSlice.contains("searchExpanded = true"),
+                      "ContentView focus-request handler must expand search")
+        XCTAssertTrue(onChangeSlice.contains("searchFocused = true"),
+                      "ContentView focus-request handler must focus mounted search")
+        let onAppearFocus = try XCTUnwrap(content.range(of: "if expanded {"))
+        let onAppearEnd = try XCTUnwrap(content.range(of: ".frame(maxWidth: .infinity)", range: onAppearFocus.upperBound..<content.endIndex))
+        let onAppearSlice = String(content[onAppearFocus.lowerBound..<onAppearEnd.lowerBound])
+        XCTAssertTrue(onAppearSlice.contains("!showSettings") && onAppearSlice.contains("searchFocused = true"),
+                      "deferred .onAppear focus on expanded searchBarPanel must also guard against Settings being open")
     }
 }
 
