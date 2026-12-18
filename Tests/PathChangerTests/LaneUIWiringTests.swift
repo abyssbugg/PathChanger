@@ -256,13 +256,16 @@ final class MountedUIHonestyTests: XCTestCase {
         let readme = try Self.source("README.md")
         XCTAssertFalse(readme.contains("`fix/production-remediation`) is pending owner merge"),
                        "README must reflect that production-remediation already merged into main")
-        XCTAssertTrue(readme.contains("docs/test-gates.md"),
+        let testingStart = try XCTUnwrap(readme.range(of: "## Testing"))
+        let testingEnd = try XCTUnwrap(readme.range(of: "## Verification", range: testingStart.upperBound..<readme.endIndex))
+        let testingSection = String(readme[testingStart.lowerBound..<testingEnd.lowerBound])
+        XCTAssertTrue(testingSection.contains("docs/test-gates.md"),
                       "README Testing section must link docs/test-gates.md")
-        XCTAssertTrue(readme.contains("FlowDeck"),
+        XCTAssertTrue(testingSection.contains("via FlowDeck"),
                       "README Testing section must direct local runs through FlowDeck")
-        XCTAssertTrue(readme.contains("PATHCHANGER_RUN_DEVICE_TESTS=1"),
+        XCTAssertTrue(testingSection.contains("PATHCHANGER_RUN_DEVICE_TESTS=1"),
                       "README Testing section must name device-test opt-in")
-        XCTAssertTrue(readme.contains("PATHCHANGER_RUN_PRIVILEGED_TESTS=1"),
+        XCTAssertTrue(testingSection.contains("PATHCHANGER_RUN_PRIVILEGED_TESTS=1"),
                       "README Testing section must name privileged-test opt-in")
 
         let contributing = try Self.source("CONTRIBUTING.md")
@@ -270,8 +273,8 @@ final class MountedUIHonestyTests: XCTestCase {
                        "CONTRIBUTING must point contributors to scripts/lint.sh, not swiftlint --strict")
         XCTAssertTrue(contributing.contains("scripts/lint.sh"),
                       "CONTRIBUTING must document scripts/lint.sh")
-        XCTAssertTrue(contributing.contains("flowdeck test -w PathChanger.xcodeproj -s PathChanger"),
-                      "CONTRIBUTING must document the FlowDeck app-hosted scheme gate")
+        XCTAssertTrue(contributing.contains("PATHCHANGER_MANAGED_RUNTIME_PRESENT=1 flowdeck test -w PathChanger.xcodeproj -s PathChanger"),
+                      "CONTRIBUTING full local FlowDeck gate example must set PATHCHANGER_MANAGED_RUNTIME_PRESENT=1")
         XCTAssertTrue(contributing.contains("~2,200 tests"),
                       "CONTRIBUTING suite count must match README (~2,200 tests)")
         XCTAssertTrue(contributing.contains("SwiftPM-only"),
@@ -289,6 +292,10 @@ final class MountedUIHonestyTests: XCTestCase {
         let secChecklist = try Self.source("DEPLOYMENT/03_SECURITY_VERIFICATION_CHECKLIST.md")
         XCTAssertFalse(secChecklist.contains("GPS coordinates not persisted to disk"),
                        "DEPLOYMENT/03 must accurately document saved favorites/routes and 0o600 helper.json")
+        XCTAssertFalse(secChecklist.contains("AUDIT-15") || secChecklist.contains("BL-018"),
+                       "DEPLOYMENT/03 must describe gaps in plain language without undefined internal tracker IDs")
+        XCTAssertTrue(secChecklist.contains("decimal") && secChecklist.contains("lat=+37.5") && secChecklist.contains("(37, -122)"),
+                      "DEPLOYMENT/03 must state Logger.swift redaction limits for integer pairs and leading '+' signed labeled values")
         XCTAssertFalse(secChecklist.contains("MultipeerConnectivity: ✓ TLS encrypted"),
                        "DEPLOYMENT/03 must reflect that the macOS companion host was removed (F-05)")
         XCTAssertFalse(secChecklist.contains("Only encrypts local transit (MultipeerConnectivity)"),
@@ -299,6 +306,10 @@ final class MountedUIHonestyTests: XCTestCase {
                       "DEPLOYMENT/03 must name both device and privileged opt-ins")
 
         let signingGuide = try Self.source("DEPLOYMENT/02_CODE_SIGNING_PROCEDURES.md")
+        XCTAssertFalse(signingGuide.contains("AUDIT-06") || signingGuide.contains("BL-001"),
+                       "DEPLOYMENT/02 must describe gaps in plain language without undefined internal tracker IDs")
+        XCTAssertFalse(signingGuide.contains("./build/PathChanger.app"),
+                       "DEPLOYMENT/02 packaging and script examples must use the signed archive app, not stale ./build/PathChanger.app")
         let step5Start = try XCTUnwrap(signingGuide.range(of: "### Step 5: Code Sign the App"))
         let step6Start = try XCTUnwrap(signingGuide.range(of: "### Step 6: Verify Code Signature", range: step5Start.upperBound..<signingGuide.endIndex))
         let step5Body = String(signingGuide[step5Start.lowerBound..<step6Start.lowerBound])
@@ -308,10 +319,19 @@ final class MountedUIHonestyTests: XCTestCase {
                       "DEPLOYMENT/02 Step 5 must fail fast so nested signing failures cannot go unnoticed")
         XCTAssertTrue(step5Body.contains("./PathChanger.xcarchive/Products/Applications/PathChanger.app"),
                       "DEPLOYMENT/02 Step 5 must target the app bundle produced by Step 4's archive")
+        XCTAssertFalse(step5Body.contains("notarytool submit \\\n  --keychain-profile pathchanger-notary \\\n  \"$APP\""),
+                       "DEPLOYMENT/02 Step 5 must not submit a raw .app bundle directly to notarytool submit")
+        XCTAssertTrue(step5Body.contains("ditto -c -k --keepParent \"$APP\" PathChanger.zip") && step5Body.contains("notarytool submit PathChanger.zip"),
+                      "DEPLOYMENT/02 Step 5 notarization example must zip $APP before notarytool submit")
         let step6End = signingGuide.range(of: "## Notarization Process", range: step6Start.upperBound..<signingGuide.endIndex)?.lowerBound ?? signingGuide.endIndex
         let step6Body = String(signingGuide[step6Start.lowerBound..<step6End])
         XCTAssertTrue(step6Body.contains("codesign --verify --deep --strict"),
                       "DEPLOYMENT/02 Step 6 must recursively verify nested signatures")
+        let notarizationStep2Start = try XCTUnwrap(signingGuide.range(of: "### Step 2: Create Notarization-Ready App"))
+        let notarizationStep3Start = try XCTUnwrap(signingGuide.range(of: "### Step 3: Submit for Notarization", range: notarizationStep2Start.upperBound..<signingGuide.endIndex))
+        let notarizationStep2Body = String(signingGuide[notarizationStep2Start.lowerBound..<notarizationStep3Start.lowerBound])
+        XCTAssertTrue(notarizationStep2Body.contains("-srcfolder \"$APP\"") && notarizationStep2Body.contains("ditto -c -k --keepParent \\\n  \"$APP\""),
+                      "DEPLOYMENT/02 Notarization Step 2 DMG and ZIP commands must package the signed $APP archive bundle")
 
         let adr002 = try Self.source("docs/adr/002-actor-based-caching.md")
         XCTAssertFalse(adr002.contains("rather than the actor/TTL design described below"),
