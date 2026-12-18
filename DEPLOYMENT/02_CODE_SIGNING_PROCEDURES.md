@@ -128,7 +128,7 @@ xcodebuild archive \
 
 ```bash
 # Option A: Using codesign command (manual inside-out signing; avoids Apple-deprecated --deep
-# for signing — note that build-app-bundle.sh still uses --deep until AUDIT-06 / BL-001 migrates it)
+# for signing — note that scripts/build-app-bundle.sh still passes --deep and has not yet been migrated to inside-out signing)
 set -euo pipefail
 IDENTITY="Developer ID Application: Your Name (TEAM_ID)"
 APP="./PathChanger.xcarchive/Products/Applications/PathChanger.app"
@@ -150,17 +150,19 @@ codesign --force \
   --entitlements Resources/PathChanger.entitlements \
   "$APP"
 
-# Option B: Using notarytool with code-sign option
-# Credentials come from a keychain profile — never pass secrets on argv
-# (they are visible to every local process via `ps`).
+# After signing above, store notarization credentials in a keychain profile —
+# never pass secrets on argv (they are visible to every local process via `ps`) —
+# then zip the signed app bundle (`notarytool submit` accepts a ZIP, DMG, or PKG, not a raw `.app`).
 notarytool store-credentials "pathchanger-notary" \
   --apple-id your-apple-id@example.com \
   --team-id XXXXXXXXXX \
   --password <app-specific-password-entered-interactively>
 
-notarytool submit \
+ditto -c -k --keepParent "$APP" PathChanger.zip
+
+notarytool submit PathChanger.zip \
   --keychain-profile pathchanger-notary \
-  "$APP"
+  --wait
 ```
 
 ### Step 6: Verify Code Signature
@@ -197,16 +199,18 @@ spctl -a -v "$APP"
 ### Step 2: Create Notarization-Ready App
 
 ```bash
-# Create DMG or ZIP for distribution
+APP="./PathChanger.xcarchive/Products/Applications/PathChanger.app"
+
+# Create DMG or ZIP for distribution from the signed archive app
 # Option A: DMG (recommended for macOS apps)
 hdiutil create -volname PathChanger \
-  -srcfolder ./build/PathChanger.app \
+  -srcfolder "$APP" \
   -ov -format UDZO \
   ./PathChanger.dmg
 
 # Option B: ZIP
 ditto -c -k --keepParent \
-  ./build/PathChanger.app \
+  "$APP" \
   PathChanger.zip
 ```
 
@@ -337,7 +341,7 @@ Usage:
 ```bash
 chmod +x notarize.sh
 ./notarytool-store-credentials-first   # one-time: store the keychain profile
-./notarize.sh ./build/PathChanger.app pathchanger-notary
+./notarize.sh ./PathChanger.xcarchive/Products/Applications/PathChanger.app pathchanger-notary
 ```
 
 ---

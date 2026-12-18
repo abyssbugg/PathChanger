@@ -49,7 +49,7 @@ See [docs/test-gates.md](docs/test-gates.md) for what each test gate proves. Pla
 
 ```bash
 # Run the full local app-hosted scheme gate (ReleaseTesting) via FlowDeck
-flowdeck test -w PathChanger.xcodeproj -s PathChanger -D 'My Mac'
+PATHCHANGER_MANAGED_RUNTIME_PRESENT=1 flowdeck test -w PathChanger.xcodeproj -s PathChanger -D 'My Mac'
 
 # Run Python helper and tooling tests
 scripts/run-python-tests.sh

@@ -107,7 +107,7 @@
 
 ### 7. User Data Protection
 - [ ] **Local Persistence & Sensitive Data Posture**
-  - [ ] User-saved Favorites/Recents (`UserDefaults`), saved routes (`routes.json`), and managed-helper session recovery state (`helper.json`, mode `0o600`) persist coordinates intentionally; production logs redact labeled coordinates and parenthesized `(lat, lon)` pairs (`PathChanger/Core/Logger.swift`; bare unparenthesized decimal pairs are tracked under `AUDIT-15` / `BL-018`) and `FileLogger` is disabled by default
+  - [ ] User-saved Favorites/Recents (`UserDefaults`), saved routes (`routes.json`), and managed-helper session recovery state (`helper.json`, mode `0o600`) persist coordinates intentionally; production logs redact labeled coordinates (without a leading `+` sign, so `lat=+37.5` is not matched) and parenthesized decimal `(lat, lon)` pairs where both values include decimals (so integer pairs such as `(37, -122)` and bare unparenthesized decimal pairs are not matched; see `PathChanger/Core/Logger.swift`), and `FileLogger` is disabled by default
   - [ ] Device credentials not stored
   - [ ] Tunnel tokens not logged
 
