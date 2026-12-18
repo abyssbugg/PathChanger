@@ -392,7 +392,7 @@ extension TunneldManager {
     /// of its error output, so it is never mistaken for a disconnected phone (PR 11 review).
     static func usbmuxProbe(_ result: BoundedSeparatedProcessResult, for deviceId: String?) -> USBProbe {
         guard let failure = result.failureDescription else {
-            return usbmuxListReportsUSB(result, for: deviceId) ? .usb : .notListed
+            return usbmuxProbe(scan: JSONObjectArrayScanner.scan(result.stdout), for: deviceId)
         }
         let lastLine = result.stderr.split(whereSeparator: \.isNewline).last.map { String($0.prefix(300)) }
         return .failed("usbmux list " + failure + (lastLine.map { ": \($0)" } ?? ""))
@@ -408,12 +408,20 @@ extension TunneldManager {
     /// came first and ended the app (AUDIT-02). Every array of objects counts, so an empty array printed before the
     /// list does not hide it (PR 11 review).
     static func usbmuxListReportsUSB(_ result: BoundedSeparatedProcessResult, for deviceId: String?) -> Bool {
-        guard result.succeeded else { return false }
-        return JSONObjectArrayScanner.arrays(in: result.stdout).joined().contains { device in
+        usbmuxProbe(result, for: deviceId) == .usb
+    }
+
+    /// What a clean run's standard output says. Output that could not be read, or that holds no list at all, is a
+    /// failed check, never a phone that is not listed; an empty list is "not listed" (PR 11 review).
+    static func usbmuxProbe(scan: JSONObjectArrayScanner.Scan, for deviceId: String?) -> USBProbe {
+        guard scan.isComplete else { return .failed("usbmux list output could not be read") }
+        guard !scan.arrays.isEmpty else { return .failed("usbmux list printed no device list") }
+        let listed = scan.arrays.joined().contains { device in
             if let deviceId, (device["UniqueDeviceID"] as? String ?? device["Identifier"] as? String) != deviceId {
                 return false
             }
             return (device["ConnectionType"] as? String)?.caseInsensitiveCompare("USB") == .orderedSame
         }
+        return listed ? .usb : .notListed
     }
 }

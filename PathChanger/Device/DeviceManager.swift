@@ -1209,8 +1209,15 @@ class DeviceManager: ObservableObject {
     /// `[` candidate with string-aware bracket-depth matching, then lets
     /// `JSONSerialization` + the `[[String: Any]]` cast decide — malformed,
     /// truncated, or bracket-salad output degrades to nil, never a crash.
-    private static func parseJSONObjectArray(from output: String) -> [[String: Any]]? {
-        JSONObjectArrayScanner.first(in: output)
+    /// Every array counts, as in the USB check, so an empty array printed before
+    /// the list hides no phone and discovery and Start agree (PR 11 review).
+    static func parseJSONObjectArray(from output: String) -> [[String: Any]]? {
+        let scan = JSONObjectArrayScanner.scan(output)
+        if !scan.isComplete {
+            Logger.debug("Device list output could not be read to the end; using the lists before that", category: .device)
+        }
+        guard !scan.arrays.isEmpty else { return nil }
+        return Array(scan.arrays.joined())
     }
 
     private func parseDeviceListJSON(_ output: String, connectionType: ConnectionType) -> [Device] {

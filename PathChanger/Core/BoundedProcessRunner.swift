@@ -400,62 +400,144 @@ struct BoundedProcessRunner: Sendable {
 /// (F-14, AUDIT-02). A neutral home, so TunneldManager and DeviceManager share one parser without depending on
 /// each other (PR 11 review).
 enum JSONObjectArrayScanner {
+    /// The arrays of objects found, in order, and whether the whole output was read. A scan that ran out of its work
+    /// budget (`isComplete == false`) is unreadable output (PR 11 review).
+    struct Scan {
+        let arrays: [[[String: Any]]]
+        let isComplete: Bool
+    }
+
+    /// Steps of work allowed per byte of output, plus a fixed allowance: normal output needs about two per byte.
+    static let workPerByte = 8
+    static let workAllowance = 4096
+
     /// Every top-level `[...]` in `output` that parses as an array of objects, in order. A bracketed span that does
     /// not parse is searched again from just after its "[", so an array inside it is still found.
     static func arrays(in output: String) -> [[[String: Any]]] {
+        scan(output).arrays
+    }
+
+    /// Reads `output` in linear time (PR 11 review: every unclosed "[" used to rescan the rest of the output, so 1 MB
+    /// of brackets stalled the main actor). Each "[" is paired once and remembered; a span is parsed only when it
+    /// can be an array of objects; and all work is bounded by `workLimit`.
+    static func scan(_ output: String, workLimit: Int? = nil) -> Scan {
+        let bytes = Array(output.utf8)
+        var work = Work(remaining: workLimit ?? bytes.count * workPerByte + workAllowance)
+        var pairs = BracketPairs()
         var found: [[[String: Any]]] = []
-        scan(output) { found.append($0); return true }
-        return found
-    }
-
-    /// The first array of objects in `output`, or nil when there is none.
-    static func first(in output: String) -> [[String: Any]]? {
-        var first: [[String: Any]]?
-        scan(output) { first = $0; return false }
-        return first
-    }
-
-    /// Calls `visit` with each array of objects in order until it returns false.
-    private static func scan(_ output: String, _ visit: ([[String: Any]]) -> Bool) {
-        var searchStart = output.startIndex
-        while let openIndex = output[searchStart...].firstIndex(of: "[") {
-            if let closeIndex = matchingClose(in: output, from: openIndex),
-               let data = String(output[openIndex...closeIndex]).data(using: .utf8),
-               let array = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
-                guard visit(array) else { return }
-                searchStart = output.index(after: closeIndex)
-            } else {
-                searchStart = output.index(after: openIndex)
+        var index = 0
+        while index < bytes.count {
+            guard work.spend(1) else { return Scan(arrays: found, isComplete: false) }
+            guard bytes[index] == BracketPairs.open else {
+                index += 1
+                continue
             }
-        }
-    }
-
-    /// The "]" that closes the "[" at `open`, skipping brackets inside strings, or nil when it is never closed.
-    private static func matchingClose(in output: String, from open: String.Index) -> String.Index? {
-        var depth = 0
-        var inString = false
-        var escaped = false
-        var index = open
-        while index < output.endIndex {
-            let character = output[index]
-            if inString {
-                if escaped {
-                    escaped = false
-                } else if character == "\\" {
-                    escaped = true
-                } else if character == "\"" {
-                    inString = false
+            if !pairs.knows(index), !pairs.pair(bytes, from: index, work: &work) {
+                return Scan(arrays: found, isComplete: false)
+            }
+            if let close = pairs.close[index], opensObjectArray(bytes, at: index) {
+                guard work.spend(close - index + 1) else { return Scan(arrays: found, isComplete: false) }
+                if let array = try? JSONSerialization.jsonObject(with: Data(bytes[index...close])) as? [[String: Any]] {
+                    found.append(array)
+                    index = close + 1
+                    continue
                 }
-            } else if character == "\"" {
-                inString = true
-            } else if character == "[" {
-                depth += 1
-            } else if character == "]" {
-                depth -= 1
-                if depth == 0 { return index }
             }
-            index = output.index(after: index)
+            index += 1
         }
-        return nil
+        return Scan(arrays: found, isComplete: true)
+    }
+
+    /// Whether the "[" at `open` can start an array of objects: its next non-whitespace byte is "{" or "]".
+    /// Whitespace runs after different "[" never overlap, so these checks are linear in total.
+    private static func opensObjectArray(_ bytes: [UInt8], at open: Int) -> Bool {
+        var index = open + 1
+        while index < bytes.count {
+            switch bytes[index] {
+            case 0x20, 0x09, 0x0A, 0x0D:
+                index += 1
+            case UInt8(ascii: "{"), BracketPairs.close:
+                return true
+            default:
+                return false
+            }
+        }
+        return false
+    }
+
+    private struct Work {
+        var remaining: Int
+
+        mutating func spend(_ steps: Int) -> Bool {
+            remaining -= steps
+            return remaining >= 0
+        }
+    }
+
+    /// The "]" that closes each "[", read from that "[" as outside a string and skipping brackets inside strings.
+    /// Brackets are ASCII, and no byte of a multi-byte UTF-8 character is ASCII, so bytes are read directly.
+    private struct BracketPairs {
+        static let open = UInt8(ascii: "[")
+        static let close = UInt8(ascii: "]")
+        private(set) var close: [Int: Int] = [:]
+        private var unclosed = Set<Int>()
+
+        func knows(_ index: Int) -> Bool {
+            close[index] != nil || unclosed.contains(index)
+        }
+
+        /// Pairs the "[" at `start` and every "[" this read meets outside a string. Read from a "[" outside a string
+        /// the bytes after it read the same every time, so a "[" already paired is skipped to its "]", and one known
+        /// never to close means nothing opened before it closes either. Returns false when the work ran out.
+        mutating func pair(_ bytes: [UInt8], from start: Int, work: inout Work) -> Bool {
+            var stack = [start]
+            var strings = JSONStringReader()
+            var index = start + 1
+            while index < bytes.count {
+                guard work.spend(1) else { return false }
+                let byte = bytes[index]
+                if !strings.isStructural(byte) {
+                    index += 1
+                    continue
+                }
+                if byte == Self.open {
+                    if let known = close[index] {
+                        index = known + 1
+                        continue
+                    }
+                    if unclosed.contains(index) { break }
+                    stack.append(index)
+                } else if byte == Self.close {
+                    close[stack.removeLast()] = index
+                    if stack.isEmpty { return true }
+                }
+                index += 1
+            }
+            unclosed.formUnion(stack)
+            return true
+        }
+    }
+}
+
+/// Tracks JSON strings byte by byte for `JSONObjectArrayScanner`: a byte is structural when it is outside a string
+/// and is not a quote.
+private struct JSONStringReader {
+    private static let quote = UInt8(ascii: "\"")
+    private static let backslash = UInt8(ascii: "\\")
+    private var inString = false
+    private var escaped = false
+
+    mutating func isStructural(_ byte: UInt8) -> Bool {
+        if escaped {
+            escaped = false
+        } else if inString {
+            escaped = byte == Self.backslash
+            inString = byte != Self.quote
+        } else if byte == Self.quote {
+            inString = true
+        } else {
+            return true
+        }
+        return false
     }
 }
