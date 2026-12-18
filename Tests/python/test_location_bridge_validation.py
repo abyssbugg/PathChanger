@@ -292,7 +292,7 @@ class AFailedOwnershipRecordIsReconciled(unittest.TestCase):
         self.break_writes()
         self.execute(set_request())
         lb.json.dump = self.saved[1]
-        self.execute(status_request("other", udid="00008130-AAAAAAAAAAAAAAAA"))
+        self.execute(status_request("other", udid="00008130-1111111111111111"))
         self.assertEqual(self.sessions(), [])
         self.assertEqual(len(lb._unrecorded_location_results), 1)
         self.execute(status_request("p"))
