@@ -1226,6 +1226,7 @@ final class ManagedLocationHelperController {
             throw ControllerError.unsafeExistingSocket
         }
 
+        try ManagedRuntimeChangeGate.refuseIfChanging("Location helper launch") // again: the awaits above can span a rebuild's start
         let process = Process()
         process.executableURL = URL(fileURLWithPath: pythonPath)
         process.arguments = [
@@ -2841,12 +2842,11 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
         if let owner = helperController.activeConnectionOwner {
             throw PersistentBridgeError.helperInUseByAnotherPathChanger(owner)
         }
-        // An earlier launch recorded what this helper lists, so any Clear, Stop or Move of
-        // this launch supersedes it, including one that never reached the helper or came
-        // before the bridge first adopted it.
+        try ManagedRuntimeChangeGate.refuseIfChanging("Location helper replacement") // the helper and this view stay as they are
+        // Any Clear, Stop or Move of this launch supersedes what an earlier launch recorded,
+        // even one that never reached the helper or came before the bridge first adopted it.
         let stamp = ManagedLocationInheritanceStamp.initial
-        let current = try? helperController.currentRecord()
-        let record = current?.helperID == adopted.helperID ? current ?? adopted : adopted
+        let record = (try? helperController.currentRecord()).flatMap { $0.helperID == adopted.helperID ? $0 : nil } ?? adopted
         Logger.info(
             "[PersistentBridge] The location helper (PID \(record.pid)) was started by an earlier PathChanger and "
                 + LogRedaction.redactingDeviceIdentifiers(reason) + "; starting a new one under this app",

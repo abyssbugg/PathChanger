@@ -1361,6 +1361,7 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
 
     /// Restart tunnel
     func restartTunnel() async {
+        if let refusal = ManagedRuntimeChangeGate.refusal("Tunnel restart") { lastError = refusal; return } // the live tunnel stays up
         let deviceId = lastStartDeviceId ?? currentHelperConnection?.deviceId
         stopTunnel()
         _ = await helperStop?.task.value

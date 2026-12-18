@@ -25,6 +25,9 @@ class DependencyValidator: ObservableObject {
     private var progressObserver: (@MainActor (String) -> Void)?
     private let checkOverride: (() async -> [ValidationError])?
     private let rebuildOverride: (() async throws -> String)?
+    /// The check running now: a second caller shares it, and a runtime change waits for it so
+    /// its result cannot land on the change's (PR 24 review round 2).
+    private var validationInFlight: Task<Void, Never>?
 
     enum ValidationStatus {
         case pending
@@ -56,16 +59,6 @@ class DependencyValidator: ObservableObject {
     init(check: @escaping () async -> [ValidationError], rebuild: @escaping () async throws -> String) {
         checkOverride = check
         rebuildOverride = rebuild
-    }
-
-    /// Run complete dependency validation. Ignored while an install runs (AUD2-4): the install
-    /// rechecks when it finishes, and a second check would race it.
-    func validateAll() async {
-        guard !isChangingRuntime else {
-            Logger.info("Dependency validation skipped: the runtime is being installed or rebuilt", category: .device)
-            return
-        }
-        await runValidation()
     }
 
     private func runValidation() async {
@@ -252,6 +245,8 @@ class DependencyValidator: ObservableObject {
             isChangingRuntime = false
             progressObserver = nil
         }
+        // A check that began before this change finishes before anything is staged or promoted.
+        await validationInFlight?.value
         validationStatus = .installing
         reportProgress("Preparing the managed location runtime…")
 
@@ -566,6 +561,22 @@ class DependencyValidator: ObservableObject {
     }
 }
 
+extension DependencyValidator {
+    /// Run complete dependency validation. Ignored while an install runs (AUD2-4): the install
+    /// rechecks when it finishes, and a second check would race it. A second caller shares
+    /// the check already running (PR 24 review round 2).
+    func validateAll() async {
+        guard !isChangingRuntime else {
+            Logger.info("Dependency validation skipped: the runtime is being installed or rebuilt", category: .device)
+            return
+        }
+        let check = validationInFlight ?? Task { await runValidation() }
+        validationInFlight = check
+        await check.value
+        if validationInFlight == check { validationInFlight = nil }
+    }
+}
+
 /// PR 18 review (owner 2026-12-18): while the managed runtime is installed or rebuilt, no tunnel
 /// or location session starts, because each would launch the location helper from (or hash) a
 /// managed Python that is being replaced. Refused, not queued: a rebuild can take minutes.
@@ -575,9 +586,22 @@ enum ManagedRuntimeChangeGate {
     /// The validator whose change the gate reads; tests install their own.
     static var validator: () -> DependencyValidator = { .shared }
 
+    /// True while the runtime is installed or rebuilt (not logged).
+    static var isChanging: Bool { validator().isChangingRuntime }
+
+    /// PR 24 review round 2: an automatic location burst waits here for a runtime change to end
+    /// instead of being refused (and spent) or reapplying through a helper whose runtime is
+    /// replaced. False when the waiting task was cancelled.
+    static func waitUntilUnchanged(sleeper: any RecoverySleeping) async -> Bool {
+        while isChanging, !Task.isCancelled {
+            try? await sleeper.sleep(seconds: TunnelAutoReconnector.runtimeChangeRecheckSeconds)
+        }
+        return !Task.isCancelled
+    }
+
     /// The refusal while the runtime changes (logged with what it refused), nil otherwise.
     static func refusal(_ action: String) -> String? {
-        guard validator().isChangingRuntime else { return nil }
+        guard isChanging else { return nil }
         Logger.info("\(action) refused: the managed location runtime is being installed or rebuilt", category: .device)
         return refusalMessage
     }

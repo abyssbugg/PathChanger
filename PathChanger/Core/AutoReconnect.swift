@@ -347,6 +347,8 @@ enum TunnelAutoReconnectPolicy {
         var secondsSinceLoss: TimeInterval = 0
         /// Attempts made in this budget, successful or not.
         var attemptsSinceLoss = 0
+        /// A runtime rebuild would refuse the start: wait for it without spending an attempt.
+        var isRuntimeChanging = false
     }
 
     enum Refusal: Equatable {
@@ -385,6 +387,10 @@ enum TunnelAutoReconnectPolicy {
         if let limit = exhaustedLimit(inputs) { return .stop(.budgetExhausted(limit)) }
         // No wait outlasts the budget: the 30 minutes end even with no wake.
         let remaining = maximumDuration - max(inputs.secondsSinceLoss, 0)
+        // PR 24 review round 2: the attempt counts and the follow-up flags stay as they are.
+        if inputs.isRuntimeChanging {
+            return .busy(seconds: min(TunnelAutoReconnector.runtimeChangeRecheckSeconds, remaining))
+        }
         switch inputs.tunnel {
         case .starting, .stopping:
             return .busy(seconds: min(busyRecheck, remaining))
@@ -445,6 +451,8 @@ struct TunnelAutoReconnectEnvironment {
 /// the helper's unprivileged connection and never elevates.
 @MainActor
 final class TunnelAutoReconnector: ObservableObject {
+    /// How often a reconnect held by a runtime rebuild looks again (PR 24 review round 2).
+    static let runtimeChangeRecheckSeconds: TimeInterval = 5
     /// True from the loss until the tunnel is live again or the reconnect stops.
     @Published private(set) var isReconnecting = false
     /// The last failed attempt's error, shown under the Reconnecting notice; nil before
@@ -655,7 +663,8 @@ final class TunnelAutoReconnector: ObservableObject {
             failedAttempts: failedAttempts,
             followUpDue: followUpRequested && !isAttempting,
             secondsSinceLoss: budgetStartedAt.map { environment.now().timeIntervalSince($0) } ?? 0,
-            attemptsSinceLoss: budgetAttempts
+            attemptsSinceLoss: budgetAttempts,
+            isRuntimeChanging: ManagedRuntimeChangeGate.isChanging
         )
     }
 

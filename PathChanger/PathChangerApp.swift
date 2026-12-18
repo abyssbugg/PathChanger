@@ -4111,7 +4111,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
                     guard spacingEnd != .cancelled else { return }
                 }
             }
-            guard !Task.isCancelled else { return }
+            guard await ManagedRuntimeChangeGate.waitUntilUnchanged(sleeper: automaticReconnect.sleeper) else { return }
             if automaticReconnectBudgetExhausted() { return }
             let decision = automaticReconnectDecision()
             guard case .wait(let current) = decision, current == deviceID else {
