@@ -87,25 +87,43 @@ enum DiagnosticsRebuildPolicy {
     }
 }
 
-/// Runs the staged managed-runtime rebuild from Diagnostics without flipping the main window
-/// into the blocking repair screen if an optional lock-drift rebuild fails (PR #18 review).
+/// Runs the staged managed-runtime rebuild from Diagnostics via shared `@MainActor`
+/// state so progress, errors, and single-flight re-entrancy survive sheet lifecycles,
+/// without flipping the main window into the blocking repair screen if an optional
+/// lock-drift rebuild fails (PR #18 review).
 @MainActor
-enum DiagnosticsRuntimeRebuilder {
+final class DiagnosticsRuntimeRebuilder: ObservableObject {
+    static let shared = DiagnosticsRuntimeRebuilder()
+
     struct Outcome: Equatable {
         let succeeded: Bool
         let errorMessage: String?
     }
 
-    static func rebuild(
+    @Published private(set) var isRebuilding = false
+    @Published private(set) var progressMessage = ""
+    @Published private(set) var errorMessage: String?
+    @Published private(set) var completedRebuildCount = 0
+
+    init() {}
+
+    @discardableResult
+    func rebuild(
         validator: DependencyValidator,
-        onProgress: @escaping @MainActor (String) -> Void,
         performRebuild: (@MainActor (@escaping @MainActor (String) -> Void) async throws -> String)? = nil
-    ) async -> Outcome {
-        onProgress("Preparing the managed location runtime…")
+    ) async -> Outcome? {
+        guard !isRebuilding, validator.validationStatus != .installing else { return nil }
+        isRebuilding = true
+        errorMessage = nil
+        progressMessage = "Preparing the managed location runtime…"
+        defer { isRebuilding = false }
+
         do {
             let output: String
             if let performRebuild {
-                output = try await performRebuild(onProgress)
+                output = try await performRebuild { [weak self] message in
+                    self?.progressMessage = message
+                }
             } else {
                 let bootstrapPython = try DependencyValidator.selectBootstrapPython(
                     PythonPathResolver.bootstrapPythonCandidates,
@@ -121,14 +139,18 @@ enum DiagnosticsRuntimeRebuilder {
                             arguments: arguments
                         )
                     },
-                    progress: { message in
-                        Task { @MainActor in onProgress(message) }
+                    progress: { [weak self] message in
+                        Task { @MainActor [weak self] in
+                            self?.progressMessage = message
+                        }
                     }
                 )
             }
             Logger.info("Diagnostics managed runtime rebuild finished:\n\(output.suffix(500))", category: .device)
-            onProgress("Install finished. Rechecking…")
+            progressMessage = "Install finished. Rechecking…"
             await validator.validateAll()
+            progressMessage = ""
+            completedRebuildCount += 1
             return Outcome(succeeded: true, errorMessage: nil)
         } catch {
             Logger.error("Diagnostics managed runtime rebuild failed: \(error.localizedDescription)", category: .device)
@@ -136,7 +158,10 @@ enum DiagnosticsRuntimeRebuilder {
             // runtime still works, validateAll() keeps showsRepairView == false instead of
             // locking the user out of the main UI.
             await validator.validateAll()
-            return Outcome(succeeded: false, errorMessage: "Install failed: \(error.localizedDescription)")
+            let failureMessage = "Install failed: \(error.localizedDescription)"
+            errorMessage = failureMessage
+            completedRebuildCount += 1
+            return Outcome(succeeded: false, errorMessage: failureMessage)
         }
     }
 }
@@ -147,12 +172,10 @@ struct DiagnosticsView: View {
     /// The one tunnel owner; read only, for the endpoint lines and active-session guard.
     @ObservedObject var tunnel: TunneldManager = .shared
     @ObservedObject var dependencyValidator: DependencyValidator = .shared
+    @ObservedObject var rebuilder: DiagnosticsRuntimeRebuilder = .shared
 
     @State private var results: [DiagnosticResult] = []
     @State private var isRunning = false
-    @State private var isRebuildingRuntime = false
-    @State private var rebuildProgress = ""
-    @State private var rebuildErrorMessage: String?
     /// Bumped by Run Diagnostics; the run is the `.task(id:)` for it, which SwiftUI
     /// cancels when the sheet closes (review 2026-11-03 issue 6).
     @State private var diagnosticsRun = 0
@@ -161,7 +184,7 @@ struct DiagnosticsView: View {
     @State private var showExportSuccess = false
 
     private var isAnyInstallActive: Bool {
-        isRebuildingRuntime || dependencyValidator.validationStatus == .installing
+        rebuilder.isRebuilding || dependencyValidator.validationStatus == .installing
     }
 
     private var isSessionActiveForRebuild: Bool {
@@ -296,6 +319,9 @@ struct DiagnosticsView: View {
             guard diagnosticsRun > 0 else { return }
             await runDiagnostics()
         }
+        .onChange(of: rebuilder.completedRebuildCount) { _, _ in
+            diagnosticsRun += 1
+        }
         .alert("Logs Exported", isPresented: $showExportSuccess) {
             Button("Show in Finder") {
                 if let url = exportedLogURL {
@@ -384,8 +410,9 @@ struct DiagnosticsView: View {
                 .help(rebuildDisabledReason ?? "Rebuild the managed Python 3.13 runtime from the bundled tested lock")
                 .accessibilityIdentifier("diagnostics.installPymobiledevice3")
 
-                if isAnyInstallActive, !rebuildProgress.isEmpty {
-                    Text(rebuildProgress)
+                let activeProgress = rebuilder.progressMessage.isEmpty ? dependencyValidator.installProgress : rebuilder.progressMessage
+                if isAnyInstallActive, !activeProgress.isEmpty {
+                    Text(activeProgress)
                         .font(.caption2)
                         .foregroundColor(.secondary)
                         .lineLimit(2)
@@ -396,7 +423,7 @@ struct DiagnosticsView: View {
                 }
             }
 
-            if let errorMessage = rebuildErrorMessage {
+            if let errorMessage = rebuilder.errorMessage {
                 Text(errorMessage)
                     .font(.caption)
                     .foregroundColor(Organic.statusRed)
@@ -415,20 +442,7 @@ struct DiagnosticsView: View {
     @MainActor
     func rebuildRuntimeFromTestedLock() async {
         guard rebuildDisabledReason == nil else { return }
-        isRebuildingRuntime = true
-        rebuildErrorMessage = nil
-        defer { isRebuildingRuntime = false }
-        let outcome = await DiagnosticsRuntimeRebuilder.rebuild(
-            validator: dependencyValidator,
-            onProgress: { message in
-                rebuildProgress = message
-            }
-        )
-        rebuildErrorMessage = outcome.errorMessage
-        if outcome.succeeded {
-            rebuildProgress = ""
-        }
-        diagnosticsRun += 1
+        _ = await rebuilder.rebuild(validator: dependencyValidator)
     }
 }
 
@@ -469,6 +483,12 @@ struct DiagnosticResultRow: View {
 struct DiagnosticsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject var appState: AppState
+    @ObservedObject var rebuilder: DiagnosticsRuntimeRebuilder = .shared
+    @ObservedObject var dependencyValidator: DependencyValidator = .shared
+
+    private var isAnyInstallActive: Bool {
+        rebuilder.isRebuilding || dependencyValidator.validationStatus == .installing
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -484,6 +504,12 @@ struct DiagnosticsSheet: View {
                 }
                 .buttonStyle(.plain)
                 .keyboardShortcut(.escape)
+                .disabled(isAnyInstallActive)
+                .help(
+                    isAnyInstallActive
+                        ? "Wait for the managed runtime rebuild to finish before closing Diagnostics"
+                        : "Close Diagnostics"
+                )
             }
             .padding(.horizontal)
             .padding(.top, 12)
@@ -492,6 +518,7 @@ struct DiagnosticsSheet: View {
                 .environmentObject(appState)
         }
         .frame(minWidth: 600, minHeight: 500)
+        .interactiveDismissDisabled(isAnyInstallActive)
     }
 }
 

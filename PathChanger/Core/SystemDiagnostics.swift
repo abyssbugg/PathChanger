@@ -495,45 +495,82 @@ struct SystemDiagnostics {
     }
 
     /// The device identifiers in `usbmux list --simple` stdout (a JSON array of strings).
-    /// Single-pass O(n) bracket matching avoids quadratic work on malformed runs of `[`,
-    /// and prefers the last valid JSON string array so leading warning arrays never mask
-    /// the real device list (AUDIT-17 / PR #18 review). Nil when none parses.
+    /// Scans flat JSON string arrays starting independently at each `[`, so prior unpaired
+    /// quotes cannot mask the device list and nested non-string arrays are rejected before
+    /// copying or decoding (strictly O(n) time and bytes copied). Prefers the last valid
+    /// JSON string array so leading warning arrays never mask the real device list.
     nonisolated static func usbmuxIdentifiers(_ output: String) -> [String]? {
-        let chars = Array(output)
-        var openStack: [Int] = []
-        var candidateRanges: [ClosedRange<Int>] = []
-        var inString = false
-        var escaped = false
+        let bytes = Array(output.utf8)
+        let decoder = JSONDecoder()
+        var lastMatch: [String]?
+        var idx = 0
 
-        for idx in chars.indices {
-            let character = chars[idx]
-            if inString {
-                if escaped {
-                    escaped = false
-                } else if character == "\\" {
-                    escaped = true
-                } else if character == "\"" {
-                    inString = false
-                }
+        while idx < bytes.count {
+            if bytes[idx] == 0x5B, // '['
+               let end = scanJSONStringArray(in: bytes, from: idx),
+               let items = try? decoder.decode([String].self, from: Data(bytes[idx...end])) {
+                lastMatch = items
+                idx = end + 1
                 continue
             }
-            if character == "\"" {
-                inString = true
-            } else if character == "[" {
-                openStack.append(idx)
-            } else if character == "]", let start = openStack.popLast() {
-                candidateRanges.append(start...idx)
-            }
+            idx += 1
         }
+        return lastMatch
+    }
 
-        for range in candidateRanges.reversed() {
-            let slice = String(chars[range])
-            if let items = try? JSONSerialization.jsonObject(with: Data(slice.utf8)) as? [Any],
-               items.allSatisfy({ $0 is String }) {
-                return items.compactMap { $0 as? String }
+    /// Recognizes the exact byte span of a flat JSON array of strings starting at `start`
+    /// (`bytes[start] == '['`) without copying. Rejects nested `[` and non-string items
+    /// immediately; returns the closing `']'` index on match, or `nil` otherwise.
+    private nonisolated static func scanJSONStringArray(in bytes: [UInt8], from start: Int) -> Int? {
+        let count = bytes.count
+        var pos = skipJSONWhitespace(in: bytes, from: start + 1)
+        guard pos < count else { return nil }
+        if bytes[pos] == 0x5D { return pos } // ']'
+
+        while pos < count {
+            guard let afterString = scanJSONString(in: bytes, from: pos) else { return nil }
+            pos = skipJSONWhitespace(in: bytes, from: afterString)
+            guard pos < count else { return nil }
+            if bytes[pos] == 0x5D { return pos } // ']'
+            guard bytes[pos] == 0x2C else { return nil } // ','
+            pos = skipJSONWhitespace(in: bytes, from: pos + 1)
+        }
+        return nil
+    }
+
+    /// Scans one JSON string literal starting at `bytes[start] == '"'` and returns the index
+    /// immediately after its closing `'"'`, or `nil` if unclosed or containing raw controls.
+    private nonisolated static func scanJSONString(in bytes: [UInt8], from start: Int) -> Int? {
+        let count = bytes.count
+        guard start < count, bytes[start] == 0x22 else { return nil } // '"'
+        var pos = start + 1
+        while pos < count {
+            let byte = bytes[pos]
+            if byte == 0x5C { // '\'
+                guard pos + 1 < count, bytes[pos + 1] >= 0x20 else { return nil }
+                pos += 2
+            } else if byte == 0x22 { // '"'
+                return pos + 1
+            } else if byte < 0x20 { // unescaped control character invalid in JSON string
+                return nil
+            } else {
+                pos += 1
             }
         }
         return nil
+    }
+
+    private nonisolated static func skipJSONWhitespace(in bytes: [UInt8], from start: Int) -> Int {
+        var pos = start
+        while pos < bytes.count {
+            let byte = bytes[pos]
+            if byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D {
+                pos += 1
+            } else {
+                break
+            }
+        }
+        return pos
     }
 }
 
