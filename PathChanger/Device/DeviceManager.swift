@@ -1130,6 +1130,10 @@ class DeviceManager: ObservableObject {
             ])
 
             applyUsbmuxTransportObservation(output)
+            if let failure = Self.usbDiscoveryReadFailure(output) {
+                Logger.error(failure, category: .device)
+                return DiscoveryAttempt(devices: [], errorMessage: failure)
+            }
             let baseDevices = parseDeviceListJSON(output, connectionType: ConnectionType.usb)
 
             // For each USB device, fetch detailed lockdown info to get DeviceName
@@ -1202,22 +1206,25 @@ class DeviceManager: ObservableObject {
         }
     }
 
-    /// F-14: extract and parse the first balanced JSON array of objects in noisy
-    /// subprocess stdout. The old first-`[`/last-`]` slice trapped whenever a `]`
-    /// appeared before the `[` (stderr merged into the same string) and silently
-    /// grabbed the wrong span when log prefixes contained brackets. This scans each
-    /// `[` candidate with string-aware bracket-depth matching, then lets
-    /// `JSONSerialization` + the `[[String: Any]]` cast decide — malformed,
-    /// truncated, or bracket-salad output degrades to nil, never a crash.
-    /// Every array counts, as in the USB check, so an empty array printed before
-    /// the list hides no phone and discovery and Start agree (PR 11 review).
+    /// F-14: every JSON array of objects in noisy subprocess stdout, read by the shared
+    /// `JSONObjectArrayScanner` (string-aware bracket matching under one work budget, so
+    /// a `]` before the `[`, bracketed log prefixes or a bracket flood never trap or
+    /// stall). Every array counts, as in the USB check, so an empty array printed before
+    /// the list hides no phone (PR 11 review). Output the scan could not read to the end
+    /// is nil like malformed output, never the lists before the cutoff: a partial list
+    /// could drop a phone listed later (PR 11 review round 3).
     static func parseJSONObjectArray(from output: String) -> [[String: Any]]? {
         let scan = JSONObjectArrayScanner.scan(output)
-        if !scan.isComplete {
-            Logger.debug("Device list output could not be read to the end; using the lists before that", category: .device)
-        }
-        guard !scan.arrays.isEmpty else { return nil }
+        guard scan.isComplete, !scan.arrays.isEmpty else { return nil }
         return Array(scan.arrays.joined())
+    }
+
+    /// Discovery reads usbmux output as Start's USB check does (PR 11 review round 3):
+    /// output the scan could not read to the end is a failed read, which keeps the phones
+    /// discovery knows, not a list without the phones after the cutoff.
+    static func usbDiscoveryReadFailure(_ output: String) -> String? {
+        JSONObjectArrayScanner.scan(output).isComplete
+            ? nil : "usbmux discovery failed: the device list output could not be read to the end"
     }
 
     private func parseDeviceListJSON(_ output: String, connectionType: ConnectionType) -> [Device] {
