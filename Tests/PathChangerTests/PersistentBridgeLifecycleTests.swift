@@ -588,7 +588,11 @@ final class RuntimeRebuildGuardRound2Tests: XCTestCase {
         try await waitFor { await sleeper.pendingCount() == 1 }
         clock.now += 3
         reconnector.noteVisibleDevices([udid])
-        try await waitFor { await sleeper.recordedRequests().count == 2 && sleeper.pendingCount() == 1 }
+        try await waitFor {
+            let requests = await sleeper.recordedRequests().count
+            let pending = await sleeper.pendingCount()
+            return requests == 2 && pending == 1
+        }
         let deferral = await sleeper.recordedRequests().last
         XCTAssertEqual(deferral, TunnelAutoReconnector.runtimeChangeRecheckSeconds)
         XCTAssertTrue(tunnel.automaticStarts.isEmpty, "an attempt ran during the rebuild")
