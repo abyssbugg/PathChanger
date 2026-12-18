@@ -4,8 +4,8 @@ PathChanger has three automated test gates. They differ in build configuration a
 
 | Gate | Where | Configuration | Managed Python runtime | Proves |
 |---|---|---|---|---|
-| CI "Build (Debug)" / "Build (Release)" (`build` job; CircleCI `build-test`) | GitHub, xcode-27 (Xcode 27.2); CircleCI, Xcode 27.2 | SwiftPM `swift build -c debug` and `-c release` only (A1: no `swift test`, which runs outside the app host) | Not used | The package compiles in Debug and Release. It runs no tests; the scheme gate does. |
-| CI "Scheme Gate (ReleaseTesting)" (`scheme-gate` job) | GitHub, xcode-27 (Xcode 27.2) | Xcode scheme test action, `ReleaseTesting` (`xcodebuild test`, ad-hoc signed) | Absent: managed-runtime tests skip | The committed `PathChanger.xcodeproj` (checked against `project.yml` first, never regenerated in CI) builds and its app-hosted suite passes under the release-derived `ReleaseTesting` configuration, with whole-module optimisation. |
+| CI "Build (Debug)" / "Build (Release)" (CircleCI `build-test` job) | CircleCI, Xcode 27.2 (Apple Silicon) | SwiftPM `swift build -c debug` and `-c release` only (A1: no `swift test`, which runs outside the app host) | Not used | The package compiles in Debug and Release. It runs no tests; the scheme gate does. |
+| CI "Scheme Gate (ReleaseTesting)" (CircleCI `scheme-gate` job, step "Test Scheme (ReleaseTesting)") | CircleCI, Xcode 27.2 (Apple Silicon) | Xcode scheme test action, `ReleaseTesting` (`xcodebuild test`, ad-hoc signed) | Absent: managed-runtime tests skip | The committed `PathChanger.xcodeproj` (checked against `project.yml` first, never regenerated in CI) builds and its app-hosted suite passes under the release-derived `ReleaseTesting` configuration, with whole-module optimisation. |
 | Local FlowDeck gate | Owner's Mac | Xcode scheme test action, `ReleaseTesting` (`flowdeck test`, through the test lock) | Present: `PATHCHANGER_MANAGED_RUNTIME_PRESENT=1` | Everything the scheme gate proves, plus the 71 managed-runtime tests (the real `scripts/location_bridge.py` and the managed runtime's Python), with no device. |
 
 What none of them proves:
@@ -16,4 +16,4 @@ What none of them proves:
 
 Environment for the scheme gate: `xcodebuild` passes only `TEST_RUNNER_`-prefixed variables to the test host, so the job sets every opt-in both plainly and with the prefix, all to `0`. `scripts/test_ci_scheme_gate.py` checks this statically, along with the configuration and the committed-project rule.
 
-The scheme gate uses `xcodebuild` inside the workflow by owner decision (2026-12-01), because FlowDeck is not available on GitHub runners. Agents on the owner's Mac still use FlowDeck only (`AGENTS.md` decision 7). The scheme gate stays a non-required check until its first run passes on GitHub; the owner then makes it required.
+The scheme gate uses `xcodebuild` inside the CI configuration by owner decision (2026-12-01), because FlowDeck is not available on CI runners. Agents on the owner's Mac still use FlowDeck only (`AGENTS.md` decision 7). CircleCI is the only development CI (owner decision 2026-12-15); its five jobs, including the scheme gate, are required checks on `main`. The GitHub release workflows still run on the GitHub `xcode-27` runner with Xcode 27.2 pinned.
