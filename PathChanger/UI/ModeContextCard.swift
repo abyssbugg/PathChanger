@@ -206,7 +206,7 @@ struct ModeContextCard: View {
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .help("Close")
+            .help(L10n.Action.close)
             .accessibilityLabel(L10n.Accessibility.closeModeCard(mode.cardTitle))
         }
         .padding(.horizontal, Self.gutter)
