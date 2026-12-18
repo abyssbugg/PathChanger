@@ -208,3 +208,295 @@ final class ConnectionInterruptionTests: XCTestCase {
     }
 
 }
+
+// MARK: - AUDIT-11: the tunnel reconnect has a total budget
+
+private final class BudgetTestDeviceManager: DeviceManager {
+    override func refreshDevices() async {}
+}
+
+private final class BudgetTestManagedSessionSource: ManagedLocationSessionSource {
+    var adoptedHelperID: UUID? { nil }
+    var adoptedHelperSessions: [ManagedLocationHelperSession] { [] }
+    var hasRecordedHeldSessions: Bool { false }
+    var isHelperRunning: Bool { true }
+    func deviceConnectionStatus(_ deviceId: String, transport: LocationTransport) async -> HelperConnectionStatus {
+        .notConnected("test")
+    }
+    func start() async throws {}
+    func refreshAdoptedHelperSessions() async throws {}
+    func shutdownHelper() async throws {}
+    func clearLocationOverDeviceConnection(_ deviceId: String, transport: LocationTransport, sessionGeneration: UInt64?) async throws {}
+    func disconnectDevice(_ deviceId: String, transport: LocationTransport) async -> Bool { true }
+}
+
+private final class BudgetTestQuitController: TunnelQuitControlling {
+    func stopTunnelForQuit() async -> TunnelQuitStopResult { .stopped }
+    func retainTunnelForPreservedLocation() {}
+    func pendingHelperStop(for deviceId: String) -> Task<Bool, Never>? { nil }
+    func resumeLocationCommands(for deviceId: String) {}
+}
+
+private struct BudgetWaitTimeout: Error {}
+
+/// Audit 3 AUDIT-11: `TunnelAutoReconnectPolicy` capped the delay at 30 s but never the
+/// attempts or the time, so a phone that never came back was retried forever. Like the
+/// location recovery budget (PRODUCT_REQUIREMENTS 7.4) it now stops after 30 minutes from
+/// the loss or a bounded number of attempts, says so, and only an explicit user action, or
+/// a minute of stable operation, starts a new budget.
+@MainActor
+final class TunnelReconnectBudgetTests: XCTestCase {
+    private typealias Policy = TunnelAutoReconnectPolicy
+    private let udid = "00008130-0011223344556677"
+
+    private func waitUntil(_ what: String, _ condition: @MainActor () async -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(10)
+        while !(await condition()) {
+            if Date() > deadline {
+                XCTFail("Timed out waiting for: \(what)")
+                throw BudgetWaitTimeout()
+            }
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+    }
+
+    private func inputs(
+        stopped: Bool = false, tunnel: TunnelState = .error("Health check failed"),
+        since: TimeInterval = 0, failures: Int = 0, sinceLoss: TimeInterval = 0, attempts: Int = 0
+    ) -> Policy.Inputs {
+        Policy.Inputs(isEnabled: true, mode: .wifi, isStoppedByUser: stopped, tunnel: tunnel, deviceID: udid,
+                      phoneBecameVisible: false, secondsSinceLastTry: since, failedAttempts: failures,
+                      secondsSinceLoss: sinceLoss, attemptsSinceLoss: attempts)
+    }
+
+    private struct Rig {
+        let reconnector: TunnelAutoReconnector
+        let sleeper: ControlledReconnectSleeper
+        let clock: ReconnectTestClock
+    }
+
+    private func makeReconnector(_ tunnel: FakeReconnectTunnel) -> Rig {
+        let sleeper = ControlledReconnectSleeper()
+        let clock = ReconnectTestClock()
+        let reconnector = TunnelAutoReconnector(environment: TunnelAutoReconnectEnvironment(
+            isEnabled: true, tunnel: tunnel, sleeper: sleeper, now: { clock.now }
+        ))
+        addTeardownBlock { @MainActor in reconnector.cancel() }
+        return Rig(reconnector: reconnector, sleeper: sleeper, clock: clock)
+    }
+
+    private func loseTunnel(_ tunnel: FakeReconnectTunnel) {
+        tunnel.state = .running
+        tunnel.state = .error("Health check failed")
+    }
+
+    /// Loses the tunnel and lets the 30 minutes pass at the first wait.
+    private func exhaustByTime(
+        _ tunnel: FakeReconnectTunnel, _ reconnector: TunnelAutoReconnector,
+        _ sleeper: ControlledReconnectSleeper, _ clock: ReconnectTestClock
+    ) async throws {
+        loseTunnel(tunnel)
+        try await waitUntil("the first wait") { await sleeper.pendingCount() == 1 }
+        clock.now += Policy.maximumDuration
+        await sleeper.releaseOldest()
+        try await waitUntil("the budget ran out") { reconnector.exhaustedLimit == .duration }
+    }
+
+    func testThePolicyStopsAtTheBudgetAndNeverWaitsPastIt() {
+        let limit = Policy.maximumDuration
+        XCTAssertEqual(limit, AutoReconnectBudget.maxDuration, "the same 30 minutes as the location recovery")
+        XCTAssertEqual(Policy.evaluate(inputs(sinceLoss: limit)), .stop(.budgetExhausted(.duration)))
+        XCTAssertEqual(Policy.evaluate(inputs(attempts: Policy.maximumAttempts)), .stop(.budgetExhausted(.attempts)))
+        XCTAssertEqual(Policy.evaluate(inputs(since: 5, attempts: Policy.maximumAttempts - 1)), .attempt(deviceID: udid))
+        XCTAssertEqual(Policy.evaluate(inputs(since: 0, failures: 9, sinceLoss: limit - 3)), .wait(seconds: 3),
+                       "the last wait ends with the budget")
+        XCTAssertEqual(Policy.evaluate(inputs(since: 30, failures: 9, sinceLoss: limit - 3)), .attempt(deviceID: udid))
+        XCTAssertEqual(Policy.evaluate(inputs(tunnel: .running, sinceLoss: limit)), .stop(.connected))
+        XCTAssertEqual(Policy.evaluate(inputs(stopped: true, sinceLoss: limit)), .stop(.stoppedByUser))
+        // PR 16 review: the budget ends the wait for a Start in flight too (ending it starts nothing).
+        XCTAssertEqual(Policy.evaluate(inputs(tunnel: .starting, sinceLoss: limit)), .stop(.budgetExhausted(.duration)))
+        XCTAssertEqual(Policy.evaluate(inputs(tunnel: .stopping, attempts: Policy.maximumAttempts)),
+                       .stop(.budgetExhausted(.attempts)))
+        XCTAssertEqual(Policy.evaluate(inputs(tunnel: .starting, sinceLoss: limit - 60)), .busy(seconds: Policy.busyRecheck),
+                       "within the budget a Start in flight is never overlapped")
+        // PR 16 review (round 2): the busy recheck never waits past the budget either.
+        XCTAssertEqual(Policy.evaluate(inputs(tunnel: .starting, sinceLoss: limit - 1)), .busy(seconds: 1),
+                       "the last busy recheck ends with the budget")
+    }
+
+    /// PR 16 review: a Start that stays in flight past the budget ends the reconnect, with the notice.
+    func testAStartStuckPastTheBudgetEndsTheReconnectWithTheNotice() async throws {
+        let tunnel = FakeReconnectTunnel()
+        let rig = makeReconnector(tunnel)
+        let reconnector = rig.reconnector, sleeper = rig.sleeper, clock = rig.clock
+        loseTunnel(tunnel)
+        try await waitUntil("the first wait") { await sleeper.pendingCount() == 1 }
+        tunnel.state = .starting // a Start the reconnect did not make, still in flight
+        try await waitUntil("the busy recheck") {
+            let requests = await sleeper.recordedRequests(), pending = await sleeper.pendingCount()
+            // The first wait, then the busy recheck (both 5 s, so count them).
+            return requests.count == 2 && requests.last == Policy.busyRecheck && pending == 1
+        }
+        clock.now += Policy.maximumDuration
+        await sleeper.releaseOldest()
+        try await waitUntil("the budget ran out") { reconnector.exhaustedLimit == .duration }
+        XCTAssertFalse(reconnector.isReconnecting)
+    }
+
+    /// PR 16 review (round 2): a busy recheck just before the limit waits only what is left.
+    func testTheLastBusyRecheckEndsWithTheBudget() async throws {
+        let tunnel = FakeReconnectTunnel()
+        let rig = makeReconnector(tunnel)
+        let reconnector = rig.reconnector, sleeper = rig.sleeper, clock = rig.clock
+        let lostAt = clock.now
+        loseTunnel(tunnel)
+        try await waitUntil("the first wait") { await sleeper.pendingCount() == 1 }
+        tunnel.state = .starting // a Start the reconnect did not make, still in flight
+        clock.now += Policy.maximumDuration - 2
+        await sleeper.releaseOldest()
+        try await waitUntil("the busy recheck") {
+            let requests = await sleeper.recordedRequests(), pending = await sleeper.pendingCount()
+            return requests.count == 2 && pending == 1
+        }
+        let busyWait = await sleeper.recordedRequests().last
+        XCTAssertEqual(busyWait, 2, "the busy recheck is capped to the 2 s left in the budget")
+        clock.now += 2
+        await sleeper.releaseOldest()
+        try await waitUntil("the budget ran out") { reconnector.exhaustedLimit == .duration }
+        XCTAssertEqual(clock.now.timeIntervalSince(lostAt), Policy.maximumDuration, "the notice comes at the limit")
+        XCTAssertFalse(reconnector.isReconnecting)
+    }
+
+    func testAPhoneThatNeverReturnsStopsAfterThirtyMinutes() async throws {
+        let tunnel = FakeReconnectTunnel() // every attempt fails
+        let rig = makeReconnector(tunnel)
+        let reconnector = rig.reconnector, sleeper = rig.sleeper, clock = rig.clock
+        let lostAt = clock.now
+        loseTunnel(tunnel)
+        for _ in 0..<400 {
+            try await waitUntil("the next wait or the stop") {
+                await sleeper.pendingCount() == 1 || !reconnector.isReconnecting
+            }
+            guard reconnector.isReconnecting else { break }
+            clock.now += await sleeper.recordedRequests().last ?? 0
+            await sleeper.releaseOldest()
+        }
+
+        XCTAssertFalse(reconnector.isReconnecting)
+        XCTAssertEqual(reconnector.exhaustedLimit, .duration)
+        XCTAssertEqual(clock.now.timeIntervalSince(lostAt), Policy.maximumDuration, "no wait outlasts the budget")
+        XCTAssertEqual(tunnel.automaticStarts.count, 61, "5, 10 and 20 s, then every 30 s until 30 minutes")
+        let pending = await sleeper.pendingCount()
+        XCTAssertEqual(pending, 0)
+        reconnector.noteVisibleDevices([])
+        reconnector.noteVisibleDevices([udid])
+        reconnector.noteRemotePairingAdvert()
+        try await Task.sleep(nanoseconds: 40_000_000)
+        XCTAssertEqual(tunnel.automaticStarts.count, 61, "nothing tries again after the budget ran out")
+    }
+
+    func testSignsOfThePhoneCannotPushAttemptsPastTheCap() async throws {
+        let tunnel = FakeReconnectTunnel() // every attempt fails
+        let rig = makeReconnector(tunnel)
+        let reconnector = rig.reconnector, sleeper = rig.sleeper, clock = rig.clock
+        loseTunnel(tunnel)
+        for _ in 0..<400 {
+            try await waitUntil("the next wait or the stop") {
+                await sleeper.pendingCount() == 1 || !reconnector.isReconnecting
+            }
+            guard reconnector.isReconnecting else { break }
+            let before = tunnel.automaticStarts.count
+            clock.now += Policy.visibilitySpacing
+            reconnector.noteVisibleDevices([])
+            reconnector.noteVisibleDevices([udid])
+            try await waitUntil("the early attempt") {
+                tunnel.automaticStarts.count > before || !reconnector.isReconnecting
+            }
+        }
+
+        XCTAssertEqual(reconnector.exhaustedLimit, .attempts)
+        XCTAssertEqual(tunnel.automaticStarts.count, Policy.maximumAttempts)
+        XCTAssertFalse(reconnector.isReconnecting)
+    }
+
+    func testABriefReturnKeepsTheSpentBudgetAndAStableMinuteStartsANewOne() async throws {
+        let tunnel = FakeReconnectTunnel()
+        let rig = makeReconnector(tunnel)
+        let reconnector = rig.reconnector, sleeper = rig.sleeper, clock = rig.clock
+        try await exhaustByTime(tunnel, reconnector, sleeper, clock)
+
+        tunnel.state = .running
+        XCTAssertNil(reconnector.exhaustedLimit, "a live tunnel shows no exhausted notice")
+        clock.now += Policy.stableResetInterval - 1
+        tunnel.state = .error("Health check failed")
+        try await waitUntil("stopped again at once") {
+            reconnector.exhaustedLimit == .duration && !reconnector.isReconnecting
+        }
+        XCTAssertTrue(tunnel.automaticStarts.isEmpty, "a flapping tunnel does not earn a new budget")
+
+        tunnel.state = .running
+        clock.now += Policy.stableResetInterval
+        tunnel.state = .error("Health check failed")
+        try await waitUntil("a new reconnect") {
+            let waiting = await sleeper.pendingCount() == 1
+            return reconnector.isReconnecting && waiting
+        }
+        XCTAssertNil(reconnector.exhaustedLimit)
+    }
+
+    func testAnExplicitUserActionStartsANewBudget() async throws {
+        let tunnel = FakeReconnectTunnel()
+        let rig = makeReconnector(tunnel)
+        let reconnector = rig.reconnector, sleeper = rig.sleeper, clock = rig.clock
+        try await exhaustByTime(tunnel, reconnector, sleeper, clock)
+
+        reconnector.resetBudgetForUserAction()
+        XCTAssertNil(reconnector.exhaustedLimit)
+        loseTunnel(tunnel) // live only briefly, after the user's Reconnect
+        try await waitUntil("a new reconnect") {
+            let waiting = await sleeper.pendingCount() == 1
+            return reconnector.isReconnecting && waiting
+        }
+    }
+
+    func testTheExhaustedNoticeSaysWhatStoppedAndHowToReconnect() {
+        let byTime = Policy.exhaustedText(.duration)
+        let byAttempts = Policy.exhaustedText(.attempts)
+        XCTAssertTrue(byTime.contains("30 minutes"), byTime)
+        XCTAssertTrue(byAttempts.contains("\(Policy.maximumAttempts) attempts"), byAttempts)
+        for text in [byTime, byAttempts] {
+            XCTAssertTrue(text.contains("stopped"), text)
+            XCTAssertTrue(text.contains("tunnel button"), text)
+        }
+    }
+
+    func testAppStateShowsTheNoticeAndReconnectTunnelEndsIt() async throws {
+        let tunnel = FakeReconnectTunnel()
+        let sleeper = ControlledReconnectSleeper()
+        let clock = ReconnectTestClock()
+        let deviceManager = BudgetTestDeviceManager(startBackgroundServices: false)
+        deviceManager.connectionMode = .wifi
+        let state = AppState(
+            startBackgroundServices: false,
+            locationInjector: FakeLocationInjector(),
+            managedLocationSessionSource: BudgetTestManagedSessionSource(),
+            deviceManager: deviceManager,
+            tunnelQuitController: BudgetTestQuitController(),
+            automaticReconnect: AutomaticReconnectEnvironment(
+                isEnabled: true, sleeper: ControlledReconnectSleeper(), now: { clock.now }
+            ),
+            tunnelAutoReconnect: TunnelAutoReconnectEnvironment(
+                isEnabled: true, tunnel: tunnel, sleeper: sleeper, now: { clock.now }
+            )
+        )
+        addTeardownBlock { @MainActor in state.tunnelAutoReconnector.cancel() }
+        try await exhaustByTime(tunnel, state.tunnelAutoReconnector, sleeper, clock)
+
+        XCTAssertFalse(state.isTunnelAutoReconnecting)
+        XCTAssertEqual(state.automaticReconnectNotice, Policy.exhaustedText(.duration))
+        await state.reconnectTunnel()
+        XCTAssertEqual(tunnel.reconnectCalls.count, 1)
+        XCTAssertNil(state.tunnelAutoReconnector.exhaustedLimit)
+        XCTAssertNil(state.automaticReconnectNotice)
+    }
+}
