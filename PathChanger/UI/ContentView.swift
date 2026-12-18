@@ -961,11 +961,11 @@ struct ContentView: View {
                     Image(systemName: "lightbulb")
                         .foregroundStyle(Organic.accent700)
                     Text(appState.canStartSimulation
-                         ? "Click the map to set a destination — the card comes to you."
-                         : "Connect a device or start the tunnel, then click the map.")
+                         ? L10n.text("location.coach.ready", "Click the map to set a destination — the card comes to you.")
+                         : L10n.text("location.coach.connectFirst", "Connect a device or start the tunnel, then click the map."))
                         .font(Organic.body(12, weight: .semibold))
                         .foregroundStyle(Organic.neutral100)
-                    Button("Got it") {
+                    Button(L10n.text("location.coach.dismiss", "Got it")) {
                         coachOpen = false
                         dismissedCoach = true
                     }
@@ -1146,7 +1146,7 @@ extension ContentView {
         return AnyView(Button {
             Task { await appState.reapplyLocation() }
         } label: {
-            Label("Reapply location", systemImage: "arrow.clockwise")
+            Label(L10n.text("location.reapply.title", "Reapply location"), systemImage: "arrow.clockwise")
                 .labelStyle(LocationActionLabelStyle(iconOnly: iconOnly))
                 .font(Organic.body(11.5, weight: .semibold))
                 .lineLimit(1)
@@ -1160,16 +1160,16 @@ extension ContentView {
         .buttonStyle(.plain)
         .fixedSize()
         .disabled(!enabled)
-        .help(availability.disabledReason ?? "Send the held location to the iPhone again over the current connection")
-        .accessibilityLabel("Reapply location")
-        .accessibilityHint(availability.disabledReason ?? "Sends the held location to the iPhone again over the current connection")
+        .help(availability.disabledReason ?? L10n.text("location.reapply.help", "Send the held location to the iPhone again over the current connection"))
+        .accessibilityLabel(L10n.text("location.reapply.title", "Reapply location"))
+        .accessibilityHint(availability.disabledReason ?? L10n.text("location.reapply.hint", "Sends the held location to the iPhone again over the current connection"))
         .accessibilityIdentifier("location.action.reapply"))
     }
 
     private func clearLocationButton(iconOnly: Bool) -> some View {
         let canClear = appState.locationPresentation.canClear
         return Button { appState.requestClearLocation() } label: {
-            Label("Clear", systemImage: "xmark.circle")
+            Label(L10n.text("action.clear", "Clear"), systemImage: "xmark.circle")
                 .labelStyle(LocationActionLabelStyle(iconOnly: iconOnly))
                 .font(Organic.body(11.5, weight: .bold))
                 .foregroundStyle(canClear ? Organic.accent700 : Organic.neutral500)

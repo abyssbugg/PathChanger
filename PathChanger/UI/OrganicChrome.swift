@@ -526,18 +526,18 @@ struct OrganicTitleBar: View {
         .accessibilityValue(tunnelPillModel.accessibilityValue)
         .accessibilityIdentifier("tunnel.pill")
         .help(appState.isTunnelAutoReconnecting && !tunneldManager.isRunning
-              ? "PathChanger keeps trying to reconnect. Click to stop reconnecting."
+              ? L10n.text("tunnel.pill.helpReconnecting", "PathChanger keeps trying to reconnect. Click to stop reconnecting.")
               : connectionHelp)
         .confirmationDialog(
-            "Stop the tunnel?",
+            L10n.text("tunnel.stopDialog.title", "Stop the tunnel?"),
             isPresented: $confirmTunnelStop
         ) {
-            Button("Stop Tunnel", role: .destructive) {
+            Button(L10n.text("tunnel.stopDialog.confirm", "Stop Tunnel"), role: .destructive) {
                 if confirmStopIsForReconnect { appState.stopTunnelReconnect() } else { tunneldManager.stopTunnel() }
             }
-            Button("Cancel", role: .cancel) {}
+            Button(L10n.text("action.cancel", "Cancel"), role: .cancel) {}
         } message: {
-            Text("The simulated location is held over this tunnel. Stopping it ends the location on the device.")
+            Text(L10n.text("tunnel.stopDialog.message", "The simulated location is held over this tunnel. Stopping it ends the location on the device."))
         }
     }
 

@@ -42,6 +42,38 @@
 "onboarding.previous" = "Previous";
 "onboarding.python.title" = "Python %@";
 "onboarding.python.detail" = "PathChanger builds its own Python %1$@ runtime for the location helper. If Python %1$@ is missing, install it with brew install python@%1$@ or pyenv install %1$@, then check the dependencies again.";
+"onboarding.step.dependencies" = "System Dependencies";
+"onboarding.step.deviceSetup" = "Device Setup";
+"onboarding.step.complete" = "Ready to Go!";
+"onboarding.back" = "Back";
+"onboarding.continueAnyway" = "Continue Anyway";
+"onboarding.welcome.tagline" = "Capability-Based iOS Location Simulation";
+"onboarding.feature.gps.title" = "GPS Simulation";
+"onboarding.feature.gps.description" = "Set custom locations on your iOS device";
+"onboarding.feature.route.title" = "Route Playback";
+"onboarding.feature.route.description" = "Follow GPX routes with realistic movement";
+"onboarding.feature.transport.title" = "USB & WiFi";
+"onboarding.feature.transport.description" = "Connect via USB or wireless tunnel";
+"onboarding.feature.secure.title" = "Secure";
+"onboarding.feature.secure.description" = "All processing happens locally on your Mac";
+"onboarding.dependencies.checking" = "Checking system dependencies...";
+"onboarding.dependencies.allInstalled" = "All dependencies are installed!";
+"onboarding.dependencies.someMissing" = "Some dependencies are missing";
+"onboarding.dependencies.recheck" = "Re-check Dependencies";
+"onboarding.dependencies.clickNext" = "Click Next to check dependencies";
+"onboarding.dependency.installButton" = "Install in PathChanger";
+"onboarding.deviceSetup.heading" = "Prepare Your iOS Device";
+"onboarding.deviceSetup.developerMode.description" = "Settings → Privacy & Security → Developer Mode → ON";
+"onboarding.deviceSetup.trust.title" = "Trust This Computer";
+"onboarding.deviceSetup.trust.description" = "Connect via USB and tap 'Trust' when prompted";
+"onboarding.deviceSetup.connect.description" = "Use USB for fastest connection, or WiFi for convenience";
+"onboarding.deviceSetup.note" = "Developer Mode requires an Apple ID and device restart";
+"onboarding.complete.heading" = "You're All Set!";
+"onboarding.complete.subtitle" = "PathChanger is ready to use";
+"onboarding.complete.tip1" = "Connect your device and start the tunnel";
+"onboarding.complete.tip2" = "Click the map to set a location";
+"onboarding.complete.tip3" = "Import GPX files for route playback";
+"onboarding.copied" = "Copied to clipboard";
 
 // MARK: - Sidebar
 "sidebar.devices" = "Devices";
@@ -244,6 +276,12 @@
 "location.action.resetRoute" = "Reset Route";
 "location.teleport.noTarget" = "No target selected";
 "location.teleport.targetHint" = "Search, click the map, or enter coordinates.";
+"location.coach.ready" = "Click the map to set a destination — the card comes to you.";
+"location.coach.connectFirst" = "Connect a device or start the tunnel, then click the map.";
+"location.coach.dismiss" = "Got it";
+"location.reapply.title" = "Reapply location";
+"location.reapply.help" = "Send the held location to the iPhone again over the current connection";
+"location.reapply.hint" = "Sends the held location to the iPhone again over the current connection";
 
 // MARK: - Location Status Accessibility Values
 "accessibility.location.status.connection" = "Connection status";
@@ -386,6 +424,10 @@
 "tunnel.pill.axStop" = "Stop tunnel";
 "tunnel.pill.axStopReconnecting" = "Stop reconnecting";
 "tunnel.pill.axReconnect" = "Reconnect tunnel";
+"tunnel.pill.helpReconnecting" = "PathChanger keeps trying to reconnect. Click to stop reconnecting.";
+"tunnel.stopDialog.title" = "Stop the tunnel?";
+"tunnel.stopDialog.confirm" = "Stop Tunnel";
+"tunnel.stopDialog.message" = "The simulated location is held over this tunnel. Stopping it ends the location on the device.";
 "tunnel.sm.starting" = "Starting %@ tunnel...";
 "tunnel.sm.launched" = "Process launched, establishing connection...";
 "tunnel.sm.tunnel" = "Tunnel";
