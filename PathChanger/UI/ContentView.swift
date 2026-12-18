@@ -525,13 +525,15 @@ struct ContentView: View {
             savedOpen = false
             coachOpen = false
         }
-        .onChange(of: appState.locationPresentation.desiredCoordinate) { _, _ in
-            syncCoordFields()
+        .onChange(of: appState.locationPresentation.desiredCoordinate) { _, _ in syncCoordFields() }
+        .onChange(of: appState.locationSearchFocusRequest) { _, _ in
+            let action = SearchFocusPolicy.resolveFocusRequest(showSettings: showSettings, isSettingsPanelShown: appState.isSettingsPanelShown, isSearchCollapsed: locationRowPlan.searchCollapsed, isSearchExpanded: searchExpanded)
+            if action.shouldRequestFocus { searchFocusRequested = true }
+            if action.shouldExpand { searchExpanded = true }
+            if action.shouldFocusImmediately { searchFocused = true }
         }
         .collectsMapOverlayFrames()
-        .sheet(isPresented: $appState.showOnboarding) {
-            OnboardingView()
-        }
+        .sheet(isPresented: $appState.showOnboarding) { OnboardingView() }
         .onChange(of: appState.showOnboarding) { _, _ in updateCoach() }
         .sheet(isPresented: $showErrorDialog) {
             if let error = currentError {
@@ -618,9 +620,7 @@ struct ContentView: View {
                 }
             }
 
-            if coachOpen && !cardOpen && !savedOpen {
-                coachToast
-            }
+            if coachOpen && !cardOpen && !savedOpen { coachToast }
         }
     }
 
@@ -665,7 +665,7 @@ struct ContentView: View {
                     .frame(width: min(LocationPanelMetrics.searchBaseWidth, max(LocationPanelMetrics.collapsedSearchWidth,
                                       locationRowWidth - locationRowWidths.width(of: plan.status) - LocationPanelMetrics.sectionGap)))
                     .accessibilitySortPriority(3)
-                    .onAppear { DispatchQueue.main.async { searchFocused = true } }
+                    .onAppear { DispatchQueue.main.async { if !showSettings, !appState.isSettingsPanelShown { searchFocused = true } else { searchFocusRequested = false; collapseSearch() } } }
             }
         }
         .frame(maxWidth: .infinity)
