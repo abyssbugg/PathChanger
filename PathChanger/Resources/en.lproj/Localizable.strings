@@ -379,6 +379,7 @@
 "onboarding.dependency.installed" = "Installed";
 "onboarding.dependency.notInstalled" = "Not installed";
 "onboarding.dependency.versionTooOld" = "Version too old";
+"onboarding.dependency.capabilitiesMissing" = "Missing required capabilities";
 
 /* D5 localization (2026-12-09) */
 "tunnel.stop.closeConfirmed" = "Tunnel stopped — the simulated location was ended by closing the connection";

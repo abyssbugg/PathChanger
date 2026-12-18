@@ -15,6 +15,22 @@ struct DiagnosticResult: Identifiable {
     let status: Status
     let message: String
     let recoveryAction: String?
+    /// AUDIT-17: true when recoveryAction instructs pressing "Install pymobiledevice3".
+    let offersRuntimeRebuild: Bool
+
+    init(
+        name: String,
+        status: Status,
+        message: String,
+        recoveryAction: String?,
+        offersRuntimeRebuild: Bool = false
+    ) {
+        self.name = name
+        self.status = status
+        self.message = message
+        self.recoveryAction = recoveryAction
+        self.offersRuntimeRebuild = offersRuntimeRebuild
+    }
 
     enum Status {
         case success, warning, failure, checking
@@ -47,18 +63,116 @@ struct TunnelEndpointLines: Equatable {
     let interface: String?
 
     init?(_ info: TunnelInfo?) {
-        guard let info else { return nil }
+        guard let info, info.exposesRSDEndpoint else { return nil }
         address = String(format: L10n.Diagnostics.tunnelAddress, info.rsdAddress)
         port = String(format: L10n.Diagnostics.tunnelPort, String(info.rsdPort))
         interface = info.interface.map { String(format: L10n.Diagnostics.tunnelInterface, $0) }
     }
 }
 
+/// Pure policy for offering and guarding the Diagnostics runtime-rebuild action (AUDIT-17).
+enum DiagnosticsRebuildPolicy {
+    static func isRebuildAvailable(results: [DiagnosticResult]) -> Bool {
+        results.contains(where: \.offersRuntimeRebuild)
+    }
+
+    static func disabledReason(isRebuilding: Bool, sessionActive: Bool) -> String? {
+        if isRebuilding {
+            return "Rebuilding the managed runtime…"
+        }
+        if sessionActive {
+            return "Stop the active tunnel or location session before rebuilding the managed runtime."
+        }
+        return nil
+    }
+}
+
+/// Runs the staged managed-runtime rebuild from Diagnostics via shared `@MainActor`
+/// state so progress, errors, and single-flight re-entrancy survive sheet lifecycles,
+/// without flipping the main window into the blocking repair screen if an optional
+/// lock-drift rebuild fails (PR #18 review).
+@MainActor
+final class DiagnosticsRuntimeRebuilder: ObservableObject {
+    static let shared = DiagnosticsRuntimeRebuilder()
+
+    struct Outcome: Equatable {
+        let succeeded: Bool
+        let errorMessage: String?
+    }
+
+    @Published private(set) var isRebuilding = false
+    @Published private(set) var progressMessage = ""
+    @Published private(set) var errorMessage: String?
+    @Published private(set) var completedRebuildCount = 0
+
+    init() {}
+
+    @discardableResult
+    func rebuild(
+        validator: DependencyValidator,
+        performRebuild: (@MainActor (@escaping @MainActor (String) -> Void) async throws -> String)? = nil
+    ) async -> Outcome? {
+        guard !isRebuilding, validator.validationStatus != .installing else { return nil }
+        isRebuilding = true
+        errorMessage = nil
+        progressMessage = "Preparing the managed location runtime…"
+        defer { isRebuilding = false }
+
+        do {
+            let output: String
+            if let performRebuild {
+                output = try await performRebuild { [weak self] message in
+                    self?.progressMessage = message
+                }
+            } else {
+                let bootstrapPython = try DependencyValidator.selectBootstrapPython(
+                    PythonPathResolver.bootstrapPythonCandidates,
+                    isExecutable: { FileManager.default.isExecutableFile(atPath: $0) }
+                )
+                output = try await DependencyValidator.stagedManagedRuntimeRebuild(
+                    managedPythonPath: PythonPathResolver.managedPythonPath,
+                    bootstrapPython: bootstrapPython,
+                    lockURL: ManagedRuntimeLock.bundledLockURL,
+                    runCommand: { executable, arguments, timeout in
+                        await BoundedProcessRunner(timeout: timeout).runSeparatingStreams(
+                            executable: executable,
+                            arguments: arguments
+                        )
+                    },
+                    progress: { [weak self] message in
+                        Task { @MainActor [weak self] in
+                            self?.progressMessage = message
+                        }
+                    }
+                )
+            }
+            Logger.info("Diagnostics managed runtime rebuild finished:\n\(output.suffix(500))", category: .device)
+            progressMessage = "Install finished. Rechecking…"
+            await validator.validateAll()
+            progressMessage = ""
+            completedRebuildCount += 1
+            return Outcome(succeeded: true, errorMessage: nil)
+        } catch {
+            Logger.error("Diagnostics managed runtime rebuild failed: \(error.localizedDescription)", category: .device)
+            // Re-validate the existing live runtime: if staging rolled back and the existing
+            // runtime still works, validateAll() keeps showsRepairView == false instead of
+            // locking the user out of the main UI.
+            await validator.validateAll()
+            let failureMessage = "Install failed: \(error.localizedDescription)"
+            errorMessage = failureMessage
+            completedRebuildCount += 1
+            return Outcome(succeeded: false, errorMessage: failureMessage)
+        }
+    }
+}
+
 /// Diagnostics view for troubleshooting
 struct DiagnosticsView: View {
     @EnvironmentObject var appState: AppState
-    /// The one tunnel owner; read only, for the endpoint lines.
+    /// The one tunnel owner; read only, for the endpoint lines and active-session guard.
     @ObservedObject var tunnel: TunneldManager = .shared
+    @ObservedObject var dependencyValidator: DependencyValidator = .shared
+    @ObservedObject var rebuilder: DiagnosticsRuntimeRebuilder = .shared
 
     @State private var results: [DiagnosticResult] = []
     @State private var isRunning = false
@@ -68,6 +182,26 @@ struct DiagnosticsView: View {
     @State private var isExportingLogs = false
     @State private var exportedLogURL: URL?
     @State private var showExportSuccess = false
+
+    private var isAnyInstallActive: Bool {
+        rebuilder.isRebuilding || dependencyValidator.validationStatus == .installing
+    }
+
+    private var isSessionActiveForRebuild: Bool {
+        tunnel.state.isActive
+            || tunnel.isStarting
+            || tunnel.isWaitingForDevice
+            || tunnel.state == .stopping
+            || appState.isTunnelAutoReconnecting
+            || appState.requiresLocationQuitDecision
+    }
+
+    private var rebuildDisabledReason: String? {
+        DiagnosticsRebuildPolicy.disabledReason(
+            isRebuilding: isAnyInstallActive,
+            sessionActive: isSessionActiveForRebuild
+        )
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -96,7 +230,7 @@ struct DiagnosticsView: View {
                     Label(isRunning ? "Running..." : "Run Diagnostics", systemImage: "play.fill")
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(isRunning)
+                .disabled(isRunning || isAnyInstallActive)
             }
 
             Divider()
@@ -139,6 +273,9 @@ struct DiagnosticsView: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
+                        if DiagnosticsRebuildPolicy.isRebuildAvailable(results: results) {
+                            runtimeRebuildActionBanner
+                        }
                         ForEach(results) { result in
                             DiagnosticResultRow(result: result)
                         }
@@ -181,6 +318,9 @@ struct DiagnosticsView: View {
         .task(id: diagnosticsRun) {
             guard diagnosticsRun > 0 else { return }
             await runDiagnostics()
+        }
+        .onChange(of: rebuilder.completedRebuildCount) { _, _ in
+            diagnosticsRun += 1
         }
         .alert("Logs Exported", isPresented: $showExportSuccess) {
             Button("Show in Finder") {
@@ -247,6 +387,63 @@ struct DiagnosticsView: View {
         guard !Task.isCancelled else { return }
         results = finished
     }
+    @MainActor
+    private var runtimeRebuildActionBanner: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Button {
+                    Task { await rebuildRuntimeFromTestedLock() }
+                } label: {
+                    if isAnyInstallActive {
+                        HStack(spacing: 6) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("Installing…")
+                        }
+                    } else {
+                        Label("Install pymobiledevice3", systemImage: "arrow.down.app")
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(rebuildDisabledReason != nil)
+                .help(rebuildDisabledReason ?? "Rebuild the managed Python 3.13 runtime from the bundled tested lock")
+                .accessibilityIdentifier("diagnostics.installPymobiledevice3")
+
+                let activeProgress = rebuilder.progressMessage.isEmpty ? dependencyValidator.installProgress : rebuilder.progressMessage
+                if isAnyInstallActive, !activeProgress.isEmpty {
+                    Text(activeProgress)
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .lineLimit(2)
+                } else if let reason = rebuildDisabledReason {
+                    Text(reason)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
+
+            if let errorMessage = rebuilder.errorMessage {
+                Text(errorMessage)
+                    .font(.caption)
+                    .foregroundColor(Organic.statusRed)
+                    .accessibilityIdentifier("diagnostics.rebuildError")
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.secondary.opacity(0.08))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    /// AUDIT-17: explicit user-triggered rebuild from the bundled tested lock.
+    /// Diagnostics itself remains read-only until the user presses this button, and the
+    /// action stays disabled while any tunnel or location session is active.
+    @MainActor
+    func rebuildRuntimeFromTestedLock() async {
+        guard rebuildDisabledReason == nil else { return }
+        _ = await rebuilder.rebuild(validator: dependencyValidator)
+    }
 }
 
 struct DiagnosticResultRow: View {
@@ -286,6 +483,12 @@ struct DiagnosticResultRow: View {
 struct DiagnosticsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject var appState: AppState
+    @ObservedObject var rebuilder: DiagnosticsRuntimeRebuilder = .shared
+    @ObservedObject var dependencyValidator: DependencyValidator = .shared
+
+    private var isAnyInstallActive: Bool {
+        rebuilder.isRebuilding || dependencyValidator.validationStatus == .installing
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -301,6 +504,12 @@ struct DiagnosticsSheet: View {
                 }
                 .buttonStyle(.plain)
                 .keyboardShortcut(.escape)
+                .disabled(isAnyInstallActive)
+                .help(
+                    isAnyInstallActive
+                        ? "Wait for the managed runtime rebuild to finish before closing Diagnostics"
+                        : "Close Diagnostics"
+                )
             }
             .padding(.horizontal)
             .padding(.top, 12)
@@ -309,6 +518,7 @@ struct DiagnosticsSheet: View {
                 .environmentObject(appState)
         }
         .frame(minWidth: 600, minHeight: 500)
+        .interactiveDismissDisabled(isAnyInstallActive)
     }
 }
 
