@@ -364,8 +364,9 @@ enum TunnelAutoReconnectPolicy {
 
     enum Decision: Equatable {
         case stop(Refusal)
-        /// A Start or Stop is in flight: never overlap it.
-        case busy
+        /// A Start or Stop is in flight: never overlap it; look again after `seconds`
+        /// (`busyRecheck`, capped to what is left of the budget).
+        case busy(seconds: TimeInterval)
         case wait(seconds: TimeInterval)
         case attempt(deviceID: String)
     }
@@ -382,14 +383,14 @@ enum TunnelAutoReconnectPolicy {
         // PR 16 review: the budget also ends the wait for a Start or Stop in flight (ending
         // the reconnect starts nothing, so it never overlaps one).
         if let limit = exhaustedLimit(inputs) { return .stop(.budgetExhausted(limit)) }
+        // No wait outlasts the budget: the 30 minutes end even with no wake.
+        let remaining = maximumDuration - max(inputs.secondsSinceLoss, 0)
         switch inputs.tunnel {
         case .starting, .stopping:
-            return .busy
+            return .busy(seconds: min(busyRecheck, remaining))
         case .idle, .error, .running:
             break
         }
-        // No wait outlasts the budget: the 30 minutes end even with no wake.
-        let remaining = maximumDuration - max(inputs.secondsSinceLoss, 0)
         guard let deviceID = inputs.deviceID, ArgumentSanitizer.isValidDeviceUDID(deviceID) else {
             return .stop(.noDevice)
         }
@@ -666,9 +667,8 @@ final class TunnelAutoReconnector: ObservableObject {
                 noteStop(refusal)
                 Logger.info("[TunnelReconnect] Stopped: \(refusal)", category: .device)
                 return
-            case .busy:
-                guard await waiter.wait(timeout: TunnelAutoReconnectPolicy.busyRecheck,
-                                        sleeper: environment.sleeper) != .cancelled else { return }
+            case .busy(let seconds):
+                guard await waiter.wait(timeout: seconds, sleeper: environment.sleeper) != .cancelled else { return }
             case .wait(let seconds):
                 guard await waiter.wait(timeout: seconds, sleeper: environment.sleeper) != .cancelled else { return }
             case .attempt(let deviceID):
