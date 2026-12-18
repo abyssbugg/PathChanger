@@ -18,7 +18,11 @@ class DependencyValidator: ObservableObject {
     /// AUD2-4: the one owner of the window's repair-vs-main choice. On when a check fails, kept
     /// through `.installing` and the install's recheck, off only when a check passes.
     @Published private(set) var showsRepairView = false
-    private var isInstalling = false
+    /// True for the whole install or rebuild (stage, promote, recheck): no dependency check,
+    /// tunnel or location session starts from a runtime being replaced (PR 18 review).
+    @Published private(set) var isChangingRuntime = false
+    /// Where the running change reports its progress besides `installProgress`.
+    private var progressObserver: (@MainActor (String) -> Void)?
     private let checkOverride: (() async -> [ValidationError])?
     private let rebuildOverride: (() async throws -> String)?
 
@@ -57,8 +61,8 @@ class DependencyValidator: ObservableObject {
     /// Run complete dependency validation. Ignored while an install runs (AUD2-4): the install
     /// rechecks when it finishes, and a second check would race it.
     func validateAll() async {
-        guard !isInstalling else {
-            Logger.info("Dependency validation skipped: an install is running", category: .device)
+        guard !isChangingRuntime else {
+            Logger.info("Dependency validation skipped: the runtime is being installed or rebuilt", category: .device)
             return
         }
         await runValidation()
@@ -220,29 +224,62 @@ class DependencyValidator: ObservableObject {
     /// the tested pymobiledevice3 pin and every transitive dependency, pyenv-first
     /// Python 3.13 bootstrap). Staging refuses any runtime that differs from the lock.
     func installLatestPymobiledevice3() async {
-        guard !isInstalling else { return }
-        isInstalling = true
-        defer { isInstalling = false }
+        _ = await changeRuntime(recheckingAfterFailure: false, onProgress: nil)
+    }
+
+    /// What a rebuild ended with: whether the rebuilt runtime passed its recheck, and the last progress text.
+    struct RuntimeRebuildOutcome: Equatable {
+        let succeeded: Bool
+        let message: String
+    }
+
+    /// The Diagnostics rebuild (PR 18 review): the same single change as Install, so
+    /// `validateAll()` and every new tunnel or location session wait until it ends. Staging
+    /// never promotes a runtime that failed, so after a failure the live runtime is rechecked
+    /// as it is rather than the repair view forced. Nil when a change is already running.
+    func rebuildRuntimeFromTestedLock(onProgress: (@MainActor (String) -> Void)? = nil) async -> RuntimeRebuildOutcome? {
+        await changeRuntime(recheckingAfterFailure: true, onProgress: onProgress)
+    }
+
+    private func changeRuntime(
+        recheckingAfterFailure: Bool,
+        onProgress: (@MainActor (String) -> Void)?
+    ) async -> RuntimeRebuildOutcome? {
+        guard !isChangingRuntime else { return nil }
+        isChangingRuntime = true
+        progressObserver = onProgress
+        defer {
+            isChangingRuntime = false
+            progressObserver = nil
+        }
         validationStatus = .installing
-        installProgress = "Preparing the managed location runtime…"
+        reportProgress("Preparing the managed location runtime…")
 
         do {
             let output: String
             if let rebuildOverride { output = try await rebuildOverride() } else { output = try await rebuildManagedRuntime() }
             Logger.info("Managed location runtime install finished:\n\(output.suffix(500))", category: .device)
-            installProgress = "Install finished. Rechecking…"
+            reportProgress("Install finished. Rechecking…")
             await runValidation()
-            if validationStatus == .valid {
-                installProgress = "Managed location runtime is ready."
-            } else {
-                installProgress = "Install completed but validation did not pass."
-            }
+            let ready = validationStatus == .valid
+            reportProgress(ready ? "Managed location runtime is ready." : "Install completed but validation did not pass.")
+            return RuntimeRebuildOutcome(succeeded: ready, message: installProgress)
         } catch {
             Logger.error("Managed location runtime install failed: \(error.localizedDescription)", category: .device)
-            installProgress = "Install failed: \(error.localizedDescription)"
-            validationStatus = .invalid
-            showsRepairView = true
+            if recheckingAfterFailure {
+                await runValidation()
+            } else {
+                validationStatus = .invalid
+                showsRepairView = true
+            }
+            reportProgress("Install failed: \(error.localizedDescription)")
+            return RuntimeRebuildOutcome(succeeded: false, message: installProgress)
         }
+    }
+
+    private func reportProgress(_ message: String) {
+        installProgress = message
+        progressObserver?(message)
     }
 
     /// The first executable bootstrap candidate (newest pyenv 3.13.x, then Homebrew
@@ -277,7 +314,7 @@ class DependencyValidator: ObservableObject {
                 )
             },
             progress: { [weak self] message in
-                self?.installProgress = message
+                self?.reportProgress(message)
             }
         )
     }
@@ -526,5 +563,42 @@ class DependencyValidator: ObservableObject {
             code: -1,
             userInfo: [NSLocalizedDescriptionKey: message]
         )
+    }
+}
+
+/// PR 18 review (owner 2026-12-18): while the managed runtime is installed or rebuilt, no tunnel
+/// or location session starts, because each would launch the location helper from (or hash) a
+/// managed Python that is being replaced. Refused, not queued: a rebuild can take minutes.
+@MainActor
+enum ManagedRuntimeChangeGate {
+    static let refusalMessage = "The location runtime is being rebuilt. Try again when it finishes."
+    /// The validator whose change the gate reads; tests install their own.
+    static var validator: () -> DependencyValidator = { .shared }
+
+    /// The refusal while the runtime changes (logged with what it refused), nil otherwise.
+    static func refusal(_ action: String) -> String? {
+        guard validator().isChangingRuntime else { return nil }
+        Logger.info("\(action) refused: the managed location runtime is being installed or rebuilt", category: .device)
+        return refusalMessage
+    }
+
+    /// A helper launch's check: throws the refusal while the runtime changes.
+    static func refuseIfChanging(_ action: String) throws {
+        if let refusal = refusal(action) { throw ManagedRuntimeChangeError(message: refusal) }
+    }
+}
+
+/// A helper launch the gate refused.
+struct ManagedRuntimeChangeError: Error, LocalizedError, Equatable {
+    let message: String
+    var errorDescription: String? { message }
+}
+
+extension AppState {
+    /// Start Tunnel, Reconnect and Move refuse while the runtime changes, and say why.
+    func refusedWhileRuntimeChanges(_ action: String) -> Bool {
+        guard let refusal = ManagedRuntimeChangeGate.refusal(action) else { return false }
+        statusMessage = refusal
+        return true
     }
 }

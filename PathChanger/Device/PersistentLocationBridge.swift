@@ -1049,6 +1049,7 @@ final class ManagedLocationHelperController {
             throw PersistentLocationBridge.PersistentBridgeError.sharedHelperLaunchRefusedUnderTestHost
         }
 #endif
+        try ManagedRuntimeChangeGate.refuseIfChanging("Location helper launch")
         if let foreign = activeConnection, isForeign(foreign.record) {
             if let owner = otherLiveParent(of: foreign.record) {
                 throw ControllerError.helperInUseByAnotherPathChanger(owner)
@@ -1136,6 +1137,7 @@ final class ManagedLocationHelperController {
             throw PersistentLocationBridge.PersistentBridgeError.sharedHelperLaunchRefusedUnderTestHost
         }
 #endif
+        try ManagedRuntimeChangeGate.refuseIfChanging("Location helper launch")
         if let activeConnection {
             if await activeHelperIsAlive(activeConnection) {
                 return activeConnection
@@ -1151,17 +1153,13 @@ final class ManagedLocationHelperController {
             launchedProcess = nil
         }
 
-        // The token file and the SHA-256 of the managed Python and bridge files
-        // (tens of MB) are read off the main actor: connectOrLaunch runs on it.
+        // The token file and the managed Python and bridge SHA-256s (tens of MB) are read off the main actor, where this runs.
         let paths = paths
         let pythonPath = pythonPath
         let bridgePath = bridgePath
         let fileManager = fileManager
         let (token, expectation) = try await Task.detached(priority: .userInitiated) {
-            try Self.prepareLaunchEvidence(
-                paths: paths, pythonPath: pythonPath, bridgePath: bridgePath,
-                fileManager: fileManager
-            )
+            try Self.prepareLaunchEvidence(paths: paths, pythonPath: pythonPath, bridgePath: bridgePath, fileManager: fileManager)
         }.value
 
         if fileManager.fileExists(atPath: paths.recordURL.path) {

@@ -1473,6 +1473,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
 
     /// Start the selected tunnel mode against the selected device, when available.
     func startSelectedTunnel() async {
+        guard !refusedWhileRuntimeChanges("Start Tunnel") else { return }
         // An explicit Start lifts a Stop's hold on automatic reconnect; a wait that is
         // already running keeps waiting (the phone may come back through this Start).
         liftAutomaticReconnectHoldByUser()
@@ -1530,6 +1531,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
     /// hold on automatic reconnect; whatever reapplies afterwards follows the automatic
     /// reconnect's own rules. A second click while one runs waits for it.
     func reconnectTunnel() async {
+        guard !refusedWhileRuntimeChanges("Reconnect") else { return }
         if let tunnelReconnectTask {
             await tunnelReconnectTask.value
             return
@@ -1969,15 +1971,19 @@ class AppState: ObservableObject, LocationTerminationHandling {
 
     // MARK: Simulation Control
 
+    /// Why `canStartSimulation` refused a Move, for the log.
+    private var moveNotStartedReason: String {
+        switch moveBlockedByClear {
+        case .clearInProgress: return "a Clear is in progress"
+        case .clearUnresolved: return "the last Clear is unconfirmed"
+        case nil: return "the selected device is not ready"
+        }
+    }
+
     func startSimulation() async {
+        guard !refusedWhileRuntimeChanges("Move") else { return }
         guard canStartSimulation else {
-            let reason: String
-            switch moveBlockedByClear {
-            case .clearInProgress: reason = "a Clear is in progress"
-            case .clearUnresolved: reason = "the last Clear is unconfirmed"
-            case nil: reason = "the selected device is not ready"
-            }
-            Logger.info("[Move] Not started (\(activeMode)): \(reason)", category: .session)
+            Logger.info("[Move] Not started (\(activeMode)): \(moveNotStartedReason)", category: .session)
             return
         }
         // A one-shot Move (Teleport, one Jump hop) still applying: a second click raced
