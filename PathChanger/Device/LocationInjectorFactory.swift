@@ -19,12 +19,24 @@ enum LocationInjectorFactory {
         buildFlavor: LocationInjectorBuildFlavor = .current
     ) -> any LocationInjecting {
 #if DEBUG
-        if buildFlavor == .releaseTesting,
-           environment[ProcessEnvironment.Keys.testLocationInjector] == "1" {
+        if usesScriptedInjector(environment: environment, buildFlavor: buildFlavor) {
             return ScriptedLocationInjector()
         }
 #endif
         return DevLocationBridge()
+    }
+
+    /// A release-testing run with the test location injector: a scripted run that starts
+    /// no background services (no tunnel, reconnect, Bonjour or update checks).
+    static func usesScriptedInjector(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        buildFlavor: LocationInjectorBuildFlavor = .current
+    ) -> Bool {
+#if DEBUG
+        buildFlavor == .releaseTesting && environment[ProcessEnvironment.Keys.testLocationInjector] == "1"
+#else
+        false
+#endif
     }
 }
 

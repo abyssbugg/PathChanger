@@ -4,8 +4,8 @@
 Scans every file reported by ``git ls-files`` (tracked content only — the same
 set a fresh clone receives, so untracked scratch and ignored build output are
 out of scope) for REAL personal/device identifiers that must never be committed
-to this repository. This complements the regex key/token grep in ci.yml's
-"Check for Secrets" step: that step looks for credential *shapes*; this one
+to this repository. This complements the regex key/token grep in the CircleCI
+security-scan "Check for Secrets" step: that step looks for credential *shapes*; this one
 looks for *identity* shapes that leaked into F-17a's audit findings.
 
 Patterns (each reported as ``path:line: pattern: matched-text``):
