@@ -18,10 +18,10 @@ enum OnboardingStep: Int, CaseIterable {
 
     var title: String {
         switch self {
-        case .welcome: return "Welcome to PathChanger"
-        case .dependencies: return "System Dependencies"
-        case .deviceSetup: return "Device Setup"
-        case .complete: return "Ready to Go!"
+        case .welcome: return L10n.text("onboarding.welcome.title", "Welcome to PathChanger")
+        case .dependencies: return L10n.text("onboarding.step.dependencies", "System Dependencies")
+        case .deviceSetup: return L10n.text("onboarding.step.deviceSetup", "Device Setup")
+        case .complete: return L10n.text("onboarding.step.complete", "Ready to Go!")
         }
     }
 
@@ -68,9 +68,11 @@ class OnboardingViewModel: ObservableObject {
         let capabilitiesMissing: Bool
     }
 
-    /// Primary button title on the dependencies step: "Next" once all dependencies pass (AUDIT-17).
+    /// Primary button title on the dependencies step: localized "Next" once all dependencies pass (AUDIT-17 + BL-036).
     var dependenciesPrimaryButtonTitle: String {
-        dependencyResult?.allDependenciesMet == true ? "Next" : "Continue Anyway"
+        dependencyResult?.allDependenciesMet == true
+            ? L10n.text("onboarding.next", "Next")
+            : L10n.text("onboarding.continueAnyway", "Continue Anyway")
     }
 
     /// Decode and validate the six-capability probe via `SystemDiagnostics.evaluateCapabilityProbeOutput`
@@ -286,7 +288,7 @@ struct OnboardingView: View {
     private var footerView: some View {
         HStack {
             if viewModel.currentStep != .welcome {
-                Button("Back") {
+                Button(L10n.text("onboarding.back", "Back")) {
                     viewModel.previousStep()
                 }
                 .keyboardShortcut(.cancelAction)
@@ -296,7 +298,7 @@ struct OnboardingView: View {
             Spacer()
 
             if viewModel.currentStep == .complete {
-                Button("Get Started") {
+                Button(L10n.text("onboarding.getStarted", "Get Started")) {
                     viewModel.completeOnboarding()
                     dismiss()
                 }
@@ -312,7 +314,7 @@ struct OnboardingView: View {
                     .disabled(viewModel.isCheckingDependencies)
                     .recordsMapOverlayFrame("onboarding.primary")
                 } else {
-                    Button("Next") {
+                    Button(L10n.text("onboarding.next", "Next")) {
                         viewModel.nextStep()
                     }
                     .keyboardShortcut(.defaultAction)
@@ -331,16 +333,32 @@ struct OnboardingView: View {
         VStack(spacing: 20) {
             Spacer()
 
-            Text("Capability-Based iOS Location Simulation")
+            Text(L10n.text("onboarding.welcome.tagline", "Capability-Based iOS Location Simulation"))
                 .font(.title2)
                 .multilineTextAlignment(.center)
                 .foregroundColor(.secondary)
 
             VStack(alignment: .leading, spacing: 12) {
-                FeatureRow(icon: "location.fill", title: "GPS Simulation", description: "Set custom locations on your iOS device")
-                FeatureRow(icon: "arrow.triangle.2.circlepath", title: "Route Playback", description: "Follow GPX routes with realistic movement")
-                FeatureRow(icon: "wifi", title: "USB & WiFi", description: "Connect via USB or wireless tunnel")
-                FeatureRow(icon: "lock.shield.fill", title: "Secure", description: "All processing happens locally on your Mac")
+                FeatureRow(
+                    icon: "location.fill",
+                    title: L10n.text("onboarding.feature.gps.title", "GPS Simulation"),
+                    description: L10n.text("onboarding.feature.gps.description", "Set custom locations on your iOS device")
+                )
+                FeatureRow(
+                    icon: "arrow.triangle.2.circlepath",
+                    title: L10n.text("onboarding.feature.route.title", "Route Playback"),
+                    description: L10n.text("onboarding.feature.route.description", "Follow GPX routes with realistic movement")
+                )
+                FeatureRow(
+                    icon: "wifi",
+                    title: L10n.text("onboarding.feature.transport.title", "USB & WiFi"),
+                    description: L10n.text("onboarding.feature.transport.description", "Connect via USB or wireless tunnel")
+                )
+                FeatureRow(
+                    icon: "lock.shield.fill",
+                    title: L10n.text("onboarding.feature.secure.title", "Secure"),
+                    description: L10n.text("onboarding.feature.secure.description", "All processing happens locally on your Mac")
+                )
             }
             .padding(.vertical)
 
@@ -353,7 +371,7 @@ struct OnboardingView: View {
         VStack(spacing: 20) {
             if viewModel.isCheckingDependencies {
                 Spacer()
-                ProgressView("Checking system dependencies...")
+                ProgressView(L10n.text("onboarding.dependencies.checking", "Checking system dependencies..."))
                     .scaleEffect(1.2)
                 Spacer()
             } else if let result = viewModel.dependencyResult {
@@ -365,7 +383,7 @@ struct OnboardingView: View {
                                     .foregroundColor(Organic.statusGreen)
                                     .font(.title2)
                                     .accessibilityHidden(true)
-                                Text("All dependencies are installed!")
+                                Text(L10n.text("onboarding.dependencies.allInstalled", "All dependencies are installed!"))
                                     .font(.headline)
                             }
                             .padding()
@@ -378,7 +396,7 @@ struct OnboardingView: View {
                                     .foregroundColor(Organic.statusOrange)
                                     .font(.title2)
                                     .accessibilityHidden(true)
-                                Text("Some dependencies are missing")
+                                Text(L10n.text("onboarding.dependencies.someMissing", "Some dependencies are missing"))
                                     .font(.headline)
                             }
                             .padding()
@@ -413,7 +431,7 @@ struct OnboardingView: View {
                             }
                         )
 
-                        Button("Re-check Dependencies") {
+                        Button(L10n.text("onboarding.dependencies.recheck", "Re-check Dependencies")) {
                             Task { await viewModel.checkDependencies() }
                         }
                         .padding(.top)
@@ -422,7 +440,7 @@ struct OnboardingView: View {
                 }
             } else {
                 Spacer()
-                Text("Click Next to check dependencies")
+                Text(L10n.text("onboarding.dependencies.clickNext", "Click Next to check dependencies"))
                     .foregroundColor(.secondary)
                 Spacer()
             }
@@ -431,14 +449,26 @@ struct OnboardingView: View {
 
     private var deviceSetupStepView: some View {
         VStack(alignment: .leading, spacing: 20) {
-            Text("Prepare Your iOS Device")
+            Text(L10n.text("onboarding.deviceSetup.heading", "Prepare Your iOS Device"))
                 .font(.title2)
                 .fontWeight(.semibold)
 
             VStack(alignment: .leading, spacing: 16) {
-                SetupStep(number: 1, title: "Enable Developer Mode", description: "Settings → Privacy & Security → Developer Mode → ON")
-                SetupStep(number: 2, title: "Trust This Computer", description: "Connect via USB and tap 'Trust' when prompted")
-                SetupStep(number: 3, title: "Connect Device", description: "Use USB for fastest connection, or WiFi for convenience")
+                SetupStep(
+                    number: 1,
+                    title: L10n.text("onboarding.step2.title", "Enable Developer Mode"),
+                    description: L10n.text("onboarding.deviceSetup.developerMode.description", "Settings → Privacy & Security → Developer Mode → ON")
+                )
+                SetupStep(
+                    number: 2,
+                    title: L10n.text("onboarding.deviceSetup.trust.title", "Trust This Computer"),
+                    description: L10n.text("onboarding.deviceSetup.trust.description", "Connect via USB and tap 'Trust' when prompted")
+                )
+                SetupStep(
+                    number: 3,
+                    title: L10n.text("onboarding.step1.title", "Connect Device"),
+                    description: L10n.text("onboarding.deviceSetup.connect.description", "Use USB for fastest connection, or WiFi for convenience")
+                )
             }
 
             Spacer()
@@ -447,7 +477,7 @@ struct OnboardingView: View {
                 Image(systemName: "info.circle")
                     .foregroundColor(.blue)
                     .accessibilityHidden(true)
-                Text("Developer Mode requires an Apple ID and device restart")
+                Text(L10n.text("onboarding.deviceSetup.note", "Developer Mode requires an Apple ID and device restart"))
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -467,19 +497,19 @@ struct OnboardingView: View {
                 .foregroundColor(Organic.statusGreen)
                 .accessibilityHidden(true)
 
-            Text("You're All Set!")
+            Text(L10n.text("onboarding.complete.heading", "You're All Set!"))
                 .font(.title)
                 .fontWeight(.bold)
 
-            Text("PathChanger is ready to use")
+            Text(L10n.text("onboarding.complete.subtitle", "PathChanger is ready to use"))
                 .foregroundColor(.secondary)
 
             Spacer()
 
             VStack(alignment: .leading, spacing: 12) {
-                QuickTip(icon: "location.circle.fill", text: "Connect your device and start the tunnel")
-                QuickTip(icon: "map.fill", text: "Click the map to set a location")
-                QuickTip(icon: "arrow.triangle.2.circlepath", text: "Import GPX files for route playback")
+                QuickTip(icon: "location.circle.fill", text: L10n.text("onboarding.complete.tip1", "Connect your device and start the tunnel"))
+                QuickTip(icon: "map.fill", text: L10n.text("onboarding.complete.tip2", "Click the map to set a location"))
+                QuickTip(icon: "arrow.triangle.2.circlepath", text: L10n.text("onboarding.complete.tip3", "Import GPX files for route playback"))
             }
             .padding()
             .background(Color.secondary.opacity(0.1))
@@ -495,7 +525,7 @@ struct OnboardingView: View {
             Image(systemName: "checkmark.circle.fill")
                 .foregroundColor(Organic.statusGreen)
                 .accessibilityHidden(true)
-            Text("Copied to clipboard")
+            Text(L10n.text("onboarding.copied", "Copied to clipboard"))
                 .fontWeight(.medium)
         }
         .padding()
@@ -570,7 +600,7 @@ struct DependencyCard: View {
                         .foregroundColor(.secondary)
 
                     if let onInstall {
-                        Button("Install in PathChanger") {
+                        Button(L10n.text("onboarding.dependency.installButton", "Install in PathChanger")) {
                             onInstall()
                         }
                         .buttonStyle(.borderedProminent)
