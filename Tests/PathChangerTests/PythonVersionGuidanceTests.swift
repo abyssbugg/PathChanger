@@ -888,25 +888,41 @@ final class LocalizationCoverageTests: XCTestCase {
             XCTAssertTrue(clearDialogSection.contains("L10n.text(\"\(key)\","), "Clear confirmation dialog missing L10n.text for \(key)")
         }
 
+        let coachStart = try XCTUnwrap(content.range(of: "private var coachToast: some View {"))
+        let coachEnd = try XCTUnwrap(content.range(of: "private func updateCoach()", range: coachStart.upperBound..<content.endIndex))
+        let coachSection = String(content[coachStart.lowerBound..<coachEnd.lowerBound])
+        XCTAssertEqual(try matches(rawUIControlPattern, in: coachSection).map { $0[1] }, [], "coachToast hardcodes raw English strings")
+        for key in ["location.coach.ready", "location.coach.connectFirst", "location.coach.dismiss"] {
+            XCTAssertTrue(coachSection.contains("L10n.text(\"\(key)\","), "coachToast missing L10n.text call for \(key)")
+        }
+
         let reapplyBtnStart = try XCTUnwrap(content.range(of: "private func reapplyLocationButton("))
         let clearBtnEnd = try XCTUnwrap(content.range(of: "private func connectionTone(", range: reapplyBtnStart.upperBound..<content.endIndex))
         let reapplyAndClearSection = String(content[reapplyBtnStart.lowerBound..<clearBtnEnd.lowerBound])
         let rawActionLiterals = try matches(rawUIControlPattern, in: reapplyAndClearSection).map { $0[1] }
         XCTAssertEqual(rawActionLiterals, [], "Reapply and Clear controls hardcode raw English strings: \(rawActionLiterals)")
-        let contentKeys = [
-            "location.coach.ready", "location.coach.connectFirst", "location.coach.dismiss", "location.reapply.title",
-            "location.reapply.help", "location.reapply.hint", "action.clear", "location.clear.help", "location.clear.disabledHelp", "location.clear.hint"
+        let actionKeys = [
+            "location.reapply.title", "location.reapply.help", "location.reapply.hint",
+            "action.clear", "location.clear.help", "location.clear.disabledHelp", "location.clear.hint"
         ]
-        for key in contentKeys {
-            XCTAssertTrue(content.contains("L10n.text(\"\(key)\","), "ContentView missing L10n.text call for \(key)")
+        for key in actionKeys {
+            XCTAssertTrue(reapplyAndClearSection.contains("L10n.text(\"\(key)\","), "Reapply/Clear section missing L10n.text call for \(key)")
         }
 
         let chrome = try String(contentsOf: root.appendingPathComponent("PathChanger/UI/OrganicChrome.swift"), encoding: .utf8)
-        for key in ["tunnel.pill.helpReconnecting", "tunnel.stopDialog.title", "tunnel.stopDialog.confirm", "tunnel.stopDialog.message"] {
-            XCTAssertTrue(chrome.contains("L10n.text(\"\(key)\","), "OrganicChrome missing L10n.text call for \(key)")
+        let tunnelStart = try XCTUnwrap(chrome.range(of: "private var tunnelButton: some View {"))
+        let tunnelEnd = try XCTUnwrap(chrome.range(of: "private func chromeIconButton(", range: tunnelStart.upperBound..<chrome.endIndex))
+        let tunnelSection = String(chrome[tunnelStart.lowerBound..<tunnelEnd.lowerBound])
+        XCTAssertEqual(try matches(rawUIControlPattern, in: tunnelSection).map { $0[1] }, [], "OrganicChrome.tunnelButton hardcodes raw English strings")
+        for key in ["tunnel.pill.helpReconnecting", "tunnel.stopDialog.title", "tunnel.stopDialog.confirm", "tunnel.stopDialog.message", "action.cancel"] {
+            XCTAssertTrue(tunnelSection.contains("L10n.text(\"\(key)\","), "OrganicChrome.tunnelButton missing L10n.text call for \(key)")
         }
 
         let english = try table("en"), japanese = try table("ja")
+        let clearDisabledEn = try XCTUnwrap(english["location.clear.disabledHelp"], "missing en location.clear.disabledHelp")
+        let clearDisabledJa = try XCTUnwrap(japanese["location.clear.disabledHelp"], "missing ja location.clear.disabledHelp")
+        XCTAssertFalse(clearDisabledEn.contains("no simulated location is held"), "location.clear.disabledHelp must stay state-neutral (Clear is also disabled while clearing or disconnected)")
+        XCTAssertFalse(clearDisabledJa.contains("保持されていません"), "ja location.clear.disabledHelp must stay state-neutral")
         for stopKey in ["tunnel.stopDialog.message", "settingsPanel.tunnel.stopConfirm.message"] {
             let enMessage = try XCTUnwrap(english[stopKey], "missing en entry for \(stopKey)")
             let jaMessage = try XCTUnwrap(japanese[stopKey], "missing ja entry for \(stopKey)")
