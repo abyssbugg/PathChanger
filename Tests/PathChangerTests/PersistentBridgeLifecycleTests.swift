@@ -488,3 +488,114 @@ final class DeadBridgeMachineryTests: XCTestCase {
                        "the live AppState Clear is missing")
     }
 }
+
+/// PR 24 review round 2: holds a runtime rebuild open on the session gate until `end()`.
+@MainActor
+final class RuntimeRebuildHold {
+    private var continuation: CheckedContinuation<Void, Never>?
+    private var entered = false
+    private var task: Task<DependencyValidator.RuntimeRebuildOutcome?, Never>?
+
+    static func begin(_ testCase: XCTestCase) async -> RuntimeRebuildHold {
+        let hold = RuntimeRebuildHold()
+        let validator = DependencyValidator(check: { [] }, rebuild: { await hold.wait(); return "ok" })
+        let previous = ManagedRuntimeChangeGate.validator
+        ManagedRuntimeChangeGate.validator = { validator }
+        testCase.addTeardownBlock { @MainActor in
+            await hold.end()
+            ManagedRuntimeChangeGate.validator = previous
+        }
+        hold.task = Task { await validator.rebuildRuntimeFromTestedLock() }
+        for _ in 0..<200 where !hold.entered { await Task.yield() }
+        return hold
+    }
+
+    private func wait() async {
+        entered = true
+        await withCheckedContinuation { continuation = $0 }
+    }
+
+    func end() async {
+        continuation?.resume()
+        continuation = nil
+        _ = await task?.value
+    }
+}
+
+/// PR 24 review round 2 (cubic, sourcery, coderabbit): a rebuild never lands under a check already
+/// running, a restart never stops a tunnel it cannot start again, and an automatic reconnect waits
+/// for the rebuild instead of spending its attempts on refusals.
+@MainActor
+final class RuntimeRebuildGuardRound2Tests: XCTestCase {
+    private func waitFor(_ condition: @MainActor () async -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(5)
+        while !(await condition()) {
+            guard Date() < deadline else { XCTFail("timed out"); throw CancellationError() }
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+    }
+
+    func testARebuildWaitsForACheckAlreadyRunning() async {
+        var pausedCheck: CheckedContinuation<Void, Never>?
+        var checks = 0
+        var rebuildStarted = false
+        let stale = DependencyValidator.ValidationError(type: .pythonMissing, message: "stale", suggestion: "")
+        let validator = DependencyValidator(check: {
+            checks += 1
+            guard checks == 1 else { return [] }
+            await withCheckedContinuation { pausedCheck = $0 }
+            return [stale]
+        }, rebuild: { rebuildStarted = true; return "ok" })
+        let check = Task { await validator.validateAll() }
+        for _ in 0..<200 where pausedCheck == nil { await Task.yield() }
+        let rebuild = Task { await validator.rebuildRuntimeFromTestedLock() }
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertTrue(validator.isChangingRuntime)
+        XCTAssertFalse(rebuildStarted, "the rebuild changed the runtime under a running check")
+        pausedCheck?.resume()
+        await check.value
+        let outcome = await rebuild.value
+        XCTAssertEqual(outcome?.succeeded, true)
+        XCTAssertEqual(validator.validationStatus, .valid, "the earlier check's result landed on the rebuild's")
+        XCTAssertFalse(validator.showsRepairView)
+        XCTAssertEqual(checks, 2)
+    }
+
+    func testARestartDuringARebuildLeavesTheTunnelAlone() async {
+        let manager = TunneldManager.shared
+        manager.resetStopLatchForTesting()
+        addTeardownBlock { @MainActor in manager.resetStopLatchForTesting() }
+        _ = await RuntimeRebuildHold.begin(self)
+        await manager.restartTunnel()
+        XCTAssertFalse(manager.isStoppedByUser, "the restart stopped the tunnel before its start was refused")
+        XCTAssertEqual(manager.lastError, ManagedRuntimeChangeGate.refusalMessage)
+    }
+
+    func testATunnelReconnectWaitsForARebuildWithoutSpendingAttempts() async throws {
+        let udid = "00008130-0011223344556677"
+        let tunnel = FakeReconnectTunnel()
+        tunnel.automaticStartResult = .running
+        let sleeper = ControlledReconnectSleeper()
+        let clock = ReconnectTestClock()
+        let reconnector = TunnelAutoReconnector(environment: TunnelAutoReconnectEnvironment(
+            isEnabled: true, tunnel: tunnel, sleeper: sleeper, now: { clock.now }
+        ))
+        addTeardownBlock { @MainActor in reconnector.cancel() }
+        let rebuild = await RuntimeRebuildHold.begin(self)
+        tunnel.state = .running
+        reconnector.noteVisibleDevices([])
+        tunnel.state = .error("Health check failed")
+        try await waitFor { await sleeper.pendingCount() == 1 }
+        clock.now += 3
+        reconnector.noteVisibleDevices([udid])
+        try await waitFor { await sleeper.recordedRequests().count == 2 && sleeper.pendingCount() == 1 }
+        let deferral = await sleeper.recordedRequests().last
+        XCTAssertEqual(deferral, TunnelAutoReconnector.runtimeChangeRecheckSeconds)
+        XCTAssertTrue(tunnel.automaticStarts.isEmpty, "an attempt ran during the rebuild")
+        await rebuild.end()
+        await sleeper.releaseOldest()
+        try await waitFor { tunnel.automaticStarts == [udid] }
+        try await waitFor { !reconnector.isReconnecting }
+        XCTAssertNil(reconnector.exhaustedLimit)
+    }
+}
