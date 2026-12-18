@@ -305,11 +305,21 @@ final class MountedUIHonestyTests: XCTestCase {
         let cardTitleBody = String(modeCard[cardTitleStart.lowerBound..<cardTitleEnd.lowerBound])
         XCTAssertTrue(cardTitleBody.contains("localizedLabel") && cardTitleBody.contains("location.mode.jumpTeleport"),
                       "AppMode.cardTitle must return localized mode titles instead of raw English literals")
-        XCTAssertTrue(modeCard.contains(".accessibilityLabel(L10n.Accessibility.closeModeCard(mode.cardTitle))"),
+        let headerStart = try XCTUnwrap(modeCard.range(of: "private var header: some View {"))
+        let headerEnd = try XCTUnwrap(modeCard.range(of: "private var routeBlock: some View {", range: headerStart.upperBound..<modeCard.endIndex))
+        let headerBody = String(modeCard[headerStart.lowerBound..<headerEnd.lowerBound])
+        XCTAssertTrue(headerBody.contains(".help(L10n.Action.close)"),
+                      "ModeContextCard close button must localize its tooltip via L10n.Action.close")
+        XCTAssertFalse(headerBody.contains(".help(\"Close\")"),
+                       "ModeContextCard close button must not hardcode English .help(\"Close\")")
+        XCTAssertTrue(headerBody.contains(".accessibilityLabel(L10n.Accessibility.closeModeCard(mode.cardTitle))"),
                       "ModeContextCard close button must localize its accessibilityLabel")
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let jaData = try Data(contentsOf: root.appendingPathComponent("PathChanger/Resources/ja.lproj/Localizable.strings"))
         let jaTable = try XCTUnwrap(PropertyListSerialization.propertyList(from: jaData, format: nil) as? [String: String])
+        let jaCloseAction = try XCTUnwrap(jaTable["action.close"], "missing ja entry for action.close")
+        XCTAssertFalse(jaCloseAction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || jaCloseAction == "Close",
+                       "ja action.close must be localized and non-empty")
         let jaShowFormat = try XCTUnwrap(jaTable["accessibility.panel.show"])
         let jaCloseFormat = try XCTUnwrap(jaTable["accessibility.panel.closeCard"])
         for (key, englishName) in [
