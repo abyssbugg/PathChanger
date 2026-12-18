@@ -20,7 +20,7 @@ struct TunnelNotice: Equatable {
         "Waiting for your iPhone on Wi‑Fi. Unlock it and keep it on this network. Click the tunnel button to cancel."
 
     static let tunnelReconnectingText =
-        "Connection to the iPhone lost. PathChanger keeps trying to reconnect, waiting at most 30 seconds between attempts, until the phone is back or you click the tunnel button to stop. Keep it unlocked and on this Wi‑Fi, or connect the cable."
+        "Connection to the iPhone lost. PathChanger keeps trying to reconnect for up to 30 minutes, waiting at most 30 seconds between attempts, until the phone is back or you click the tunnel button to stop. Keep it unlocked and on this Wi‑Fi, or connect the cable."
 
     static func resolve(
         isWaitingForDevice: Bool,
@@ -30,7 +30,7 @@ struct TunnelNotice: Equatable {
         tunnelError: String?
     ) -> TunnelNotice? {
         // PathChanger reopens the tunnel itself (live 2026-11-03): its own words win over
-        // the device wait inside an automatic attempt. The retries never end, so the last
+        // the device wait inside an automatic attempt. The retries can run for 30 minutes, so the last
         // attempt's failure shows under them (review 2026-11-03 issue 2): a refusal that
         // lasts hours is visible, not hidden behind "Reconnecting…".
         if isTunnelReconnecting {
@@ -286,8 +286,8 @@ struct TunnelPillModel: Equatable {
         }
     }
 
-    /// A stopped tunnel is the one filled call to action in the title bar.
-    var isPrimary: Bool { phase == .stopped }
+    /// A confirmed stopped tunnel is the one filled call to action; unconfirmed Stop shows status + action (AUDIT-08).
+    var isPrimary: Bool { phase == .stopped && !stopUnconfirmed }
 }
 
 extension TunnelNotice {
@@ -723,7 +723,7 @@ struct ContentView: View {
 
     /// The status section in one of its forms; `records` is false for the measuring copies.
     private func statusBarPanel(_ form: LocationRowPlan.StatusForm, records: Bool) -> some View {
-        let iconActions = form == .iconActions
+        let iconActions = form.usesIconActions
         return HStack(spacing: LocationPanelMetrics.statusSpacing) {
             statusCluster(form: form, records: records)
             if let reapply = reapplyLocationButton(iconOnly: iconActions) {

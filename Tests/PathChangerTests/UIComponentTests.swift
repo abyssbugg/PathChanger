@@ -992,6 +992,31 @@ final class TunnelPillModelTests: XCTestCase {
         XCTAssertFalse(model(device: false).isEnabled, "nothing to start without a phone")
     }
 
+    func testAnUnconfirmedStopIsNotPrimarySoItsStatusStaysVisible() {
+        let withDevice = TunnelPillModel.resolve(
+            isRunning: false, requiresLocationQuitDecision: false,
+            isWaitingForDevice: false, isStarting: false, isError: false,
+            isAutoReconnecting: false, hasSelectedDevice: true,
+            stopUnconfirmed: true, retryRemaining: 2, retryBudget: 3
+        )
+        XCTAssertEqual(withDevice.phase, .stopped)
+        XCTAssertFalse(withDevice.isPrimary, "unconfirmed stop must render statusText + actionText instead of the primary Start face")
+        XCTAssertEqual(withDevice.statusText, "Stop requested — disconnection not confirmed.")
+        XCTAssertEqual(withDevice.actionText, "Start tunnel")
+        XCTAssertTrue(withDevice.showsRetryDisconnect)
+
+        let withoutDevice = TunnelPillModel.resolve(
+            isRunning: false, requiresLocationQuitDecision: false,
+            isWaitingForDevice: false, isStarting: false, isError: false,
+            isAutoReconnecting: false, hasSelectedDevice: false,
+            stopUnconfirmed: true, retryRemaining: 2, retryBudget: 3
+        )
+        XCTAssertFalse(withoutDevice.isPrimary)
+        XCTAssertFalse(withoutDevice.isEnabled, "Start tunnel stays disabled without a selected device")
+        XCTAssertTrue(withoutDevice.showsRetryDisconnect, "Retry disconnect stays available without a selected device")
+        XCTAssertNotNil(withoutDevice.retryDisconnectTitle)
+    }
+
     func testTheLastAttemptLineIsItsOwnLabelledLine() {
         let notice = TunnelNotice(text: "Connection to the iPhone lost.\nLast attempt: iPhone is not reachable.\nReapplying…", isError: true)
         XCTAssertEqual(notice.lines, [

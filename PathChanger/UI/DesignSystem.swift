@@ -101,7 +101,12 @@ enum LocationPanelMetrics {
 struct LocationRowPlan: Equatable {
     /// Most to least room: titles, values only, icon actions, then the Applied cell without its place name,
     /// then the Connection cell as Ready plus its measured-transport glyph (owner decision 2026-12-07).
-    enum StatusForm: Int, CaseIterable, Hashable { case titled, valuesOnly, iconActions, appliedShort, connectionCompact }
+    enum StatusForm: Int, CaseIterable, Hashable {
+        case titled, valuesOnly, iconActions, appliedShort, connectionCompact
+
+        /// AUDIT-18 item 2: once Reapply/Clear compact to icons, every narrower form keeps them icon-only.
+        var usesIconActions: Bool { rawValue >= Self.iconActions.rawValue }
+    }
 
     /// The ideal width of every form, measured from copies that are never shown.
     struct Widths: Equatable {
