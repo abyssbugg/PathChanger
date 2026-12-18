@@ -156,7 +156,11 @@ class MountRecordReleasesTheConnection(unittest.TestCase):
             await close(device.conn, key)
 
         device.conn._mount_ddi = mount_then_close
-        asyncio.run(device.conn.ddi_mount(UDID))
+        # PR 13 review round 4 (cubic 4982162793): the mount itself still succeeds, so a
+        # failure reply cannot make the "records nothing" checks pass.
+        reply = asyncio.run(device.conn.ddi_mount(UDID))
+        self.assertTrue(reply.get("success"), reply)
+        self.assertTrue(reply.get("mounted"), reply)
         return device, key
 
     def test_a_mount_finishing_after_its_connection_closed_records_nothing(self):
