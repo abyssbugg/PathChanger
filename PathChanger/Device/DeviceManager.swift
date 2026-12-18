@@ -1129,11 +1129,12 @@ class DeviceManager: ObservableObject {
                 "usbmux", "list"
             ])
 
-            applyUsbmuxTransportObservation(output)
+            // PR 11 review round 4: an unreadable scan is not an absence, so it is no transport miss.
             if let failure = Self.usbDiscoveryReadFailure(output) {
                 Logger.error(failure, category: .device)
                 return DiscoveryAttempt(devices: [], errorMessage: failure)
             }
+            applyUsbmuxTransportObservation(output)
             let baseDevices = parseDeviceListJSON(output, connectionType: ConnectionType.usb)
 
             // For each USB device, fetch detailed lockdown info to get DeviceName
@@ -1424,6 +1425,8 @@ class DeviceManager: ObservableObject {
             let output = try await runPython(arguments: [
                 "-m", "pymobiledevice3", "usbmux", "list",
             ])
+            // An unreadable scan keeps the transports as they are (PR 11 review round 4).
+            guard Self.usbDiscoveryReadFailure(output) == nil else { return }
             applyUsbmuxTransportObservation(output)
         } catch {
             applyUsbmuxTransportObservation("[]")
