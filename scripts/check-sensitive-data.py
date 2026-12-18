@@ -336,11 +336,41 @@ def _nfc(text: str) -> str:
 _NAME_EDGE = r"[\w\u0300-\u036f]"
 
 
+# Names match by casefold, as load_personal_names deduplicates them: straße and
+# STRASSE are one name (PR 14 review round 2). The pattern and the scanned text
+# are both NFC, then casefolded; str.casefold folds one code point at a time.
+def _fold(text: str) -> str:
+    return _nfc(text).casefold()
+
+
 def personal_name_regex(names: list[str]) -> "re.Pattern[str] | None":
     if not names:
         return None
-    alternatives = "|".join(re.escape(_nfc(name)) for name in names)
-    return re.compile(rf"(?<!{_NAME_EDGE})(?:{alternatives})(?!{_NAME_EDGE})", re.IGNORECASE)
+    alternatives = "|".join(re.escape(_fold(name)) for name in names)
+    return re.compile(rf"(?<!{_NAME_EDGE})(?:{alternatives})(?!{_NAME_EDGE})")
+
+
+def hide_names(text: str, personal_re: "re.Pattern[str] | None") -> str:
+    # Folding can change the length (ß -> ss), so each folded character keeps the
+    # index of the NFC character it came from, and a hit hides those characters.
+    if personal_re is None:
+        return text
+    nfc = _nfc(text)
+    folded: list[str] = []
+    origin: list[int] = []
+    for index, char in enumerate(nfc):
+        piece = char.casefold()
+        folded.append(piece)
+        origin += [index] * len(piece)
+    spans = [(origin[m.start()], origin[m.end() - 1] + 1)
+             for m in personal_re.finditer("".join(folded)) if m.end() > m.start()]
+    shown, cursor = [], 0
+    for start, end in spans:
+        if start < cursor:
+            continue
+        shown.append(nfc[cursor:start] + "<listed name>")
+        cursor = end
+    return "".join(shown) + nfc[cursor:]
 
 
 def ci_requires_names(environ) -> bool:
@@ -357,20 +387,26 @@ def find_violations(
     violations: list[tuple[str, int, str, str]] = []
     for rel_path in paths:
         # A listed name in a tracked path is a hit too (PR 14 review, BL-027).
-        if personal_re and personal_re.search(_nfc(rel_path)):
+        if personal_re and personal_re.search(_fold(rel_path)):
             violations.append((rel_path, 0, PATTERN_NAMES["personal"], ""))
         file_path = root / rel_path
         try:
             raw = file_path.read_bytes()
         except OSError as error:
-            sys.stderr.write(f"check-sensitive-data: cannot read {rel_path}: {error}\n")
+            # The error text holds the absolute path (the account name) and the path
+            # may hold a listed name: print the hidden path and the error type only
+            # (PR 14 review round 2).
+            sys.stderr.write(
+                f"check-sensitive-data: cannot read {hide_names(rel_path, personal_re)} "
+                f"({type(error).__name__})\n"
+            )
             raise SystemExit(2)
         text = raw.decode("utf-8", errors="replace")
         for line_number, line in enumerate(text.splitlines(), start=1):
             if _line_exempt(rel_path, line):
                 continue
             for key, regex in scanners:
-                subject = _nfc(line) if key == "personal" else line
+                subject = _fold(line) if key == "personal" else line
                 for match in regex.finditer(subject):
                     if _classify(key, match):
                         continue
@@ -397,7 +433,7 @@ def run(paths: list[str], root: Path, environ, config_path: Path) -> int:
 
     def shown(path: str) -> str:
         # A listed name in a path is hidden too (PR 14 review, BL-026).
-        return personal_re.sub("<listed name>", _nfc(path)) if personal_re else path
+        return hide_names(path, personal_re)
 
     # No hit prints its matched text: CI logs are public, and the text is the
     # sensitive part (PR 14 review, BL-026). A personal name is reported by file only.
