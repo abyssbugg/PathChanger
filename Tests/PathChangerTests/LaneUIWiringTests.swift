@@ -635,8 +635,15 @@ final class DiagnosticsTunnelEndpointTests: XCTestCase {
         let sessionReason = DiagnosticsRebuildPolicy.disabledReason(isRebuilding: false, sessionActive: true)
         XCTAssertTrue(sessionReason?.contains("Stop") == true, sessionReason ?? "nil")
 
-        // Behavioral check: a failed optional rebuild preserves a usable runtime (showsRepairView stays false)
-        // and reports the error inline via the shared observable rebuilder.
+        // Both DiagnosticsView and DiagnosticsSheet default-observe the shared singleton instance.
+        XCTAssertTrue(DiagnosticsView().rebuilder === DiagnosticsRuntimeRebuilder.shared,
+                      "DiagnosticsView must observe DiagnosticsRuntimeRebuilder.shared by default")
+        XCTAssertTrue(DiagnosticsSheet().rebuilder === DiagnosticsRuntimeRebuilder.shared,
+                      "DiagnosticsSheet must observe DiagnosticsRuntimeRebuilder.shared by default")
+
+        // Behavioral check on a dedicated rebuilder instance (isolated from .shared): a failed
+        // optional rebuild preserves a usable runtime (showsRepairView stays false) and reports
+        // the error inline.
         let healthyValidator = DependencyValidator(check: { [] }, rebuild: { "" })
         await healthyValidator.validateAll()
         XCTAssertFalse(healthyValidator.showsRepairView)
@@ -654,8 +661,8 @@ final class DiagnosticsTunnelEndpointTests: XCTestCase {
         XCTAssertFalse(rebuilder.isRebuilding)
         XCTAssertFalse(healthyValidator.showsRepairView, "failed optional lock-drift rebuild must not swap the main UI to the repair view")
 
-        // Single-flight across sheet lifecycle: a concurrent rebuild request is refused while
-        // the first rebuild is still running, and refuses to start if DependencyValidator is installing.
+        // Single-flight on a single rebuilder instance: a concurrent rebuild request is refused
+        // while the first rebuild is still running, and refuses to start if DependencyValidator is installing.
         var rebuildExecutions = 0
         var resumeRebuild: CheckedContinuation<String, Error>?
         let firstTask = Task {
@@ -673,7 +680,18 @@ final class DiagnosticsTunnelEndpointTests: XCTestCase {
         while !rebuilder.isRebuilding || resumeRebuild == nil, Date() < deadline {
             try? await Task.sleep(nanoseconds: 5_000_000)
         }
-        XCTAssertTrue(rebuilder.isRebuilding, "shared rebuilder must publish active state while rebuild runs")
+        guard let continuation = resumeRebuild else {
+            firstTask.cancel()
+            XCTFail("first rebuild never reached its suspension point")
+            return
+        }
+        var resumed = false
+        defer {
+            if !resumed {
+                continuation.resume(returning: "cancelled")
+            }
+        }
+        XCTAssertTrue(rebuilder.isRebuilding, "rebuilder must publish active state while rebuild runs")
         let duplicateOutcome = await rebuilder.rebuild(
             validator: healthyValidator,
             performRebuild: { _ in
@@ -682,7 +700,8 @@ final class DiagnosticsTunnelEndpointTests: XCTestCase {
             }
         )
         XCTAssertNil(duplicateOutcome, "second concurrent rebuild must be refused while first rebuild is active")
-        resumeRebuild?.resume(returning: "ok")
+        resumed = true
+        continuation.resume(returning: "ok")
         let firstOutcome = await firstTask.value
         XCTAssertEqual(firstOutcome?.succeeded, true)
         XCTAssertEqual(rebuildExecutions, 1, "only one rebuild may execute across concurrent triggers")
