@@ -723,7 +723,7 @@ struct ContentView: View {
 
     /// The status section in one of its forms; `records` is false for the measuring copies.
     private func statusBarPanel(_ form: LocationRowPlan.StatusForm, records: Bool) -> some View {
-        let iconActions = form == .iconActions
+        let iconActions = form.usesIconActions
         return HStack(spacing: LocationPanelMetrics.statusSpacing) {
             statusCluster(form: form, records: records)
             if let reapply = reapplyLocationButton(iconOnly: iconActions) {
