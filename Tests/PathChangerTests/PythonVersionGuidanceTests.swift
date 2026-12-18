@@ -843,69 +843,85 @@ final class LocalizationCoverageTests: XCTestCase {
         XCTAssertEqual(L10n.text("q6.test.missingKey", "Fallback English"), "Fallback English")
     }
 
-    /// BL-036: OnboardingView, ContentView coach/reapply/clear UI, and OrganicChrome's
-    /// reconnect tooltip and stop-tunnel confirmation dialog must route all user-facing copy
-    /// through `L10n.text` with matching `en`/`ja` catalog entries.
+    /// BL-036: OnboardingView, ContentView coach/reapply/clear UI (including disabled reasons
+    /// and the Clear confirmation dialog), and OrganicChrome's reconnect tooltip and stop-tunnel
+    /// confirmation dialog must route all user-facing copy through `L10n.text` with matching
+    /// `en`/`ja` catalog entries and honest stop-dialog wording.
     func testOnboardingCoachAndTunnelDialogStringsAreLocalized() throws {
         let onboarding = try String(contentsOf: root.appendingPathComponent("PathChanger/UI/OnboardingView.swift"), encoding: .utf8)
-        for forbidden in [
-            "Button(\"Back\")",
-            "Button(\"Get Started\")",
-            "Button(\"Continue Anyway\")",
-            "Button(\"Next\")",
-            "Button(\"Install in PathChanger\")",
-            "Button(\"Re-check Dependencies\")",
-            "Text(\"Capability-Based iOS Location Simulation\")",
-            "Text(\"All dependencies are installed!\")",
-            "Text(\"Some dependencies are missing\")",
-            "Text(\"Prepare Your iOS Device\")",
-            "Text(\"You're All Set!\")",
-            "Text(\"Copied to clipboard\")",
-            "ProgressView(\"Checking system dependencies...\")",
-            "case .welcome: return \"Welcome to PathChanger\"",
-            "case .dependencies: return \"System Dependencies\"",
-            "case .deviceSetup: return \"Device Setup\"",
-            "case .complete: return \"Ready to Go!\""
-        ] {
-            XCTAssertFalse(onboarding.contains(forbidden), "OnboardingView still hardcodes \(forbidden)")
+        let rawUIControlPattern = #"(?:\b(?:Button|Text|Label|ProgressView)|\.(?:help|accessibilityLabel|accessibilityHint|confirmationDialog))\(\s*"([^"]+)""#
+        let rawOnboardingLiterals = try matches(rawUIControlPattern, in: onboarding)
+            .map { $0[1] }
+            .filter { $0 != #"\(number)"# }
+        XCTAssertEqual(rawOnboardingLiterals, [], "OnboardingView hardcodes raw UI literals: \(rawOnboardingLiterals)")
+        let onboardingKeys = [
+            "onboarding.welcome.title", "onboarding.step.dependencies", "onboarding.step.deviceSetup", "onboarding.step.complete",
+            "onboarding.back", "onboarding.getStarted", "onboarding.continueAnyway", "onboarding.next", "onboarding.welcome.tagline",
+            "onboarding.dependencies.checking", "onboarding.dependencies.allInstalled", "onboarding.dependencies.someMissing",
+            "onboarding.dependencies.recheck", "onboarding.dependencies.clickNext", "onboarding.dependency.installButton",
+            "onboarding.deviceSetup.heading", "onboarding.complete.heading", "onboarding.copied"
+        ]
+        for key in onboardingKeys {
+            XCTAssertTrue(onboarding.contains("L10n.text(\"\(key)\","), "OnboardingView missing L10n.text call for \(key)")
         }
-        let onboardingCalls = try matches(#"L10n\.text\("#, in: onboarding).count
-        XCTAssertGreaterThanOrEqual(onboardingCalls, 30, "OnboardingView should localize its user-facing strings via L10n.text")
 
         let content = try String(contentsOf: root.appendingPathComponent("PathChanger/UI/ContentView.swift"), encoding: .utf8)
-        for forbidden in [
-            "? \"Click the map to set a destination — the card comes to you.\"",
-            ": \"Connect a device or start the tunnel, then click the map.\"",
-            "Button(\"Got it\")",
-            "Label(\"Reapply location\", systemImage:",
-            "Label(\"Clear\", systemImage: \"xmark.circle\")",
-            "?? \"Send the held location to the iPhone again over the current connection\""
-        ] {
-            XCTAssertFalse(content.contains(forbidden), "ContentView still hardcodes \(forbidden)")
+        let reapplyEnumStart = try XCTUnwrap(content.range(of: "enum LocationReapplyAvailability: Equatable {"))
+        let reapplyEnumEnd = try XCTUnwrap(content.range(of: "static func resolve(", range: reapplyEnumStart.upperBound..<content.endIndex))
+        let reapplyReasonsSection = String(content[reapplyEnumStart.lowerBound..<reapplyEnumEnd.lowerBound])
+        let reapplyReasonKeys = [
+            "location.reapply.reason.tunnelNotLive", "location.reapply.reason.nothingHeld", "location.reapply.reason.clearing",
+            "location.reapply.reason.clearUnresolved", "location.reapply.reason.reapplying"
+        ]
+        for key in reapplyReasonKeys {
+            XCTAssertTrue(reapplyReasonsSection.contains("L10n.text(\"\(key)\","), "LocationReapplyAvailability missing L10n.text for \(key)")
+        }
+
+        let clearDialogStart = try XCTUnwrap(content.range(of: "isClearConfirmationShown"))
+        let clearDialogAnchor = content.index(clearDialogStart.lowerBound, offsetBy: -120, limitedBy: content.startIndex) ?? content.startIndex
+        let clearDialogEnd = try XCTUnwrap(content.range(of: "private var locationRowMeasurements:", range: clearDialogStart.upperBound..<content.endIndex))
+        let clearDialogSection = String(content[clearDialogAnchor..<clearDialogEnd.lowerBound])
+        let rawClearDialogLiterals = try matches(rawUIControlPattern, in: clearDialogSection)
+            .map { $0[1] }.filter { $0 != "Location" }
+        XCTAssertEqual(rawClearDialogLiterals, [], "Clear confirmation dialog hardcodes raw English literals: \(rawClearDialogLiterals)")
+        for key in ["location.clearDialog.title", "location.action.clear", "action.cancel", "location.clearDialog.message"] {
+            XCTAssertTrue(clearDialogSection.contains("L10n.text(\"\(key)\","), "Clear confirmation dialog missing L10n.text for \(key)")
+        }
+
+        let reapplyBtnStart = try XCTUnwrap(content.range(of: "private func reapplyLocationButton("))
+        let clearBtnEnd = try XCTUnwrap(content.range(of: "private func connectionTone(", range: reapplyBtnStart.upperBound..<content.endIndex))
+        let reapplyAndClearSection = String(content[reapplyBtnStart.lowerBound..<clearBtnEnd.lowerBound])
+        let rawActionLiterals = try matches(rawUIControlPattern, in: reapplyAndClearSection).map { $0[1] }
+        XCTAssertEqual(rawActionLiterals, [], "Reapply and Clear controls hardcode raw English strings: \(rawActionLiterals)")
+        let contentKeys = [
+            "location.coach.ready", "location.coach.connectFirst", "location.coach.dismiss", "location.reapply.title",
+            "location.reapply.help", "location.reapply.hint", "action.clear", "location.clear.help", "location.clear.disabledHelp", "location.clear.hint"
+        ]
+        for key in contentKeys {
+            XCTAssertTrue(content.contains("L10n.text(\"\(key)\","), "ContentView missing L10n.text call for \(key)")
         }
 
         let chrome = try String(contentsOf: root.appendingPathComponent("PathChanger/UI/OrganicChrome.swift"), encoding: .utf8)
-        for forbidden in [
-            "? \"PathChanger keeps trying to reconnect. Click to stop reconnecting.\"",
-            "\"Stop the tunnel?\",\n            isPresented: $confirmTunnelStop",
-            "Button(\"Stop Tunnel\", role: .destructive)",
-            "Text(\"The simulated location is held over this tunnel. Stopping it ends the location on the device.\")"
-        ] {
-            XCTAssertFalse(chrome.contains(forbidden), "OrganicChrome still hardcodes \(forbidden)")
+        for key in ["tunnel.pill.helpReconnecting", "tunnel.stopDialog.title", "tunnel.stopDialog.confirm", "tunnel.stopDialog.message"] {
+            XCTAssertTrue(chrome.contains("L10n.text(\"\(key)\","), "OrganicChrome missing L10n.text call for \(key)")
         }
 
-        let japanese = try table("ja")
-        for key in [
-            "onboarding.step.dependencies",
-            "onboarding.continueAnyway",
-            "onboarding.dependency.installButton",
-            "location.coach.ready",
-            "location.reapply.title",
-            "tunnel.pill.helpReconnecting",
-            "tunnel.stopDialog.title"
-        ] {
-            let value = try XCTUnwrap(japanese[key], "missing ja entry for \(key)")
-            XCTAssertFalse(value.isEmpty, "empty ja entry for \(key)")
+        let english = try table("en"), japanese = try table("ja")
+        for stopKey in ["tunnel.stopDialog.message", "settingsPanel.tunnel.stopConfirm.message"] {
+            let enMessage = try XCTUnwrap(english[stopKey], "missing en entry for \(stopKey)")
+            let jaMessage = try XCTUnwrap(japanese[stopKey], "missing ja entry for \(stopKey)")
+            XCTAssertFalse(enMessage.contains("Stopping it ends the location"), "\(stopKey) must not promise Stop unconditionally ends device location")
+            XCTAssertTrue(enMessage.contains("confirm") && enMessage.contains("may remain held"), "\(stopKey) must note unconfirmed disconnect may keep location held")
+            XCTAssertFalse(jaMessage.contains("停止するとデバイス上の位置情報も終了します") || jaMessage.contains("停止すると、デバイス上の位置は終了します"), "ja \(stopKey) must not promise Stop ends location")
+            XCTAssertTrue(jaMessage.contains("確認できない") && jaMessage.contains("保持されたまま"), "ja \(stopKey) must note unconfirmed disconnect may keep location held")
+        }
+        let requiredJapaneseKeys = reapplyReasonKeys + [
+            "onboarding.step.dependencies", "onboarding.continueAnyway", "onboarding.dependency.installButton", "location.coach.ready",
+            "location.reapply.title", "location.clear.help", "location.clear.disabledHelp", "location.clear.hint",
+            "location.clearDialog.title", "location.clearDialog.message", "tunnel.pill.helpReconnecting", "tunnel.stopDialog.title", "tunnel.stopDialog.message"
+        ]
+        for key in requiredJapaneseKeys {
+            XCTAssertFalse(try XCTUnwrap(japanese[key], "missing ja entry for \(key)").isEmpty, "empty ja entry for \(key)")
         }
     }
 }
