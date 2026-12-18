@@ -301,6 +301,8 @@ struct DiagnosticsSheet: View {
                 }
                 .buttonStyle(.plain)
                 .keyboardShortcut(.escape)
+                .help("Close Diagnostics")
+                .accessibilityLabel("Close Diagnostics")
             }
             .padding(.horizontal)
             .padding(.top, 12)

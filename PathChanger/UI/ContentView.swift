@@ -490,7 +490,7 @@ struct ContentView: View {
                         .accessibilitySortPriority(1) // UI-008: VoiceOver reads the panel and cards before the map
                 }
             }
-            .background(Organic.bg)
+            .background(Organic.bg).disabled(showSettings).accessibilityHidden(showSettings).allowsHitTesting(!showSettings)
 
             if showSettings {
                 OrganicSettingsSheet(isPresented: $showSettings)
@@ -949,7 +949,7 @@ struct ContentView: View {
                 .shadow(color: Organic.shadow.opacity(0.08), radius: 3, y: 1)
         }
         .buttonStyle(.plain)
-        .help(cardOpen || savedOpen ? "Hide panel" : "Show \(selectedMode.cardTitle) panel")
+        .help(cardOpen || savedOpen ? "Hide panel" : "Show \(selectedMode.cardTitle) panel").accessibilityLabel(cardOpen || savedOpen ? "Hide panel" : "Show \(selectedMode.cardTitle) panel")
     }
 
     private var coachToast: some View {
