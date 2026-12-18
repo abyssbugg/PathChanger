@@ -328,7 +328,10 @@ enum TestAppWindow {
         await settle(window, view, size: size)
         let deadline = now().addingTimeInterval(seconds)
         var nextRelayout = now().addingTimeInterval(0.3)
-        while !ready(), now() < deadline {
+        // The loop's own last check is the result: asking again after the deadline could
+        // report a late success, and `measureGrid` counts steady passes inside `ready`.
+        var held = ready()
+        while !held, now() < deadline {
             if now() >= nextRelayout {
                 for width in [size.width + 1, size.width] {
                     window.setContentSize(CGSize(width: width, height: size.height))
@@ -341,8 +344,9 @@ enum TestAppWindow {
             view.layoutSubtreeIfNeeded()
             RunLoop.main.run(until: Date().addingTimeInterval(0.03))
             await Task.yield()
+            held = ready()
         }
-        return ready()
+        return held
     }
 
     /// Close, minimise and zoom in top-left coordinates of the window.
