@@ -217,8 +217,59 @@ final class UsbmuxListUSBCheckTests: XCTestCase {
     func testTheSharedScannerFindsEveryObjectArrayInOrder() {
         let arrays = JSONObjectArrayScanner.arrays(in: "x [1/2] [] y " + usbPhone + #" [{"a": "]"}]"#)
         XCTAssertEqual(arrays.map(\.count), [0, 1, 1])
-        XCTAssertEqual(JSONObjectArrayScanner.first(in: "noise " + usbPhone)?.count, 1)
-        XCTAssertNil(JSONObjectArrayScanner.first(in: "] no array ["))
+        XCTAssertTrue(JSONObjectArrayScanner.scan("] no array [").arrays.isEmpty)
+        XCTAssertTrue(JSONObjectArrayScanner.scan("] no array [").isComplete)
+        XCTAssertEqual(JSONObjectArrayScanner.arrays(in: #"[[1], "[", {"a": 1}] "# + usbPhone).map(\.count), [1],
+                       "an array inside a span that does not parse is still found, a quoted bracket is not one")
+    }
+
+    /// PR 11 review (round 2): malformed output full of brackets is read in linear time. Every unclosed "[" used to
+    /// rescan the rest of the output, so 1 MB of "[" stalled the main actor for minutes.
+    func testBracketFloodsAreReadInLinearTime() {
+        let floods = [String(repeating: "[", count: 200_000),
+                      String(repeating: "[{", count: 100_000),
+                      String(repeating: "[", count: 100_000) + String(repeating: "]", count: 100_000),
+                      String(repeating: #"["\"#, count: 60_000) + usbPhone]
+        for flood in floods {
+            let started = Date()
+            let scan = JSONObjectArrayScanner.scan(flood)
+            XCTAssertLessThan(Date().timeIntervalSince(started), 1.0, String(flood.prefix(8)))
+            XCTAssertTrue(scan.arrays.allSatisfy(\.isEmpty) || flood.hasSuffix(usbPhone), String(flood.prefix(8)))
+        }
+        let started = Date()
+        let probe = TunneldManager.usbmuxProbe(result(stdout: String(repeating: "[", count: 200_000) + usbPhone), for: nil)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 1.0)
+        XCTAssertEqual(probe, .usb, "a list after unclosed brackets is still found")
+    }
+
+    /// PR 11 review (round 2): a scan that ran out of its work budget is unreadable output, never "not listed".
+    func testAScanOverItsWorkBudgetIsAFailedProbe() {
+        let unreadable = JSONObjectArrayScanner.scan(String(repeating: "x", count: 10), workLimit: 4)
+        XCTAssertFalse(unreadable.isComplete)
+        XCTAssertTrue(JSONObjectArrayScanner.scan(usbPhone, workLimit: 10_000).isComplete)
+        let incomplete = TunneldManager.usbmuxProbe(scan: .init(arrays: [], isComplete: false), for: nil)
+        guard case .failed(let reason) = incomplete else { return XCTFail("\(incomplete)") }
+        XCTAssertTrue(reason.contains("could not be read"), reason)
+    }
+
+    /// PR 11 review (round 2): a clean run that printed no array is unreadable output, not a missing phone; an empty
+    /// list still is.
+    func testACleanRunWithNoListIsAFailedProbe() {
+        for stdout in ["", "no json here", "] [", "[1, 2]"] {
+            let probe = TunneldManager.usbmuxProbe(result(stdout: stdout), for: nil)
+            guard case .failed(let reason) = probe else { XCTFail("\(stdout): \(probe)"); continue }
+            XCTAssertTrue(reason.contains("no device list"), reason)
+        }
+        XCTAssertEqual(TunneldManager.usbmuxProbe(result(stdout: "[]"), for: nil), .notListed)
+        XCTAssertEqual(TunneldManager.usbmuxProbe(result(stdout: "[]\n[]"), for: nil), .notListed)
+    }
+
+    /// PR 11 review (round 2): discovery reads every array too, so it and Start never disagree.
+    func testDiscoveryReadsEveryArrayLikeTheUSBCheck() {
+        XCTAssertEqual(DeviceManager.parseJSONObjectArray(from: "[]\n" + usbPhone)?.count, 1)
+        XCTAssertEqual(DeviceManager.parseJSONObjectArray(from: usbPhone + "\n" + usbPhone)?.count, 2)
+        XCTAssertEqual(DeviceManager.parseJSONObjectArray(from: "[]")?.count, 0)
+        XCTAssertNil(DeviceManager.parseJSONObjectArray(from: "no list"))
     }
 
     /// PR 11 review: a failed probe is told apart from a phone usbmux does not list, with its reason and the last line
