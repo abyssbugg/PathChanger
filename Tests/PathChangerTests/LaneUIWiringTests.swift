@@ -636,22 +636,69 @@ final class DiagnosticsTunnelEndpointTests: XCTestCase {
         XCTAssertTrue(sessionReason?.contains("Stop") == true, sessionReason ?? "nil")
 
         // Behavioral check: a failed optional rebuild preserves a usable runtime (showsRepairView stays false)
-        // and reports the error inline.
+        // and reports the error inline via the shared observable rebuilder.
         let healthyValidator = DependencyValidator(check: { [] }, rebuild: { "" })
         await healthyValidator.validateAll()
         XCTAssertFalse(healthyValidator.showsRepairView)
-        var progressUpdates: [String] = []
-        let failedOutcome = await DiagnosticsRuntimeRebuilder.rebuild(
+        let rebuilder = DiagnosticsRuntimeRebuilder()
+        let failedOutcome = await rebuilder.rebuild(
             validator: healthyValidator,
-            onProgress: { progressUpdates.append($0) },
-            performRebuild: { _ in
+            performRebuild: { onProgress in
+                onProgress("Building staged runtime…")
                 throw NSError(domain: "PathChangerTests", code: 1, userInfo: [NSLocalizedDescriptionKey: "offline"])
             }
         )
-        XCTAssertFalse(failedOutcome.succeeded)
-        XCTAssertTrue(failedOutcome.errorMessage?.contains("offline") == true, failedOutcome.errorMessage ?? "nil")
+        XCTAssertEqual(failedOutcome?.succeeded, false)
+        XCTAssertTrue(failedOutcome?.errorMessage?.contains("offline") == true, failedOutcome?.errorMessage ?? "nil")
+        XCTAssertTrue(rebuilder.errorMessage?.contains("offline") == true, rebuilder.errorMessage ?? "nil")
+        XCTAssertFalse(rebuilder.isRebuilding)
         XCTAssertFalse(healthyValidator.showsRepairView, "failed optional lock-drift rebuild must not swap the main UI to the repair view")
-        XCTAssertFalse(progressUpdates.isEmpty)
+
+        // Single-flight across sheet lifecycle: a concurrent rebuild request is refused while
+        // the first rebuild is still running, and refuses to start if DependencyValidator is installing.
+        var rebuildExecutions = 0
+        var resumeRebuild: CheckedContinuation<String, Error>?
+        let firstTask = Task {
+            await rebuilder.rebuild(
+                validator: healthyValidator,
+                performRebuild: { _ in
+                    rebuildExecutions += 1
+                    return try await withCheckedThrowingContinuation { continuation in
+                        resumeRebuild = continuation
+                    }
+                }
+            )
+        }
+        let deadline = Date().addingTimeInterval(2)
+        while !rebuilder.isRebuilding || resumeRebuild == nil, Date() < deadline {
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTAssertTrue(rebuilder.isRebuilding, "shared rebuilder must publish active state while rebuild runs")
+        let duplicateOutcome = await rebuilder.rebuild(
+            validator: healthyValidator,
+            performRebuild: { _ in
+                rebuildExecutions += 1
+                return ""
+            }
+        )
+        XCTAssertNil(duplicateOutcome, "second concurrent rebuild must be refused while first rebuild is active")
+        resumeRebuild?.resume(returning: "ok")
+        let firstOutcome = await firstTask.value
+        XCTAssertEqual(firstOutcome?.succeeded, true)
+        XCTAssertEqual(rebuildExecutions, 1, "only one rebuild may execute across concurrent triggers")
+        XCTAssertFalse(rebuilder.isRebuilding)
+        XCTAssertEqual(rebuilder.completedRebuildCount, 2)
+
+        healthyValidator.validationStatus = .installing
+        let blockedByValidator = await rebuilder.rebuild(
+            validator: healthyValidator,
+            performRebuild: { _ in
+                rebuildExecutions += 1
+                return ""
+            }
+        )
+        XCTAssertNil(blockedByValidator, "rebuild must not start while DependencyValidator is installing")
+        XCTAssertEqual(rebuildExecutions, 1)
 
         // Mounted wiring & documentation checks.
         let view = Self.source("PathChanger/UI/DiagnosticsView.swift")
@@ -663,8 +710,17 @@ final class DiagnosticsTunnelEndpointTests: XCTestCase {
                       "Run Diagnostics must stay disabled while a runtime rebuild is in progress")
         XCTAssertTrue(view.contains("tunnel.state.isActive"),
                       "Diagnostics rebuild must guard against an active tunnel session")
-        XCTAssertTrue(view.contains("DiagnosticsRuntimeRebuilder.rebuild("),
-                      "DiagnosticsView must run staged rebuild via DiagnosticsRuntimeRebuilder")
+        XCTAssertTrue(view.contains("@ObservedObject var rebuilder: DiagnosticsRuntimeRebuilder = .shared"),
+                      "DiagnosticsView and DiagnosticsSheet must observe shared DiagnosticsRuntimeRebuilder across sheet lifecycles")
+        XCTAssertFalse(view.contains("@State private var isRebuildingRuntime"),
+                       "rebuild state must not be sheet-local @State")
+        XCTAssertTrue(view.contains(".interactiveDismissDisabled(isAnyInstallActive)"),
+                      "DiagnosticsSheet must block interactive dismissal while a managed runtime rebuild is active")
+        let sheetTail = view.components(separatedBy: "struct DiagnosticsSheet: View {").dropFirst().first ?? ""
+        XCTAssertTrue(sheetTail.contains(".disabled(isAnyInstallActive)"),
+                      "DiagnosticsSheet close button must be disabled while a managed runtime rebuild is active")
+        XCTAssertTrue(view.contains("rebuilder.rebuild("),
+                      "DiagnosticsView must run staged rebuild via shared DiagnosticsRuntimeRebuilder")
         XCTAssertFalse(view.contains("dependencyValidator.installLatestPymobiledevice3()"),
                        "DiagnosticsView must not call installLatestPymobiledevice3() directly (its catch forces showsRepairView = true)")
 

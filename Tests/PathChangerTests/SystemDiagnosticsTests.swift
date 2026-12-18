@@ -437,6 +437,29 @@ final class SystemDiagnosticsTests: XCTestCase {
         XCTAssertNil(SystemDiagnostics.usbmuxIdentifiers("] ["))
     }
 
+    /// PR #18 round-2 review: an unpaired quote before the array must not hide the valid
+    /// device list, and deeply balanced nested non-string arrays must be rejected without
+    /// quadratic copying or decoding.
+    func testUsbmuxIdentifiersHandlesUnpairedQuotesAndDeepBalancedNonStringArrays() {
+        let unpairedQuotePriorLine = "warning: unclosed \"quote in banner\n[\"00008110-001A2B3C4D5E6F70\"]\n"
+        XCTAssertEqual(SystemDiagnostics.usbmuxIdentifiers(unpairedQuotePriorLine), ["00008110-001A2B3C4D5E6F70"])
+
+        let unpairedQuoteSameLine = "warning: unexpected \" before [\"00008110-001A2B3C4D5E6F70\"]"
+        XCTAssertEqual(SystemDiagnostics.usbmuxIdentifiers(unpairedQuoteSameLine), ["00008110-001A2B3C4D5E6F70"])
+
+        let quotedBracketsAndEscapes = #"["id-[0]", "escaped-\"quote\""]"#
+        XCTAssertEqual(SystemDiagnostics.usbmuxIdentifiers(quotedBracketsAndEscapes), ["id-[0]", "escaped-\"quote\""])
+
+        let balancedNestedNonString = String(repeating: "[", count: 20_000) + "0" + String(repeating: "]", count: 20_000)
+        let nestedStartedAt = Date()
+        XCTAssertNil(SystemDiagnostics.usbmuxIdentifiers(balancedNestedNonString))
+        XCTAssertLessThan(
+            Date().timeIntervalSince(nestedStartedAt),
+            0.5,
+            "balanced nested non-string arrays must be rejected without quadratic copying"
+        )
+    }
+
     func testCheckUsbmuxIgnoresJsonArrayPrintedToStderr() async {
         let runner = RecordingDiagnosticsRunner(
             respond: Fixture.healthyResponse,
