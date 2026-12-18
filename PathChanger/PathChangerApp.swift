@@ -303,7 +303,7 @@ struct PathChangerApp: App {
             // Check for Updates menu item (in App menu after About)
             CommandGroup(after: .appInfo) {
                 Button("Check for Updates...") {
-                    appDelegate.updaterController.checkForUpdates()
+                    appDelegate.updaterLaunch.checkForUpdates()
                 }
             }
 

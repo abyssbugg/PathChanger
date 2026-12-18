@@ -656,4 +656,29 @@ final class LocationRowPlanTests: XCTestCase {
         XCTAssertFalse(unmeasured.modesIconOnly)
         XCTAssertEqual(unmeasured.searchWidth, LocationPanelMetrics.searchBaseWidth)
     }
+
+    /// AUDIT-18 item 2: Reapply and Clear become icon-only at `.iconActions` and must stay
+    /// icon-only in every narrower form (`.appliedShort`, `.connectionCompact`) instead of
+    /// reverting to full text buttons when width is scarcest.
+    func testCompactStatusFormsKeepIconOnlyActions() throws {
+        XCTAssertFalse(LocationRowPlan.StatusForm.titled.usesIconActions)
+        XCTAssertFalse(LocationRowPlan.StatusForm.valuesOnly.usesIconActions)
+        XCTAssertTrue(LocationRowPlan.StatusForm.iconActions.usesIconActions)
+        XCTAssertTrue(LocationRowPlan.StatusForm.appliedShort.usesIconActions)
+        XCTAssertTrue(LocationRowPlan.StatusForm.connectionCompact.usesIconActions)
+
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let content = try String(contentsOf: root.appendingPathComponent("PathChanger/UI/ContentView.swift"), encoding: .utf8)
+        let start = try XCTUnwrap(content.range(of: "private func statusBarPanel("))
+        let end = try XCTUnwrap(content.range(of: "private var searchField: some View", range: start.upperBound..<content.endIndex))
+        let body = String(content[start.lowerBound..<end.lowerBound])
+        XCTAssertTrue(body.contains("let iconActions = form.usesIconActions"),
+                      "statusBarPanel must derive iconActions from form.usesIconActions")
+        XCTAssertTrue(body.contains("reapplyLocationButton(iconOnly: iconActions)"),
+                      "statusBarPanel must pass iconActions to reapplyLocationButton")
+        XCTAssertTrue(body.contains("clearLocationButton(iconOnly: iconActions)"),
+                      "statusBarPanel must pass iconActions to clearLocationButton")
+        XCTAssertFalse(body.contains("form == .iconActions"),
+                       "statusBarPanel must not revert narrower forms to full text buttons")
+    }
 }
