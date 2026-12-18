@@ -288,7 +288,7 @@
 "location.reapply.reason.clearUnresolved" = "PathChanger は前回のクリアを確認できませんでした: もう一度クリアを押してください";
 "location.reapply.reason.reapplying" = "位置情報を再適用しています…";
 "location.clear.help" = "iPhone を実際の位置情報に戻します";
-"location.clear.disabledHelp" = "クリアするものがありません: シミュレートされた位置情報は保持されていません";
+"location.clear.disabledHelp" = "現在クリアは利用できません";
 "location.clear.hint" = "iPhone を実際の位置情報に戻します";
 "location.clearDialog.title" = "実際の GPS に戻しますか？";
 "location.clearDialog.message" = "適用された位置情報を解除する操作はこれだけです。";

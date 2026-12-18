@@ -288,7 +288,7 @@
 "location.reapply.reason.clearUnresolved" = "PathChanger could not confirm the last Clear: press Clear again";
 "location.reapply.reason.reapplying" = "Reapplying the location…";
 "location.clear.help" = "Return the iPhone to its real location";
-"location.clear.disabledHelp" = "Nothing to clear: no simulated location is held";
+"location.clear.disabledHelp" = "Clear is unavailable right now";
 "location.clear.hint" = "Returns the iPhone to its real location";
 "location.clearDialog.title" = "Return to real GPS?";
 "location.clearDialog.message" = "This is the only action that removes the applied location.";

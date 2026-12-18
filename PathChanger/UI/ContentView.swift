@@ -1182,7 +1182,7 @@ extension ContentView {
         .buttonStyle(.plain)
         .fixedSize()
         .disabled(!canClear)
-        .help(canClear ? L10n.text("location.clear.help", "Return the iPhone to its real location") : L10n.text("location.clear.disabledHelp", "Nothing to clear: no simulated location is held"))
+        .help(canClear ? L10n.text("location.clear.help", "Return the iPhone to its real location") : L10n.text("location.clear.disabledHelp", "Clear is unavailable right now"))
         .accessibilityLabel(L10n.text("action.clear", "Clear"))
         .accessibilityHint(L10n.text("location.clear.hint", "Returns the iPhone to its real location"))
         .accessibilityIdentifier("location.action.clear")
