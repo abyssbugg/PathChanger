@@ -417,9 +417,11 @@ enum JSONObjectArrayScanner {
         scan(output).arrays
     }
 
-    /// Reads `output` in linear time (PR 11 review: every unclosed "[" used to rescan the rest of the output, so 1 MB
-    /// of brackets stalled the main actor). Each "[" is paired once and remembered; a span is parsed only when it
-    /// can be an array of objects; and all work is bounded by `workLimit`.
+    /// Reads `output` with work bounded linearly by its length (PR 11 review: every unclosed "[" used to rescan the
+    /// rest of the output, so 1 MB of brackets stalled the main actor). Each "[" is paired once and remembered, and a
+    /// span is parsed only when it can be an array of objects, so ordinary and bracket-flooded output finish well
+    /// inside the budget. Output that would still need more work than `workLimit` (quoted brackets built so each
+    /// one reads to the end) stops there and is reported incomplete, never as a missing phone.
     static func scan(_ output: String, workLimit: Int? = nil) -> Scan {
         let bytes = Array(output.utf8)
         var work = Work(remaining: workLimit ?? bytes.count * workPerByte + workAllowance)
