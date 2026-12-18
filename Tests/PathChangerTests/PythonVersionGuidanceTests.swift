@@ -865,7 +865,7 @@ final class LocalizationCoverageTests: XCTestCase {
             "case .welcome: return \"Welcome to PathChanger\"",
             "case .dependencies: return \"System Dependencies\"",
             "case .deviceSetup: return \"Device Setup\"",
-            "case .complete: return \"Ready to Go!\"",
+            "case .complete: return \"Ready to Go!\""
         ] {
             XCTAssertFalse(onboarding.contains(forbidden), "OnboardingView still hardcodes \(forbidden)")
         }
@@ -879,7 +879,7 @@ final class LocalizationCoverageTests: XCTestCase {
             "Button(\"Got it\")",
             "Label(\"Reapply location\", systemImage:",
             "Label(\"Clear\", systemImage: \"xmark.circle\")",
-            "?? \"Send the held location to the iPhone again over the current connection\"",
+            "?? \"Send the held location to the iPhone again over the current connection\""
         ] {
             XCTAssertFalse(content.contains(forbidden), "ContentView still hardcodes \(forbidden)")
         }
@@ -889,7 +889,7 @@ final class LocalizationCoverageTests: XCTestCase {
             "? \"PathChanger keeps trying to reconnect. Click to stop reconnecting.\"",
             "\"Stop the tunnel?\",\n            isPresented: $confirmTunnelStop",
             "Button(\"Stop Tunnel\", role: .destructive)",
-            "Text(\"The simulated location is held over this tunnel. Stopping it ends the location on the device.\")",
+            "Text(\"The simulated location is held over this tunnel. Stopping it ends the location on the device.\")"
         ] {
             XCTAssertFalse(chrome.contains(forbidden), "OrganicChrome still hardcodes \(forbidden)")
         }
@@ -902,7 +902,7 @@ final class LocalizationCoverageTests: XCTestCase {
             "location.coach.ready",
             "location.reapply.title",
             "tunnel.pill.helpReconnecting",
-            "tunnel.stopDialog.title",
+            "tunnel.stopDialog.title"
         ] {
             let value = try XCTUnwrap(japanese[key], "missing ja entry for \(key)")
             XCTAssertFalse(value.isEmpty, "empty ja entry for \(key)")
