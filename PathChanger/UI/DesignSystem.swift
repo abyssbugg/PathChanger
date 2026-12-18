@@ -267,66 +267,6 @@ struct MapOverlayFramesKey: PreferenceKey {
 }
 #endif
 
-/// UX-3b owner decision (2026-12-06): the search field takes focus only from the user — a click or a key
-/// (Tab) — never by itself when the window opens, so the row keeps its resting layout at launch.
-/// AUDIT-18 item 1: explicit `Location › Set Location…` (⌘L) requests expand and focus search,
-/// never behind the Settings panel.
-enum SearchFocusPolicy {
-    struct FocusRequestResult: Equatable {
-        let shouldExpand: Bool
-        let shouldRequestFocus: Bool
-        let shouldFocusImmediately: Bool
-
-        static let ignored = FocusRequestResult(
-            shouldExpand: false,
-            shouldRequestFocus: false,
-            shouldFocusImmediately: false
-        )
-    }
-
-    struct FocusChangeResult: Equatable {
-        let shouldClearPendingRequest: Bool
-        let shouldRejectFocus: Bool
-        let shouldCollapseSearch: Bool
-    }
-
-    static func acceptsFocus(during event: NSEvent.EventType?) -> Bool {
-        guard let event else { return false }
-        return [.leftMouseDown, .leftMouseUp, .rightMouseDown, .otherMouseDown, .keyDown].contains(event)
-    }
-
-    static func resolveFocusRequest(
-        showSettings: Bool, isSettingsPanelShown: Bool, isSearchCollapsed: Bool, isSearchExpanded: Bool
-    ) -> FocusRequestResult {
-        guard !showSettings, !isSettingsPanelShown else { return .ignored }
-        return FocusRequestResult(shouldExpand: true, shouldRequestFocus: true,
-                                  shouldFocusImmediately: !isSearchCollapsed || isSearchExpanded)
-    }
-
-    static func resolveFocusChange(
-        focused: Bool, wasRequested: Bool, currentEvent: NSEvent.EventType?
-    ) -> FocusChangeResult {
-        if focused {
-            return FocusChangeResult(shouldClearPendingRequest: true,
-                                     shouldRejectFocus: !wasRequested && !acceptsFocus(during: currentEvent),
-                                     shouldCollapseSearch: false)
-        }
-        return FocusChangeResult(shouldClearPendingRequest: false, shouldRejectFocus: false,
-                                 shouldCollapseSearch: !wasRequested)
-    }
-
-    static func resolveLayoutTransition(
-        isSearchCollapsed: Bool, isSearchExpanded: Bool, isSearchFocused: Bool,
-        searchFocusRequested: Bool, isSettingsOpen: Bool
-    ) -> FocusRequestResult {
-        guard !isSettingsOpen, isSearchFocused || searchFocusRequested else { return .ignored }
-        if isSearchCollapsed {
-            return FocusRequestResult(shouldExpand: true, shouldRequestFocus: true, shouldFocusImmediately: isSearchExpanded)
-        }
-        return FocusRequestResult(shouldExpand: false, shouldRequestFocus: true, shouldFocusImmediately: true)
-    }
-}
-
 extension View {
     /// Records this overlay's frame under `key` in debug builds (`MapOverlayFrames`).
     @ViewBuilder
