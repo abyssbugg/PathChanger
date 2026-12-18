@@ -301,6 +301,13 @@ enum L10n {
         static var savedClose: String { NSLocalizedString("accessibility.saved.close", comment: "Close the Saved & History card") }
         static var savedSelectHint: String { NSLocalizedString("accessibility.saved.select.hint", comment: "Saved place row hint") }
         static var mapRemoveStop: String { NSLocalizedString("accessibility.map.removeStop", comment: "Map stop action") }
+        static var closeDiagnostics: String { NSLocalizedString("accessibility.diagnostics.close", comment: "Close the Diagnostics sheet") }
+        static var dismissNotification: String { NSLocalizedString("accessibility.toast.dismiss", comment: "Dismiss a toast notification") }
+        static var hidePanel: String { NSLocalizedString("accessibility.panel.hide", comment: "Hide the active mode panel") }
+
+        static func showPanel(_ modeTitle: String) -> String {
+            String(format: NSLocalizedString("accessibility.panel.show", comment: "Show the mode panel"), modeTitle)
+        }
 
         static func savedRemove(_ name: String, tab: SavedTab) -> String {
             let format: String

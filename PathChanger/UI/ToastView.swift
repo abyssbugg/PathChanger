@@ -171,8 +171,8 @@ struct ToastView: View {
             }
             .buttonStyle(.borderless)
             .keyboardShortcut(.cancelAction)
-            .help("Dismiss notification")
-            .accessibilityLabel("Dismiss notification")
+            .help(L10n.Accessibility.dismissNotification)
+            .accessibilityLabel(L10n.Accessibility.dismissNotification)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)

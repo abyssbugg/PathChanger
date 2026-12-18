@@ -490,7 +490,7 @@ struct ContentView: View {
                         .accessibilitySortPriority(1) // UI-008: VoiceOver reads the panel and cards before the map
                 }
             }
-            .background(Organic.bg).disabled(showSettings).accessibilityHidden(showSettings).allowsHitTesting(!showSettings)
+            .background(Organic.bg).withToasts().disabled(showSettings).accessibilityHidden(showSettings).allowsHitTesting(!showSettings)
 
             if showSettings {
                 OrganicSettingsSheet(isPresented: $showSettings)
@@ -511,6 +511,7 @@ struct ContentView: View {
             updateCoach()
         }
         .mirrorsSettingsPanel($showSettings, flag: $appState.isSettingsPanelShown)
+        .onChange(of: showSettings) { _, isShown in if isShown { searchFocused = false; searchExpanded = false; searchFocusRequested = false } }
         .onDisappear { appState.isSettingsPanelShown = false }
         .onChange(of: selectedMode) { oldMode, newMode in
             if newMode != .settings {
@@ -570,7 +571,6 @@ struct ContentView: View {
                 showErrorDialog = true
             }
         }
-        .withToasts()
     }
 
     private var mapChrome: some View {
@@ -949,7 +949,7 @@ struct ContentView: View {
                 .shadow(color: Organic.shadow.opacity(0.08), radius: 3, y: 1)
         }
         .buttonStyle(.plain)
-        .help(cardOpen || savedOpen ? "Hide panel" : "Show \(selectedMode.cardTitle) panel").accessibilityLabel(cardOpen || savedOpen ? "Hide panel" : "Show \(selectedMode.cardTitle) panel")
+        .help(PanelHandlePresentation.label(cardOpen: cardOpen, savedOpen: savedOpen, modeTitle: selectedMode.cardTitle)).accessibilityLabel(PanelHandlePresentation.label(cardOpen: cardOpen, savedOpen: savedOpen, modeTitle: selectedMode.cardTitle))
     }
 
     private var coachToast: some View {
