@@ -827,6 +827,7 @@ final class LocalizationCoverageTests: XCTestCase {
             let inline = try matches(#""((?:[^"\\]|\\.)*)""#, in: call[2]).map { $0[1] }.joined()
             XCTAssertEqual(english[key], inline, "en for \(key) differs from the English at its call site")
             let translated = try XCTUnwrap(japanese[key], "no Japanese for \(key)")
+            XCTAssertFalse(translated.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "ja for \(key) is empty")
             XCTAssertNotEqual(translated, inline, "ja for \(key) is untranslated")
             XCTAssertEqual(formatCount(translated), formatCount(inline), "ja for \(key) has different arguments")
         }
@@ -835,6 +836,8 @@ final class LocalizationCoverageTests: XCTestCase {
     func testBothTablesCarryTheSameKeysAndEveryKeyIsUsed() throws {
         let english = try table("en"), japanese = try table("ja"), code = try source()
         XCTAssertEqual(Set(english.keys), Set(japanese.keys))
+        XCTAssertEqual(english.filter { $0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.map(\.key).sorted(), [], "empty en localization values")
+        XCTAssertEqual(japanese.filter { $0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.map(\.key).sorted(), [], "empty ja localization values")
         let unused = english.keys.filter { !code.contains("\"\($0)\"") }.sorted()
         XCTAssertEqual(unused, [], "unused localization keys")
     }
@@ -892,7 +895,8 @@ final class LocalizationCoverageTests: XCTestCase {
         let coachEnd = try XCTUnwrap(content.range(of: "private func updateCoach()", range: coachStart.upperBound..<content.endIndex))
         let coachSection = String(content[coachStart.lowerBound..<coachEnd.lowerBound])
         XCTAssertEqual(try matches(rawUIControlPattern, in: coachSection).map { $0[1] }, [], "coachToast hardcodes raw English strings")
-        for key in ["location.coach.ready", "location.coach.connectFirst", "location.coach.dismiss"] {
+        let coachKeys = ["location.coach.ready", "location.coach.connectFirst", "location.coach.dismiss"]
+        for key in coachKeys {
             XCTAssertTrue(coachSection.contains("L10n.text(\"\(key)\","), "coachToast missing L10n.text call for \(key)")
         }
 
@@ -931,13 +935,14 @@ final class LocalizationCoverageTests: XCTestCase {
             XCTAssertFalse(jaMessage.contains("停止するとデバイス上の位置情報も終了します") || jaMessage.contains("停止すると、デバイス上の位置は終了します"), "ja \(stopKey) must not promise Stop ends location")
             XCTAssertTrue(jaMessage.contains("確認できない") && jaMessage.contains("保持されたまま"), "ja \(stopKey) must note unconfirmed disconnect may keep location held")
         }
-        let requiredJapaneseKeys = reapplyReasonKeys + [
-            "onboarding.step.dependencies", "onboarding.continueAnyway", "onboarding.dependency.installButton", "location.coach.ready",
+        let requiredJapaneseKeys = reapplyReasonKeys + coachKeys + [
+            "onboarding.step.dependencies", "onboarding.continueAnyway", "onboarding.dependency.installButton",
             "location.reapply.title", "location.clear.help", "location.clear.disabledHelp", "location.clear.hint",
             "location.clearDialog.title", "location.clearDialog.message", "tunnel.pill.helpReconnecting", "tunnel.stopDialog.title", "tunnel.stopDialog.message"
         ]
         for key in requiredJapaneseKeys {
-            XCTAssertFalse(try XCTUnwrap(japanese[key], "missing ja entry for \(key)").isEmpty, "empty ja entry for \(key)")
+            let jaValue = try XCTUnwrap(japanese[key], "missing ja entry for \(key)")
+            XCTAssertFalse(jaValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "empty ja entry for \(key)")
         }
     }
 }
