@@ -107,15 +107,15 @@ add `com.apple.security.get-task-allow` (breaks notarization) or
 
 ### Step 4: Build for Distribution
 
-The release workflow's build is `swift build -c release` followed by
-`build-app-bundle.sh` under `REQUIRE_PRODUCTION_SIGNING=1`. Manual equivalents for
-owner reference (agent-driven work must use FlowDeck, never raw Apple CLIs):
+The automated release workflow builds and signs the bundle via `swift build -c release`
+followed by `./build-app-bundle.sh` under `REQUIRE_PRODUCTION_SIGNING=1`. The manual
+signing, verification, packaging, and notarization steps below (Steps 5–6, Notarization
+Steps 2–6, and the `notarize.sh` example) require the `xcodebuild archive` bundle
+(`./PathChanger.xcarchive/Products/Applications/PathChanger.app`); owner reference only
+(agent-driven work must use FlowDeck, never raw Apple CLIs):
 
 ```bash
-# From the repository root
-swift build -c release
-
-# Or archive via the XcodeGen-generated project
+# Archive via the XcodeGen-generated project (required for Steps 5–6 and Notarization below)
 xcodebuild archive \
   -scheme PathChanger \
   -configuration Release \
@@ -128,7 +128,7 @@ xcodebuild archive \
 
 ```bash
 # Option A: Using codesign command (manual inside-out signing; avoids Apple-deprecated --deep
-# for signing — note that scripts/build-app-bundle.sh still passes --deep and has not yet been migrated to inside-out signing)
+# for signing — note that build-app-bundle.sh still passes --deep and has not yet been migrated to inside-out signing)
 set -euo pipefail
 IDENTITY="Developer ID Application: Your Name (TEAM_ID)"
 APP="./PathChanger.xcarchive/Products/Applications/PathChanger.app"
@@ -151,12 +151,12 @@ codesign --force \
   "$APP"
 
 # After signing above, store notarization credentials in a keychain profile —
-# never pass secrets on argv (they are visible to every local process via `ps`) —
-# then zip the signed app bundle (`notarytool submit` accepts a ZIP, DMG, or PKG, not a raw `.app`).
+# omit --password so notarytool prompts interactively (never pass secrets on argv,
+# which are visible to every local process via `ps`) — then zip the signed app bundle
+# (`notarytool submit` accepts a ZIP, DMG, or PKG, not a raw `.app`).
 notarytool store-credentials "pathchanger-notary" \
   --apple-id your-apple-id@example.com \
-  --team-id XXXXXXXXXX \
-  --password <app-specific-password-entered-interactively>
+  --team-id XXXXXXXXXX
 
 ditto -c -k --keepParent "$APP" PathChanger.zip
 
@@ -280,10 +280,10 @@ For CI/CD environments, use this script:
 ```bash
 #!/bin/zsh
 # notarize.sh - Automated notarization script
-# Credentials come from a keychain profile created once via:
+# Credentials come from a keychain profile created once via (notarytool prompts for the password):
 #   notarytool store-credentials "pathchanger-notary" \
-#     --apple-id <id> --team-id <team> --password <app-specific-password>
-# The password is NEVER a script argument — argv is world-readable via `ps`.
+#     --apple-id <id> --team-id <team>
+# Omit --password and never pass it as a script argument — argv is world-readable via `ps`.
 
 set -e
 
