@@ -2334,22 +2334,6 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
         return ended
     }
 
-    /// P0-4: runs the post-acknowledgement refresh and durable confirmation. Once the
-    /// provider acknowledged, a failure here must not read as a command that never ran.
-    static func confirmingAfterAcknowledgement(
-        _ acknowledgement: LocationProviderAcknowledgement,
-        _ confirm: () async throws -> Void
-    ) async throws -> LocationProviderAcknowledgement {
-        do {
-            try await confirm()
-        } catch {
-            // Every failure here, a cancellation too, comes after the provider applied
-            // the command: the acknowledgement travels with it (audit #12, R-14).
-            throw PersistentBridgeError.acknowledgedButUnconfirmed(acknowledgement, error.localizedDescription)
-        }
-        return acknowledgement
-    }
-
     func refreshAdoptedHelperSessions() async throws {
         guard isRunning, let helperController else {
             Logger.error("[PersistentBridge] Cannot refresh helper sessions: the helper is not running", category: .device)
@@ -3460,6 +3444,9 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
                     return try result.wireResponse()
                 }
             } catch {
+                // Stop during the record read is the cancellation, not a failed reconciliation
+                // that discards the healthy helper (PR 12 review round 2).
+                if error is CancellationError || Task.isCancelled { return try await handleCancellation(request) }
                 lastReconciliationError = error
             }
         }

@@ -50,10 +50,13 @@ extension ManagedLocationHelperClient.ClientError {
 /// PR 12 review (BL-005): a set_location the helper finished after its caller cancelled
 /// (Stop) is on the phone. Read the helper's record a few times for its result, so the
 /// app reports what the phone holds. The reads run in their own task, so the caller's
-/// cancellation cannot cut them short; they are bounded at about one second.
+/// cancellation cannot cut them short. One deadline bounds the whole reconciliation, a
+/// read stalled on the helper's ping included (PR 12 review round 2): it holds the
+/// serialized command slot, so Clear waits behind it.
 enum CancelledCommandReconciliation {
     static let attempts = 10
     static let spacingNanoseconds: UInt64 = 100_000_000
+    static let deadlineNanoseconds: UInt64 = 1_500_000_000
 
     static func recordedResponse(
         deviceID: String,
@@ -63,15 +66,49 @@ enum CancelledCommandReconciliation {
         sleep: @escaping @Sendable (UInt64) async -> Void = { try? await Task.sleep(nanoseconds: $0) }
     ) async -> PersistentBridgeWireResponse? {
         await Task {
-            for attempt in 0..<attempts {
-                if attempt > 0 { await sleep(spacingNanoseconds) }
-                if let result = await readRecord()?.recordedResult(
-                    deviceID: deviceID, requestID: requestID, generation: generation
-                ) {
-                    return try? result.wireResponse()
+            await withTaskGroup(of: PersistentBridgeWireResponse?.self) { group in
+                group.addTask {
+                    for attempt in 0..<attempts {
+                        if Task.isCancelled { return nil }
+                        if attempt > 0 { await sleep(spacingNanoseconds) }
+                        if let result = await readRecord()?.recordedResult(
+                            deviceID: deviceID, requestID: requestID, generation: generation
+                        ) {
+                            return try? result.wireResponse()
+                        }
+                    }
+                    return nil
                 }
+                // The deadline is real time, never the injected spacing sleep.
+                group.addTask {
+                    try? await Task.sleep(nanoseconds: deadlineNanoseconds)
+                    return nil
+                }
+                let first = await group.next() ?? nil
+                group.cancelAll()
+                return first
             }
-            return nil
         }.value
+    }
+}
+
+extension PersistentLocationBridge {
+    /// P0-4: runs the post-acknowledgement refresh and durable confirmation. Once the
+    /// provider acknowledged, a failure here must not read as a command that never ran.
+    static func confirmingAfterAcknowledgement(
+        _ acknowledgement: LocationProviderAcknowledgement,
+        _ confirm: @escaping () async throws -> Void
+    ) async throws -> LocationProviderAcknowledgement {
+        do {
+            // Its own task: a caller cancelled after the provider applied (Stop, then the
+            // helper's record shows the result) must not cancel the refresh's ping and
+            // discard the healthy helper (PR 12 review round 2).
+            try await Task { try await confirm() }.value
+        } catch {
+            // Every failure here, a cancellation too, comes after the provider applied
+            // the command: the acknowledgement travels with it (audit #12, R-14).
+            throw PersistentBridgeError.acknowledgedButUnconfirmed(acknowledgement, error.localizedDescription)
+        }
+        return acknowledgement
     }
 }

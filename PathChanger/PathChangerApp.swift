@@ -2818,13 +2818,13 @@ class AppState: ObservableObject, LocationTerminationHandling {
     private func awaitUnwindingEngine(for mode: AppMode, endingRunningEngine: Bool = false) async -> Bool {
         if endingRunningEngine, isMovementEngineRunning { await stopSimulation() }
         guard let unwinding = unwindingEngineTask else { return true }
-        let generation = locationOperationGeneration, stopEpoch = stopSimulationEpoch
+        let generation = locationOperationGeneration, stopEpoch = stopSimulationEpoch, modeEpoch = simulation.modeChangeEpoch
         isAwaitingEngineUnwind = true
         await unwinding.value
         isAwaitingEngineUnwind = false
         if unwindingEngineTask == unwinding { unwindingEngineTask = nil }
         guard canBeginLocationOperation, activeMode == mode, generation == locationOperationGeneration,
-              stopEpoch == stopSimulationEpoch,
+              stopEpoch == stopSimulationEpoch, modeEpoch == simulation.modeChangeEpoch,
               !isMovementEngineRunning, stopRun == nil else {
             Logger.info("[Move] Not started: a Clear, a mode change or another Move came first", category: .session)
             return false
