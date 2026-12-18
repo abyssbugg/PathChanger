@@ -869,7 +869,11 @@ class DeviceConnection:
                 already = self._already_mounted_error
                 if already is None or not isinstance(error, already):
                     return {"success": False, "error": f"{type(error).__name__}: {error}"}
-            self._ddi_mount_successes[key] = (self._ddi_mount_successes.get(key, (0, None))[0] + 1, provider)
+            # A disconnect, replacement or close_all can run while the mount waits and
+            # forget this record; only the connection still held is recorded, so a closed
+            # provider is never written back (PR 13 review round 3).
+            if self._held_provider(udid, connection_type) is provider:
+                self._ddi_mount_successes[key] = (self._ddi_mount_successes.get(key, (0, None))[0] + 1, provider)
         return {"success": True, "mounted": True}
 
     async def _mount_ddi(self, key: str, provider) -> None:
