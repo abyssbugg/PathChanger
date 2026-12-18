@@ -234,6 +234,7 @@ final class UsbmuxListUSBCheckTests: XCTestCase {
             let started = Date()
             let scan = JSONObjectArrayScanner.scan(flood)
             XCTAssertLessThan(Date().timeIntervalSince(started), 1.0, String(flood.prefix(8)))
+            XCTAssertTrue(scan.isComplete, "a flood must be read within the budget, not cut off: \(flood.prefix(8))")
             XCTAssertTrue(scan.arrays.allSatisfy(\.isEmpty) || flood.hasSuffix(usbPhone), String(flood.prefix(8)))
         }
         let started = Date()
