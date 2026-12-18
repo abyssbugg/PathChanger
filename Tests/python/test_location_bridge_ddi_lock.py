@@ -16,6 +16,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.dont_write_bytecode = True
@@ -77,13 +78,77 @@ class HeldDevice:
         self.conn = conn
 
 
+SOCKET_PATH_LIMIT = 104  # AF_UNIX paths are limited to ~104 bytes
+
+
+def socket_directory(prefix):
+    # A private directory (mkdtemp: mode 0700, a unique name) for the test socket: in
+    # the user's temp directory when the socket path fits there, else in /tmp (PR 13
+    # review: a long TMPDIR must not stop the tests from running).
+    base = tempfile.gettempdir()
+    probe = os.path.join(base, prefix + "x" * 8, "h.sock")  # mkdtemp adds 8 characters
+    if len(os.fsencode(probe)) >= SOCKET_PATH_LIMIT:
+        # mkdtemp makes a unique 0700 directory, so a shared /tmp is safe here; only
+        # its short name is wanted.
+        base = "/tmp"  # nosec B108
+    return tempfile.mkdtemp(prefix=prefix, dir=base)
+
+
+class SocketDirectoryFitsTheSocketPath(unittest.TestCase):
+    def test_a_long_temp_directory_falls_back_to_a_short_private_one(self):
+        long_tmp = "/" + "t" * 120
+        with mock.patch.object(tempfile, "tempdir", long_tmp):
+            directory = socket_directory("pc-a01-")
+        try:
+            self.assertFalse(directory.startswith(long_tmp), directory)
+            self.assertLess(len(os.fsencode(os.path.join(directory, "h.sock"))), SOCKET_PATH_LIMIT)
+            self.assertEqual(os.stat(directory).st_mode & 0o777, 0o700)
+        finally:
+            shutil.rmtree(directory)
+
+    def test_a_short_temp_directory_is_used_as_it_is(self):
+        directory = socket_directory("pc-a01-")
+        try:
+            fits = os.path.join(tempfile.gettempdir(), "pc-a01-xxxxxxxx", "h.sock")
+            if len(os.fsencode(fits)) < SOCKET_PATH_LIMIT:
+                self.assertTrue(directory.startswith(tempfile.gettempdir()), directory)
+        finally:
+            shutil.rmtree(directory)
+
+
+class MountRecordReleasesTheConnection(unittest.TestCase):
+    # PR 13 review: the mount record never keeps a closed connection alive.
+
+    def mounted(self):
+        device = HeldDevice()
+        device.release_mount.set()
+        key = device.conn._cache_key(UDID, None)
+        reply = asyncio.run(device.conn.ddi_mount(UDID))
+        self.assertTrue(reply.get("mounted"), reply)
+        self.assertIn(key, device.conn._ddi_mount_successes)
+        return device, key
+
+    def test_closing_the_connection_forgets_its_mount(self):
+        device, key = self.mounted()
+        self.assertTrue(asyncio.run(device.conn._invalidate(key)))
+        self.assertNotIn(key, device.conn._ddi_mount_successes)
+
+    def test_closing_every_connection_forgets_every_mount(self):
+        device, key = self.mounted()
+        asyncio.run(device.conn.close_all())
+        self.assertEqual(device.conn._ddi_mount_successes, {})
+
+    def test_a_late_failure_on_an_old_connection_keeps_the_new_ones_mount(self):
+        device, key = self.mounted()
+        self.assertTrue(asyncio.run(device.conn._invalidate(key, expected={"an": "older connection"})))
+        self.assertIn(key, device.conn._ddi_mount_successes)
+
+
 class DDIMountDoesNotStarveProbes(unittest.TestCase):
     def setUp(self):
-        # A private directory (mkdtemp: mode 0700, a unique name) in the user's temp
-        # directory; AF_UNIX paths are limited to ~104 bytes.
-        self.directory = tempfile.mkdtemp(prefix="pc-a01-")
+        self.directory = socket_directory("pc-a01-")
         self.socket_path = os.path.join(self.directory, "h.sock")
-        self.assertLess(len(os.fsencode(self.socket_path)), 104, self.socket_path)
+        self.assertLess(len(os.fsencode(self.socket_path)), SOCKET_PATH_LIMIT, self.socket_path)
         self.record_path = os.path.join(self.directory, "helper.json")
         self.streams = []
 
