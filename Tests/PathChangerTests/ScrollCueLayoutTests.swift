@@ -251,6 +251,33 @@ final class PersistentScrollCueTests: XCTestCase {
         XCTAssertFalse(timedOut, "a bound that passes without ready is reported")
         XCTAssertGreaterThanOrEqual(ProcessInfo.processInfo.systemUptime - start, 0.5, "the bound is waited out")
     }
+
+    /// PR 9 review round 2 (cubic 4977084630, CodeRabbit 4977111204): the result is the bounded loop's own. A `ready`
+    /// that would hold only when asked again after the deadline is reported as not held, and it is not asked again:
+    /// `measureGrid` counts steady passes inside `ready`, so a call after the bound would add one.
+    func testTheBoundedSettleReportsTheLoopsResultAndDoesNotAskAgainAfterTheDeadline() async throws {
+        let size = CGSize(width: 320, height: 200)
+        let window = TestAppWindow.make(size: size)
+        window.isReleasedWhenClosed = false
+        let view = NSView(frame: CGRect(origin: .zero, size: size))
+        window.contentView = view
+        windows.append(window)
+        // The clock reads the start twice (deadline, first relayout), then reads past the deadline.
+        let base = Date()
+        var clockReads = 0, pastDeadline = false, callsAfterDeadline = 0
+        let clock: () -> Date = {
+            clockReads += 1
+            guard clockReads > 2 else { return base }
+            pastDeadline = true
+            return base.addingTimeInterval(10)
+        }
+        let held = await TestAppWindow.settle(window, view, size: size, within: 1, now: clock) {
+            if pastDeadline { callsAfterDeadline += 1 }
+            return pastDeadline
+        }
+        XCTAssertFalse(held, "ready held only after the bound passed, so the bound is reported")
+        XCTAssertEqual(callsAfterDeadline, 0, "ready is not asked again once the bound passed")
+    }
 }
 
 /// The app's main window as `.windowStyle(.hiddenTitleBar)` builds it: titled, with the
@@ -297,19 +324,19 @@ enum TestAppWindow {
     @MainActor
     @discardableResult
     static func settle(_ window: NSWindow, _ view: NSView, size: CGSize, within seconds: TimeInterval = 3,
-                       until ready: () -> Bool) async -> Bool {
+                       now: () -> Date = Date.init, until ready: () -> Bool) async -> Bool {
         await settle(window, view, size: size)
-        let deadline = Date().addingTimeInterval(seconds)
-        var nextRelayout = Date().addingTimeInterval(0.3)
-        while !ready(), Date() < deadline {
-            if Date() >= nextRelayout {
+        let deadline = now().addingTimeInterval(seconds)
+        var nextRelayout = now().addingTimeInterval(0.3)
+        while !ready(), now() < deadline {
+            if now() >= nextRelayout {
                 for width in [size.width + 1, size.width] {
                     window.setContentSize(CGSize(width: width, height: size.height))
                     view.layoutSubtreeIfNeeded()
                     RunLoop.main.run(until: Date().addingTimeInterval(0.03))
                     await Task.yield()
                 }
-                nextRelayout = Date().addingTimeInterval(0.3)
+                nextRelayout = now().addingTimeInterval(0.3)
             }
             view.layoutSubtreeIfNeeded()
             RunLoop.main.run(until: Date().addingTimeInterval(0.03))
