@@ -143,6 +143,34 @@ class MountRecordReleasesTheConnection(unittest.TestCase):
         self.assertTrue(asyncio.run(device.conn._invalidate(key, expected={"an": "older connection"})))
         self.assertIn(key, device.conn._ddi_mount_successes)
 
+    # PR 13 review round 3 (CodeRabbit 4976798744): the connection closes while the mount
+    # runs; the mount finishing afterwards must not write the closed provider back.
+    def mount_closing_during_the_mount(self, close):
+        device = HeldDevice()
+        device.release_mount.set()
+        held_mount = device.conn._mount_ddi
+        key = device.conn._cache_key(UDID, None)
+
+        async def mount_then_close(cache_key, provider):
+            await held_mount(cache_key, provider)
+            await close(device.conn, key)
+
+        device.conn._mount_ddi = mount_then_close
+        asyncio.run(device.conn.ddi_mount(UDID))
+        return device, key
+
+    def test_a_mount_finishing_after_its_connection_closed_records_nothing(self):
+        async def close(conn, key):
+            self.assertTrue(await conn._invalidate(key))
+        device, key = self.mount_closing_during_the_mount(close)
+        self.assertNotIn(key, device.conn._ddi_mount_successes)
+
+    def test_a_mount_finishing_after_every_connection_closed_records_nothing(self):
+        async def close(conn, key):
+            await conn.close_all()
+        device, key = self.mount_closing_during_the_mount(close)
+        self.assertEqual(device.conn._ddi_mount_successes, {})
+
 
 class DDIMountDoesNotStarveProbes(unittest.TestCase):
     def setUp(self):
