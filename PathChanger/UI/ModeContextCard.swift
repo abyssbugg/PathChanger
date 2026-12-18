@@ -207,7 +207,7 @@ struct ModeContextCard: View {
             }
             .buttonStyle(.plain)
             .help("Close")
-            .accessibilityLabel("Close the \(mode.cardTitle) card")
+            .accessibilityLabel(L10n.Accessibility.closeModeCard(mode.cardTitle))
         }
         .padding(.horizontal, Self.gutter)
         .padding(.vertical, 12)
@@ -1411,12 +1411,8 @@ enum DistanceUnits {
 extension AppMode {
     var cardTitle: String {
         switch self {
-        case .teleport: return "Teleport"
-        case .jump: return "Jump Teleport"
-        case .twospot: return "Two-Spot"
-        case .route: return "Multi-Spot"
-        case .joystick: return "Joystick"
-        case .settings: return "Settings"
+        case .jump: return L10n.text("location.mode.jumpTeleport", "Jump Teleport")
+        default: return localizedLabel
         }
     }
 

@@ -309,6 +309,10 @@ enum L10n {
             String(format: NSLocalizedString("accessibility.panel.show", comment: "Show the mode panel"), modeTitle)
         }
 
+        static func closeModeCard(_ modeTitle: String) -> String {
+            String(format: NSLocalizedString("accessibility.panel.closeCard", comment: "Close the mode card"), modeTitle)
+        }
+
         static func savedRemove(_ name: String, tab: SavedTab) -> String {
             let format: String
             switch tab {
