@@ -537,7 +537,7 @@ struct OrganicTitleBar: View {
             }
             Button(L10n.text("action.cancel", "Cancel"), role: .cancel) {}
         } message: {
-            Text(L10n.text("tunnel.stopDialog.message", "The simulated location is held over this tunnel. Stopping it ends the location on the device."))
+            Text(L10n.text("tunnel.stopDialog.message", "The simulated location is held over this tunnel. Stopping it tries to end the location on the device; if disconnect cannot be confirmed, the location may remain held."))
         }
     }
 

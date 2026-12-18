@@ -106,11 +106,11 @@ enum LocationReapplyAvailability: Equatable {
     case available
     case unavailable(reason: String)
 
-    static let tunnelNotLiveReason = "Connect first: the tunnel is not live"
-    static let nothingHeldReason = "Nothing to reapply: no location is held"
-    static let clearingReason = "Clearing the location: wait for Clear to finish"
-    static let clearUnresolvedReason = "PathChanger could not confirm the last Clear: press Clear again"
-    static let reapplyingReason = "Reapplying the location…"
+    static var tunnelNotLiveReason: String { L10n.text("location.reapply.reason.tunnelNotLive", "Connect first: the tunnel is not live") }
+    static var nothingHeldReason: String { L10n.text("location.reapply.reason.nothingHeld", "Nothing to reapply: no location is held") }
+    static var clearingReason: String { L10n.text("location.reapply.reason.clearing", "Clearing the location: wait for Clear to finish") }
+    static var clearUnresolvedReason: String { L10n.text("location.reapply.reason.clearUnresolved", "PathChanger could not confirm the last Clear: press Clear again") }
+    static var reapplyingReason: String { L10n.text("location.reapply.reason.reapplying", "Reapplying the location…") }
 
     static func resolve(
         isReapplying: Bool,
@@ -673,11 +673,11 @@ struct ContentView: View {
         .background(locationRowMeasurements)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Location")
-        .confirmationDialog("Return to real GPS?", isPresented: $appState.isClearConfirmationShown, titleVisibility: .visible) {
-            Button("Clear simulated location", role: .destructive) { Task { await appState.clearLocation() } }
-            Button("Cancel", role: .cancel) {}
+        .confirmationDialog(L10n.text("location.clearDialog.title", "Return to real GPS?"), isPresented: $appState.isClearConfirmationShown, titleVisibility: .visible) {
+            Button(L10n.text("location.action.clear", "Clear simulated location"), role: .destructive) { Task { await appState.clearLocation() } }
+            Button(L10n.text("action.cancel", "Cancel"), role: .cancel) {}
         } message: {
-            Text("This is the only action that removes the applied location.")
+            Text(L10n.text("location.clearDialog.message", "This is the only action that removes the applied location."))
         }
     }
 
@@ -1182,9 +1182,9 @@ extension ContentView {
         .buttonStyle(.plain)
         .fixedSize()
         .disabled(!canClear)
-        .help(canClear ? "Return the iPhone to its real location" : "Nothing to clear: no simulated location is held")
-        .accessibilityLabel("Clear")
-        .accessibilityHint("Returns the iPhone to its real location")
+        .help(canClear ? L10n.text("location.clear.help", "Return the iPhone to its real location") : L10n.text("location.clear.disabledHelp", "Nothing to clear: no simulated location is held"))
+        .accessibilityLabel(L10n.text("action.clear", "Clear"))
+        .accessibilityHint(L10n.text("location.clear.hint", "Returns the iPhone to its real location"))
         .accessibilityIdentifier("location.action.clear")
     }
 

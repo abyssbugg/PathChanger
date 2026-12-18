@@ -282,6 +282,16 @@
 "location.reapply.title" = "Reapply location";
 "location.reapply.help" = "Send the held location to the iPhone again over the current connection";
 "location.reapply.hint" = "Sends the held location to the iPhone again over the current connection";
+"location.reapply.reason.tunnelNotLive" = "Connect first: the tunnel is not live";
+"location.reapply.reason.nothingHeld" = "Nothing to reapply: no location is held";
+"location.reapply.reason.clearing" = "Clearing the location: wait for Clear to finish";
+"location.reapply.reason.clearUnresolved" = "PathChanger could not confirm the last Clear: press Clear again";
+"location.reapply.reason.reapplying" = "Reapplying the location…";
+"location.clear.help" = "Return the iPhone to its real location";
+"location.clear.disabledHelp" = "Nothing to clear: no simulated location is held";
+"location.clear.hint" = "Returns the iPhone to its real location";
+"location.clearDialog.title" = "Return to real GPS?";
+"location.clearDialog.message" = "This is the only action that removes the applied location.";
 
 // MARK: - Location Status Accessibility Values
 "accessibility.location.status.connection" = "Connection status";
@@ -319,7 +329,7 @@
 "settingsPanel.tunnel.stopReconnecting" = "Stop Reconnecting";
 "settingsPanel.tunnel.reconnect" = "Reconnect Tunnel";
 "settingsPanel.tunnel.stopConfirm.title" = "Stop the tunnel?";
-"settingsPanel.tunnel.stopConfirm.message" = "The simulated location is held over this tunnel. Stopping it ends the location on the device.";
+"settingsPanel.tunnel.stopConfirm.message" = "The simulated location is held over this tunnel. Stopping it tries to end the location on the device; if disconnect cannot be confirmed, the location may remain held.";
 "settingsPanel.commandTimeout" = "Command timeout";
 "settingsPanel.commandTimeout.detail" = "How long to wait for the device; raise it on slow connections";
 "settingsPanel.seconds" = "%d s";
@@ -427,7 +437,7 @@
 "tunnel.pill.helpReconnecting" = "PathChanger keeps trying to reconnect. Click to stop reconnecting.";
 "tunnel.stopDialog.title" = "Stop the tunnel?";
 "tunnel.stopDialog.confirm" = "Stop Tunnel";
-"tunnel.stopDialog.message" = "The simulated location is held over this tunnel. Stopping it ends the location on the device.";
+"tunnel.stopDialog.message" = "The simulated location is held over this tunnel. Stopping it tries to end the location on the device; if disconnect cannot be confirmed, the location may remain held.";
 "tunnel.sm.starting" = "Starting %@ tunnel...";
 "tunnel.sm.launched" = "Process launched, establishing connection...";
 "tunnel.sm.tunnel" = "Tunnel";

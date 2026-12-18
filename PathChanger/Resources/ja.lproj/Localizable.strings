@@ -282,6 +282,16 @@
 "location.reapply.title" = "位置情報を再適用";
 "location.reapply.help" = "現在の接続で保持中の位置情報を iPhone に再送信します";
 "location.reapply.hint" = "現在の接続で保持中の位置情報を iPhone に再送信します";
+"location.reapply.reason.tunnelNotLive" = "先に接続してください: トンネルが有効ではありません";
+"location.reapply.reason.nothingHeld" = "再適用するものがありません: 保持中の位置情報がありません";
+"location.reapply.reason.clearing" = "位置情報をクリアしています: クリアが完了するまでお待ちください";
+"location.reapply.reason.clearUnresolved" = "PathChanger は前回のクリアを確認できませんでした: もう一度クリアを押してください";
+"location.reapply.reason.reapplying" = "位置情報を再適用しています…";
+"location.clear.help" = "iPhone を実際の位置情報に戻します";
+"location.clear.disabledHelp" = "クリアするものがありません: シミュレートされた位置情報は保持されていません";
+"location.clear.hint" = "iPhone を実際の位置情報に戻します";
+"location.clearDialog.title" = "実際の GPS に戻しますか？";
+"location.clearDialog.message" = "適用された位置情報を解除する操作はこれだけです。";
 
 // MARK: - Location Status Accessibility Values
 "accessibility.location.status.connection" = "接続状態";
@@ -319,7 +329,7 @@
 "settingsPanel.tunnel.stopReconnecting" = "再接続を中止";
 "settingsPanel.tunnel.reconnect" = "トンネルを再接続";
 "settingsPanel.tunnel.stopConfirm.title" = "トンネルを停止しますか？";
-"settingsPanel.tunnel.stopConfirm.message" = "シミュレートした位置はこのトンネルで保持されています。停止すると、デバイス上の位置は終了します。";
+"settingsPanel.tunnel.stopConfirm.message" = "シミュレートされた位置情報はこのトンネルで保持されています。停止するとデバイス上の位置情報の終了を試みますが、切断を確認できない場合は位置情報が保持されたままになることがあります。";
 "settingsPanel.commandTimeout" = "コマンドのタイムアウト";
 "settingsPanel.commandTimeout.detail" = "デバイスの応答を待つ時間。接続が遅い場合は長くしてください";
 "settingsPanel.seconds" = "%d 秒";
@@ -427,7 +437,7 @@
 "tunnel.pill.helpReconnecting" = "PathChanger は再接続を試み続けています。クリックすると再接続を停止します。";
 "tunnel.stopDialog.title" = "トンネルを停止しますか？";
 "tunnel.stopDialog.confirm" = "トンネルを停止";
-"tunnel.stopDialog.message" = "シミュレートされた位置情報はこのトンネルで保持されています。停止するとデバイス上の位置情報も終了します。";
+"tunnel.stopDialog.message" = "シミュレートされた位置情報はこのトンネルで保持されています。停止するとデバイス上の位置情報の終了を試みますが、切断を確認できない場合は位置情報が保持されたままになることがあります。";
 "tunnel.sm.starting" = "%@ トンネルを開始しています...";
 "tunnel.sm.launched" = "プロセスを起動しました。接続を確立しています...";
 "tunnel.sm.tunnel" = "トンネル";
