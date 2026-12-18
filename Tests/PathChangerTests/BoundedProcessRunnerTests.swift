@@ -283,6 +283,20 @@ final class UsbmuxListUSBCheckTests: XCTestCase {
         XCTAssertTrue(reason.contains("could not be read"), reason)
     }
 
+    /// PR 11 review round 3 (cubic 4976777882, CodeRabbit 4976817605): discovery reads an incomplete
+    /// scan as Start does. A list read before the cutoff is not a full observation: discovery reports a
+    /// failed read, which keeps the phones it knows, instead of a list that drops a phone after the cutoff.
+    func testDiscoveryTreatsAnIncompleteScanAsAFailedReadNotAPartialList() {
+        let flood = "[" + String(repeating: #""[\"" [1] "#, count: 2_000)
+        let phoneThenFlood = usbPhone + "\n" + flood
+        XCTAssertFalse(JSONObjectArrayScanner.scan(phoneThenFlood).isComplete)
+        XCTAssertNil(DeviceManager.parseJSONObjectArray(from: phoneThenFlood), "no partial list")
+        let failure = DeviceManager.usbDiscoveryReadFailure(phoneThenFlood)
+        XCTAssertEqual(failure.map { $0.contains("could not be read") }, true, "\(String(describing: failure))")
+        XCTAssertNil(DeviceManager.usbDiscoveryReadFailure(usbPhone))
+        XCTAssertEqual(DeviceManager.parseJSONObjectArray(from: usbPhone)?.count, 1)
+    }
+
     /// PR 11 review (round 2): a clean run that printed no array is unreadable output, not a missing phone; an empty
     /// list still is.
     func testACleanRunWithNoListIsAFailedProbe() {
