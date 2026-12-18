@@ -317,8 +317,11 @@ final class TunnelReconnectBudgetTests: XCTestCase {
         XCTAssertEqual(Policy.evaluate(inputs(tunnel: .starting, sinceLoss: limit)), .stop(.budgetExhausted(.duration)))
         XCTAssertEqual(Policy.evaluate(inputs(tunnel: .stopping, attempts: Policy.maximumAttempts)),
                        .stop(.budgetExhausted(.attempts)))
-        XCTAssertEqual(Policy.evaluate(inputs(tunnel: .starting, sinceLoss: limit - 1)), .busy,
+        XCTAssertEqual(Policy.evaluate(inputs(tunnel: .starting, sinceLoss: limit - 60)), .busy(seconds: Policy.busyRecheck),
                        "within the budget a Start in flight is never overlapped")
+        // PR 16 review (round 2): the busy recheck never waits past the budget either.
+        XCTAssertEqual(Policy.evaluate(inputs(tunnel: .starting, sinceLoss: limit - 1)), .busy(seconds: 1),
+                       "the last busy recheck ends with the budget")
     }
 
     /// PR 16 review: a Start that stays in flight past the budget ends the reconnect, with the notice.
@@ -337,6 +340,30 @@ final class TunnelReconnectBudgetTests: XCTestCase {
         clock.now += Policy.maximumDuration
         await sleeper.releaseOldest()
         try await waitUntil("the budget ran out") { reconnector.exhaustedLimit == .duration }
+        XCTAssertFalse(reconnector.isReconnecting)
+    }
+
+    /// PR 16 review (round 2): a busy recheck just before the limit waits only what is left.
+    func testTheLastBusyRecheckEndsWithTheBudget() async throws {
+        let tunnel = FakeReconnectTunnel()
+        let rig = makeReconnector(tunnel)
+        let reconnector = rig.reconnector, sleeper = rig.sleeper, clock = rig.clock
+        let lostAt = clock.now
+        loseTunnel(tunnel)
+        try await waitUntil("the first wait") { await sleeper.pendingCount() == 1 }
+        tunnel.state = .starting // a Start the reconnect did not make, still in flight
+        clock.now += Policy.maximumDuration - 2
+        await sleeper.releaseOldest()
+        try await waitUntil("the busy recheck") {
+            let requests = await sleeper.recordedRequests(), pending = await sleeper.pendingCount()
+            return requests.count == 2 && pending == 1
+        }
+        let busyWait = await sleeper.recordedRequests().last
+        XCTAssertEqual(busyWait, 2, "the busy recheck is capped to the 2 s left in the budget")
+        clock.now += 2
+        await sleeper.releaseOldest()
+        try await waitUntil("the budget ran out") { reconnector.exhaustedLimit == .duration }
+        XCTAssertEqual(clock.now.timeIntervalSince(lostAt), Policy.maximumDuration, "the notice comes at the limit")
         XCTAssertFalse(reconnector.isReconnecting)
     }
 
