@@ -4,7 +4,7 @@
 
 ### SwiftLint Enforcement
 - All Swift code must pass SwiftLint validation
-- CI automatically runs `swiftlint lint` on every PR (see `.github/workflows/ci.yml`)
+- CI runs `scripts/lint.sh` (SwiftLint plus the size ratchet) on every PR (see `.circleci/config.yml`)
 - Install locally: `brew install swiftlint`
 - Run before committing: `scripts/lint.sh --base-ref origin/main` (checks new SwiftLint violations against `.swiftlint-baseline.json` and size rules against `.swiftlint-size-ratchet.json`)
 
@@ -23,7 +23,7 @@
 4. Check SwiftPM-only coverage when needed: `./scripts/coverage.sh` (app-hosted tests are not included)
 
 ### CI Pipeline
-All PRs trigger automated checks (`.github/workflows/ci.yml`):
+All PRs trigger automated checks on CircleCI (`.circleci/config.yml`), the only development CI:
 - **Config & Lockfile Validation**: release-config coherence, W1 SwiftPM/Xcode-wrapper lockfile convergence, generated-project parity — all required gates
 - **Build**: Debug + Release configurations via `swift build`
 - **Scheme Gate (ReleaseTesting)**: the Xcode scheme's test action under `ReleaseTesting` on the committed project, with device, privileged and managed-runtime tests off. What each gate proves, and what none proves: [docs/test-gates.md](docs/test-gates.md)

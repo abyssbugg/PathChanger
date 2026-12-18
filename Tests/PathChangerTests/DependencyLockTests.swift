@@ -718,8 +718,8 @@ final class LintSizeRatchetTests: XCTestCase {
         XCTAssertTrue(lint.contains("set -euo pipefail"))
         XCTAssertTrue(lint.contains("scripts/lint_ratchet.py"))
         XCTAssertTrue(lint.contains("--tighten"))
-        let workflow = try String(contentsOf: repositoryRoot.appendingPathComponent(".github/workflows/ci.yml"), encoding: .utf8)
-        XCTAssertTrue(workflow.contains("scripts/lint.sh --base-ref \"$LINT_BASE_REF\""), "CI must lint through scripts/lint.sh against the base")
+        let workflow = try String(contentsOf: repositoryRoot.appendingPathComponent(".circleci/config.yml"), encoding: .utf8)
+        XCTAssertTrue(workflow.contains("scripts/lint.sh --base-ref \"$BASE_SHA\""), "CI must lint through scripts/lint.sh against the base")
         XCTAssertFalse(workflow.contains("swiftlint lint"), "CI must not run SwiftLint around the ratchet")
         let sizeRules: Set<String> = ["file_length", "type_body_length", "function_body_length", "cyclomatic_complexity", "function_parameter_count"]
         let baseline = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: repositoryRoot.appendingPathComponent(".swiftlint-baseline.json"))) as? [[String: Any]])

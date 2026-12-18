@@ -377,6 +377,8 @@
 "tunnel.pill.live" = "トンネル有効";
 "tunnel.pill.failed" = "トンネル失敗";
 "tunnel.pill.stopUnconfirmed" = "停止を要求しました — 切断は確認されていません。";
+"tunnel.pill.stopUnconfirmedShort" = "停止未確認";
+"tunnel.pill.startShort" = "開始";
 "tunnel.pill.off" = "トンネル無効";
 "tunnel.pill.cancel" = "キャンセル";
 "tunnel.pill.stop" = "停止";

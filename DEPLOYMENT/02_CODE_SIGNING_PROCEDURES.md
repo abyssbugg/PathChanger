@@ -100,7 +100,7 @@ resource payload). Its current, deliberate contents are:
 Do **not** add App Sandbox category keys (`com.apple.security.network.*`,
 `device.*`, `files.*`, `personal-information.*`): they are inert without the
 `com.apple.security.app-sandbox` master key and the CI entitlements gate
-(`ci.yml` → Check Entitlements) fails the build if they appear. Likewise do not
+(CircleCI `security-scan` → Check Entitlements) fails the build if they appear. Likewise do not
 add `com.apple.security.get-task-allow` (breaks notarization) or
 `com.apple.security.automation.apple-events` (no AppleEvents usage exists;
 `NSAppleEventsUsageDescription` was removed from `Resources/Info.plist`).

@@ -377,6 +377,8 @@
 "tunnel.pill.live" = "Tunnel live";
 "tunnel.pill.failed" = "Tunnel failed";
 "tunnel.pill.stopUnconfirmed" = "Stop requested — disconnection not confirmed.";
+"tunnel.pill.stopUnconfirmedShort" = "Stop unconfirmed";
+"tunnel.pill.startShort" = "Start";
 "tunnel.pill.off" = "Tunnel off";
 "tunnel.pill.cancel" = "Cancel";
 "tunnel.pill.stop" = "Stop";

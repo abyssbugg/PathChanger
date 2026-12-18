@@ -37,11 +37,13 @@ def job_block(workflow: str, job: str) -> str:
 
 def scheme_gate_checks(workflow: str, scheme: str, project: str) -> None:
     job = job_block(workflow, "scheme-gate")
-    report(bool(job), "ci.yml has a scheme-gate job")
+    report(bool(job), "the CircleCI config has a scheme-gate job")
     if not job:
         return
-    report("name: Scheme Gate (ReleaseTesting)" in job, "the job is named Scheme Gate (ReleaseTesting)")
-    report("runs-on: xcode-27" in job, "the job runs on xcode-27 (Apple Silicon, Xcode 27.2 pinned)")
+    report("name: Test Scheme (ReleaseTesting)" in job, "the step is named Test Scheme (ReleaseTesting)")
+    report(re.search(r"(?m)^    executor: mac$", job) is not None, "the job runs on the mac executor")
+    executor = job_block(workflow.split("\njobs:\n")[0], "mac")
+    report(re.search(r"(?m)^\s+xcode: 27\.2\.0$", executor) is not None, "the mac executor pins Xcode 27.2 (Apple Silicon)")
     report(re.search(r"(?m)^\s*if:", job) is None, "the job is never skipped by a condition")
     report("continue-on-error" not in job and "|| true" not in job, "the job never hides a failure")
     build = re.search(r"xcodebuild test\b(?:[^\n]*\\\n)*[^\n]*", job)
@@ -54,13 +56,13 @@ def scheme_gate_checks(workflow: str, scheme: str, project: str) -> None:
     report(configurations == ["ReleaseTesting"], "ReleaseTesting is the only configuration in the job", str(configurations))
     for name in OPT_INS:
         for key in (name, f"TEST_RUNNER_{name}"):
-            report(re.search(rf'(?m)^\s*{key}: "0"$', job) is not None, f"the job sets {key} to 0")
+            report(re.search(rf'(?m)^\s*{key}: "0"$', executor) is not None, f"the job's executor sets {key} to 0")
     report("xcodegen" not in job, "the job builds the committed project, never a regenerated one")
     wrapper = job.find("python3 scripts/validate-xcode-wrapper.py")
     report(0 <= wrapper < job.find("xcodebuild test"), "wrapper parity is checked before the scheme is built")
     report("Executed" in job and "skipped" in job.lower(), "the job prints the executed and skipped counts")
     for name in OPT_INS:
-        report(re.search(rf'{name}: "?1"?', workflow) is None, f"ci.yml never turns on {name}")
+        report(re.search(rf'{name}: "?1"?', workflow) is None, f"the CircleCI config never turns on {name}")
     test_action = re.search(r"<TestAction\s+buildConfiguration = \"([^\"]+)\"", scheme)
     report(bool(test_action) and test_action.group(1) == "ReleaseTesting", "the scheme's test action uses ReleaseTesting")
     report(re.search(r"(?m)^    test:\n      config: ReleaseTesting$", project) is not None,
@@ -80,7 +82,7 @@ def docs_checks(doc: str, contributing: str) -> None:
 def main() -> int:
     read = lambda rel: (ROOT / rel).read_text(encoding="utf-8") if (ROOT / rel).exists() else ""
     for section in (
-        lambda: scheme_gate_checks(read(".github/workflows/ci.yml"),
+        lambda: scheme_gate_checks(read(".circleci/config.yml"),
                                    read("PathChanger.xcodeproj/xcshareddata/xcschemes/PathChanger.xcscheme"),
                                    read("project.yml")),
         lambda: docs_checks(read("docs/test-gates.md"), read("CONTRIBUTING.md")),
