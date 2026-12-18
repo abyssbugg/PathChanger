@@ -290,10 +290,38 @@ final class MountedUIHonestyTests: XCTestCase {
     func testSettingsSheetDisablesBackgroundAndIconButtonsExposeAccessibilityLabels() throws {
         // Behavioral check for handleButton label across all four (cardOpen, savedOpen) states:
         // when savedOpen is true, tapping switches to the mode card rather than hiding it.
-        XCTAssertEqual(PanelHandlePresentation.label(cardOpen: false, savedOpen: false, modeTitle: "Teleport"), "Show Teleport panel")
-        XCTAssertEqual(PanelHandlePresentation.label(cardOpen: true, savedOpen: false, modeTitle: "Teleport"), "Hide panel")
-        XCTAssertEqual(PanelHandlePresentation.label(cardOpen: false, savedOpen: true, modeTitle: "Teleport"), "Show Teleport panel")
-        XCTAssertEqual(PanelHandlePresentation.label(cardOpen: true, savedOpen: true, modeTitle: "Teleport"), "Show Teleport panel")
+        // Compare against L10n accessors so the test stays locale-independent on Japanese hosts.
+        let showTeleport = L10n.Accessibility.showPanel("Teleport")
+        XCTAssertNotEqual(showTeleport, L10n.Accessibility.hidePanel)
+        XCTAssertEqual(PanelHandlePresentation.label(cardOpen: false, savedOpen: false, modeTitle: "Teleport"), showTeleport)
+        XCTAssertEqual(PanelHandlePresentation.label(cardOpen: true, savedOpen: false, modeTitle: "Teleport"), L10n.Accessibility.hidePanel)
+        XCTAssertEqual(PanelHandlePresentation.label(cardOpen: false, savedOpen: true, modeTitle: "Teleport"), showTeleport)
+        XCTAssertEqual(PanelHandlePresentation.label(cardOpen: true, savedOpen: true, modeTitle: "Teleport"), showTeleport)
+
+        // Verify Japanese localization does not mix English mode names into the panel handle or card title.
+        let modeCard = try Self.source("PathChanger/UI/ModeContextCard.swift")
+        let cardTitleStart = try XCTUnwrap(modeCard.range(of: "var cardTitle: String {"))
+        let cardTitleEnd = try XCTUnwrap(modeCard.range(of: "var cardIcon: String {", range: cardTitleStart.upperBound..<modeCard.endIndex))
+        let cardTitleBody = String(modeCard[cardTitleStart.lowerBound..<cardTitleEnd.lowerBound])
+        XCTAssertTrue(cardTitleBody.contains("localizedLabel") && cardTitleBody.contains("location.mode.jumpTeleport"),
+                      "AppMode.cardTitle must return localized mode titles instead of raw English literals")
+        XCTAssertTrue(modeCard.contains(".accessibilityLabel(L10n.Accessibility.closeModeCard(mode.cardTitle))"),
+                      "ModeContextCard close button must localize its accessibilityLabel")
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let jaData = try Data(contentsOf: root.appendingPathComponent("PathChanger/Resources/ja.lproj/Localizable.strings"))
+        let jaTable = try XCTUnwrap(PropertyListSerialization.propertyList(from: jaData, format: nil) as? [String: String])
+        let jaShowFormat = try XCTUnwrap(jaTable["accessibility.panel.show"])
+        let jaCloseFormat = try XCTUnwrap(jaTable["accessibility.panel.closeCard"])
+        for (key, englishName) in [
+            ("location.mode.teleport", "Teleport"), ("location.mode.jumpTeleport", "Jump Teleport"),
+            ("location.mode.twoSpot", "Two-Spot"), ("location.mode.multiSpot", "Multi-Spot"),
+            ("location.mode.joystick", "Joystick"), ("location.mode.settings", "Settings")
+        ] {
+            let jaTitle = try XCTUnwrap(jaTable[key], "missing ja mode title for \(key)")
+            XCTAssertFalse(jaTitle.contains(englishName), "ja \(key) must not fall back to English \(englishName)")
+            XCTAssertFalse(String(format: jaShowFormat, jaTitle).contains(englishName), "Japanese show-panel label must not contain English \(englishName)")
+            XCTAssertFalse(String(format: jaCloseFormat, jaTitle).contains(englishName), "Japanese close-card label must not contain English \(englishName)")
+        }
 
         let content = try Self.source("PathChanger/UI/ContentView.swift")
         let titleBarStart = try XCTUnwrap(content.range(of: "OrganicTitleBar("))
