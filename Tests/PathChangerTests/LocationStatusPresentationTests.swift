@@ -576,7 +576,7 @@ final class SearchFocusPolicyTests: XCTestCase {
         XCTAssertEqual(
             SearchFocusPolicy.resolveLayoutTransition(
                 isSearchCollapsed: true, isSearchExpanded: false, isSearchFocused: true,
-                searchFocusRequested: false, showSettings: false, isSettingsPanelShown: false
+                searchFocusRequested: false, isSettingsOpen: false
             ),
             .init(shouldExpand: true, shouldRequestFocus: true, shouldFocusImmediately: false),
             "collapsing the row while search is focused must expand the overlay and keep focus pending"
@@ -584,7 +584,7 @@ final class SearchFocusPolicyTests: XCTestCase {
         XCTAssertEqual(
             SearchFocusPolicy.resolveLayoutTransition(
                 isSearchCollapsed: false, isSearchExpanded: true, isSearchFocused: false,
-                searchFocusRequested: true, showSettings: false, isSettingsPanelShown: false
+                searchFocusRequested: true, isSettingsOpen: false
             ),
             .init(shouldExpand: false, shouldRequestFocus: true, shouldFocusImmediately: true),
             "widening the row while a focus request is pending must re-apply focus to the inline field"
@@ -592,7 +592,7 @@ final class SearchFocusPolicyTests: XCTestCase {
         XCTAssertEqual(
             SearchFocusPolicy.resolveLayoutTransition(
                 isSearchCollapsed: true, isSearchExpanded: false, isSearchFocused: false,
-                searchFocusRequested: false, showSettings: false, isSettingsPanelShown: false
+                searchFocusRequested: false, isSettingsOpen: false
             ),
             .ignored,
             "layout transitions with no active or pending focus must never expand or focus search"
@@ -600,7 +600,7 @@ final class SearchFocusPolicyTests: XCTestCase {
         XCTAssertEqual(
             SearchFocusPolicy.resolveLayoutTransition(
                 isSearchCollapsed: true, isSearchExpanded: false, isSearchFocused: true,
-                searchFocusRequested: true, showSettings: true, isSettingsPanelShown: false
+                searchFocusRequested: true, isSettingsOpen: true
             ),
             .ignored,
             "layout transitions must never act while Settings is open"
@@ -929,7 +929,9 @@ final class LocationRowPlanTests: XCTestCase {
         let collapse = try XCTUnwrap(source.range(of: "private func collapseSearch() {").map { source[$0.lowerBound...].prefix { $0 != "\n" } })
         XCTAssertEqual(String(collapse), "private func collapseSearch() { searchExpanded = false }")
         XCTAssertTrue(source.contains(".onExitCommand { collapseSearch() }"), "Escape closes it")
-        XCTAssertTrue(source.contains("if !focused { collapseSearch() }"), "losing focus closes it")
+        XCTAssertTrue(source.contains("if change.shouldCollapseSearch { collapseSearch() }")
+                      && SearchFocusPolicy.resolveFocusChange(focused: false, wasRequested: false, currentEvent: nil).shouldCollapseSearch,
+                      "losing focus closes it")
         XCTAssertFalse(source.contains("searchText = \"\""), "nothing in the window clears the typed text")
     }
 
