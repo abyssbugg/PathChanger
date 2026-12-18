@@ -455,9 +455,9 @@ enum TunnelProcessTerminator {
     }
 
     private static func waitForExit(isAlive: () -> Bool, timeout: TimeInterval) async -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(timeout))
         while isAlive() {
-            guard Date() < deadline else { return false }
+            guard ContinuousClock.now < deadline else { return false }
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
         return true

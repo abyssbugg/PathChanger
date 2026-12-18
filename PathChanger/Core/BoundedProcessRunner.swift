@@ -191,17 +191,17 @@ struct BoundedProcessRunner: Sendable {
         try? pipe.fileHandleForWriting.close()
 
         let descriptor = reader.fileDescriptor
-        let deadline = Date().addingTimeInterval(timeout)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(timeout))
         var output = Data()
         var stopReason: BoundedProcessResult.Termination?
-        var exitedAt: Date?
+        var exitedAt: ContinuousClock.Instant?
         var buffer = [UInt8](repeating: 0, count: 65_536)
 
         readLoop: while true {
             if cancellation.isCancelled { stopReason = .cancelled; break }
-            if Date() >= deadline { stopReason = .timedOut; break }
-            if exitedAt == nil, !process.isRunning { exitedAt = Date() }
-            if let exitedAt, Date().timeIntervalSince(exitedAt) >= drainGraceSeconds { break }
+            if ContinuousClock.now >= deadline { stopReason = .timedOut; break }
+            if exitedAt == nil, !process.isRunning { exitedAt = ContinuousClock.now }
+            if let exitedAt, exitedAt.duration(to: .now) >= .seconds(drainGraceSeconds) { break }
 
             var pollDescriptor = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
             let ready = poll(&pollDescriptor, 1, pollIntervalMilliseconds)
@@ -280,20 +280,20 @@ struct BoundedProcessRunner: Sendable {
         try? stdoutPipe.fileHandleForWriting.close()
         try? stderrPipe.fileHandleForWriting.close()
 
-        let deadline = Date().addingTimeInterval(timeout)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(timeout))
         var stdoutData = Data()
         var stderrData = Data()
         var stdoutDone = false
         var stderrDone = false
         var stopReason: BoundedProcessResult.Termination?
-        var exitedAt: Date?
+        var exitedAt: ContinuousClock.Instant?
         var buffer = [UInt8](repeating: 0, count: 65_536)
 
         readLoop: while !(stdoutDone && stderrDone) {
             if cancellation.isCancelled { stopReason = .cancelled; break }
-            if Date() >= deadline { stopReason = .timedOut; break }
-            if exitedAt == nil, !process.isRunning { exitedAt = Date() }
-            if let exitedAt, Date().timeIntervalSince(exitedAt) >= drainGraceSeconds { break }
+            if ContinuousClock.now >= deadline { stopReason = .timedOut; break }
+            if exitedAt == nil, !process.isRunning { exitedAt = ContinuousClock.now }
+            if let exitedAt, exitedAt.duration(to: .now) >= .seconds(drainGraceSeconds) { break }
 
             var descriptors = [
                 pollfd(fd: stdoutDone ? -1 : stdoutReader.fileDescriptor, events: Int16(POLLIN), revents: 0),
@@ -360,7 +360,7 @@ struct BoundedProcessRunner: Sendable {
     /// when one fired, otherwise the process's own exit status.
     private static func reapProcess(
         _ process: Process,
-        deadline: Date,
+        deadline: ContinuousClock.Instant,
         cancellation: CancellationFlag,
         stopReason: BoundedProcessResult.Termination?
     ) -> BoundedProcessResult.Termination {
@@ -370,7 +370,7 @@ struct BoundedProcessRunner: Sendable {
             // within the same deadline.
             while process.isRunning {
                 if cancellation.isCancelled { reason = .cancelled; break }
-                if Date() >= deadline { reason = .timedOut; break }
+                if ContinuousClock.now >= deadline { reason = .timedOut; break }
                 usleep(10_000)
             }
         }
@@ -385,8 +385,8 @@ struct BoundedProcessRunner: Sendable {
     /// this runner launched is signalled.
     private static func stop(_ process: Process) {
         process.terminate()
-        let killAt = Date().addingTimeInterval(terminateGraceSeconds)
-        while process.isRunning && Date() < killAt {
+        let killAt = ContinuousClock.now.advanced(by: .seconds(terminateGraceSeconds))
+        while process.isRunning && ContinuousClock.now < killAt {
             usleep(20_000)
         }
         if process.isRunning {
