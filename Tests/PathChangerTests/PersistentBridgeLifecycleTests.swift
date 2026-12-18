@@ -606,6 +606,31 @@ final class CancelledHelperCommandTests: XCTestCase {
         XCTAssertNil(response)
         XCTAssertLessThan(elapsed, 3, "the reconciliation is bounded as a whole, not per read")
     }
+
+    /// PR 12 review round 2 (CodeRabbit 4977159574): a cancelled set_location the helper recorded
+    /// returns to its cancelled caller, and the refresh's ping in that task was cancelled at once,
+    /// discarding the healthy helper. The confirmation runs outside the caller's cancellation.
+    func testTheConfirmationDoesNotInheritTheCallersCancellation() async throws {
+        let acknowledgement = try XCTUnwrap(LocationProviderAcknowledgement(
+            requestID: UUID(), sessionGeneration: 7, physicalTransport: .wifi,
+            channel: .nativeRSD, endpointClass: .remoteServiceDiscovery
+        ))
+        let confirmation = Task { @MainActor () -> Result<LocationProviderAcknowledgement, Error> in
+            withUnsafeCurrentTask { $0?.cancel() }  // the caller is cancelled (Stop)
+            do {
+                return .success(try await PersistentLocationBridge.confirmingAfterAcknowledgement(acknowledgement) {
+                    // The refresh's ping fails at once in a cancelled task, as the real socket does.
+                    try Task.checkCancellation()
+                })
+            } catch {
+                return .failure(error)
+            }
+        }
+        guard case .success(let returned) = await confirmation.value else {
+            return XCTFail("the confirmation saw the caller's cancellation")
+        }
+        XCTAssertEqual(returned, acknowledgement)
+    }
 }
 
 private actor ReadCounter {
