@@ -282,6 +282,56 @@ final class MountedUIHonestyTests: XCTestCase {
         XCTAssertTrue(dialog.contains("struct EnhancedErrorDialogView"), "the mounted dialog stays")
         XCTAssertTrue(dialog.contains("struct IOS18WarningDialogView"), "the mounted dialog stays")
     }
+
+    /// BL-044: while OrganicSettingsSheet is shown, background window controls must be disabled,
+    /// hit-test blocked, and hidden from VoiceOver so Tab and VoiceOver cannot escape behind the
+    /// modal sheet; icon-only chrome/sheet/toast buttons must carry explicit accessibility labels.
+    func testSettingsSheetDisablesBackgroundAndIconButtonsExposeAccessibilityLabels() throws {
+        let content = try Self.source("PathChanger/UI/ContentView.swift")
+        let mapChromeEnd = try XCTUnwrap(content.range(of: "mapChrome"))
+        let sheetStart = try XCTUnwrap(
+            content.range(of: "if showSettings {", range: mapChromeEnd.upperBound..<content.endIndex)
+        )
+        let backdropModifiers = String(content[mapChromeEnd.upperBound..<sheetStart.lowerBound])
+        XCTAssertTrue(backdropModifiers.contains(".disabled(showSettings)"),
+                      "background window VStack must disable controls while showSettings is true so Tab cannot escape")
+        XCTAssertTrue(backdropModifiers.contains(".accessibilityHidden(showSettings)"),
+                      "background window VStack must hide controls from VoiceOver while showSettings is true")
+        XCTAssertTrue(backdropModifiers.contains(".allowsHitTesting(!showSettings)"),
+                      "background window VStack must block pointer hits while showSettings is true")
+
+        // Icon-only buttons must expose human VoiceOver labels instead of SF Symbol names.
+        let handleStart = try XCTUnwrap(content.range(of: "private var handleButton: some View {"))
+        let handleEnd = try XCTUnwrap(content.range(of: "private var coachToast: some View {", range: handleStart.upperBound..<content.endIndex))
+        let handleBody = String(content[handleStart.lowerBound..<handleEnd.lowerBound])
+        XCTAssertTrue(handleBody.contains(".accessibilityLabel("),
+                      "ContentView.handleButton icon-only chevron must carry an explicit accessibilityLabel")
+
+        let diagnostics = try Self.source("PathChanger/UI/DiagnosticsView.swift")
+        let sheetBodyStart = try XCTUnwrap(diagnostics.range(of: "struct DiagnosticsSheet: View {"))
+        let diagnosticsSheetBody = String(diagnostics[sheetBodyStart.lowerBound...])
+        XCTAssertTrue(diagnosticsSheetBody.contains(".accessibilityLabel(\"Close Diagnostics\")"),
+                      "DiagnosticsSheet close button must expose an explicit accessibilityLabel")
+
+        let chrome = try Self.source("PathChanger/UI/OrganicChrome.swift")
+        let iconHelperStart = try XCTUnwrap(chrome.range(of: "private func chromeIconButton("))
+        let iconHelperEnd = try XCTUnwrap(chrome.range(of: "private var deviceSubtitle: String {", range: iconHelperStart.upperBound..<chrome.endIndex))
+        let iconHelperBody = String(chrome[iconHelperStart.lowerBound..<iconHelperEnd.lowerBound])
+        XCTAssertTrue(iconHelperBody.contains(".accessibilityLabel(title)"),
+                      "OrganicTitleBar.chromeIconButton must expose title as its accessibilityLabel")
+
+        let toast = try Self.source("PathChanger/UI/ToastView.swift")
+        let dismissStart = try XCTUnwrap(toast.range(of: "onDismiss()"))
+        let dismissTail = String(toast[dismissStart.lowerBound..<toast.index(dismissStart.lowerBound, offsetBy: min(400, toast.distance(from: dismissStart.lowerBound, to: toast.endIndex)))])
+        XCTAssertTrue(dismissTail.contains(".accessibilityLabel("),
+                      "ToastView dismiss button must expose an explicit accessibilityLabel")
+
+        let settingsSheet = try Self.source("PathChanger/UI/OrganicSettingsSheet.swift")
+        XCTAssertTrue(settingsSheet.contains(".accessibilityAddTraits(.isModal)"),
+                      "OrganicSettingsSheet must keep its modal accessibility trait")
+        XCTAssertTrue(settingsSheet.contains(".onExitCommand { isPresented = false }"),
+                      "OrganicSettingsSheet must keep Escape dismissal")
+    }
 }
 
 // MARK: - Accessibility stubs become real or leave (F-26)
