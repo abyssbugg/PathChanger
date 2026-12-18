@@ -242,6 +242,36 @@ final class UsbmuxListUSBCheckTests: XCTestCase {
         XCTAssertEqual(probe, .usb, "a list after unclosed brackets is still found")
     }
 
+    /// PR 11 review (round 2): a quoted "[" read again as a bracket reuses what earlier reads found. Its read falls
+    /// in step with the earlier one after the escaped quote, then jumps over the already paired array or stops at the
+    /// already unclosed flood, so the scan finishes within its budget and the list is still read.
+    func testQuotedBracketsReuseWhatEarlierReadsFound() {
+        let quoted = String(repeating: #""[\"" "#, count: 200)
+        let pairedArray = "[" + String(repeating: "[1],", count: 50_000) + "[1]]\n"
+        let afterPairedArray = "[" + quoted + pairedArray + usbPhone
+        let afterUnclosedFlood = usbPhone + "\n[" + quoted + String(repeating: "[", count: 200_000)
+        for output in [afterPairedArray, afterUnclosedFlood] {
+            let started = Date()
+            let scan = JSONObjectArrayScanner.scan(output)
+            XCTAssertLessThan(Date().timeIntervalSince(started), 1.0)
+            XCTAssertTrue(scan.isComplete, "the scan must not run out of work: \(output.prefix(12))")
+            XCTAssertEqual(TunneldManager.usbmuxProbe(result(stdout: output), for: nil), .usb)
+        }
+    }
+
+    /// PR 11 review (round 2): output built so every quoted "[" reads to the end needs quadratic work; the budget
+    /// stops it quickly and it is reported as unreadable, never as a missing phone.
+    func testOutputNeedingQuadraticWorkStopsAtTheBudget() {
+        let output = "[" + String(repeating: #""[\"" [1] "#, count: 2_000) + "\n" + usbPhone
+        let started = Date()
+        let scan = JSONObjectArrayScanner.scan(output)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 1.0)
+        XCTAssertFalse(scan.isComplete)
+        guard case .failed = TunneldManager.usbmuxProbe(result(stdout: output), for: nil) else {
+            return XCTFail("unreadable output must be a failed probe")
+        }
+    }
+
     /// PR 11 review (round 2): a scan that ran out of its work budget is unreadable output, never "not listed".
     func testAScanOverItsWorkBudgetIsAFailedProbe() {
         let unreadable = JSONObjectArrayScanner.scan(String(repeating: "x", count: 10), workLimit: 4)
