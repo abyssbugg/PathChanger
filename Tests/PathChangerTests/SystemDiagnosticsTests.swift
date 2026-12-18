@@ -592,3 +592,232 @@ extension SystemDiagnosticsTests {
         XCTAssertFalse(try XCTUnwrap(result("pymobiledevice3", in: withoutLock)).offersRuntimeRebuild)
     }
 }
+
+final class DiagnosticsAndOnboardingAudit17Tests: XCTestCase {
+    private static let root = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+
+    private static func source(_ relativePath: String) -> String {
+        (try? String(contentsOf: root.appendingPathComponent(relativePath), encoding: .utf8)) ?? ""
+    }
+
+    /// AUDIT-17: helper userspace connections have no RSD address/port; showing blank
+    /// "RSD address: " and "Port: 0" is misleading.
+    func testHelperUserspaceConnectionShowsNoRSDEndpoint() {
+        let helper = TunnelInfo(
+            rsdAddress: "", rsdPort: 0, mode: .wifi, interface: nil,
+            processId: 4242, channel: .helperUserspace, deviceId: "00008110-001A2B3C4D5E6F70"
+        )
+        XCTAssertFalse(helper.exposesRSDEndpoint)
+        XCTAssertNil(TunnelEndpointLines(helper))
+        let invalidRSD = TunnelInfo(rsdAddress: "   ", rsdPort: 0, mode: .wifi, interface: nil, processId: nil)
+        XCTAssertNil(TunnelEndpointLines(invalidRSD))
+    }
+
+    /// AUDIT-17 / PR #18 review: Diagnostics renders a single Install pymobiledevice3 action
+    /// guarded against active sessions and concurrent Diagnostics runs, without flipping
+    /// `showsRepairView = true` when an optional lock-drift rebuild fails.
+    @MainActor
+    func testDiagnosticsViewProvidesReachableInstallButtonForLockDrift() async {
+        // Pure policy: offer once when any result requests rebuild; block while active session or rebuilding.
+        let nonRebuild = DiagnosticResult(name: "Python", status: .success, message: "ok", recoveryAction: nil)
+        let drift = DiagnosticResult(name: "Tested lock", status: .warning, message: "diff", recoveryAction: "rebuild", offersRuntimeRebuild: true)
+        XCTAssertFalse(DiagnosticsRebuildPolicy.isRebuildAvailable(results: [nonRebuild]))
+        XCTAssertTrue(DiagnosticsRebuildPolicy.isRebuildAvailable(results: [nonRebuild, drift]))
+        XCTAssertNil(DiagnosticsRebuildPolicy.disabledReason(isRebuilding: false, sessionActive: false))
+        XCTAssertNotNil(DiagnosticsRebuildPolicy.disabledReason(isRebuilding: true, sessionActive: false))
+        let sessionReason = DiagnosticsRebuildPolicy.disabledReason(isRebuilding: false, sessionActive: true)
+        XCTAssertTrue(sessionReason?.contains("Stop") == true, sessionReason ?? "nil")
+
+        // Both DiagnosticsView and DiagnosticsSheet default-observe the shared singleton instance.
+        XCTAssertTrue(DiagnosticsView().rebuilder === DiagnosticsRuntimeRebuilder.shared,
+                      "DiagnosticsView must observe DiagnosticsRuntimeRebuilder.shared by default")
+        XCTAssertTrue(DiagnosticsSheet().rebuilder === DiagnosticsRuntimeRebuilder.shared,
+                      "DiagnosticsSheet must observe DiagnosticsRuntimeRebuilder.shared by default")
+
+        // Behavioral check on a dedicated rebuilder instance (isolated from .shared): a failed
+        // optional rebuild preserves a usable runtime (showsRepairView stays false) and reports
+        // the error inline.
+        let healthyValidator = DependencyValidator(check: { [] }, rebuild: { "" })
+        await healthyValidator.validateAll()
+        XCTAssertFalse(healthyValidator.showsRepairView)
+        let rebuilder = DiagnosticsRuntimeRebuilder()
+        let failedOutcome = await rebuilder.rebuild(
+            validator: healthyValidator,
+            performRebuild: { onProgress in
+                onProgress("Building staged runtime…")
+                throw NSError(domain: "PathChangerTests", code: 1, userInfo: [NSLocalizedDescriptionKey: "offline"])
+            }
+        )
+        XCTAssertEqual(failedOutcome?.succeeded, false)
+        XCTAssertTrue(failedOutcome?.errorMessage?.contains("offline") == true, failedOutcome?.errorMessage ?? "nil")
+        XCTAssertTrue(rebuilder.errorMessage?.contains("offline") == true, rebuilder.errorMessage ?? "nil")
+        XCTAssertFalse(rebuilder.isRebuilding)
+        XCTAssertFalse(healthyValidator.showsRepairView, "failed optional lock-drift rebuild must not swap the main UI to the repair view")
+
+        // Single-flight on a single rebuilder instance: a concurrent rebuild request is refused
+        // while the first rebuild is still running, and refuses to start if DependencyValidator is installing.
+        var rebuildExecutions = 0
+        var resumeRebuild: CheckedContinuation<String, Error>?
+        let firstTask = Task {
+            await rebuilder.rebuild(
+                validator: healthyValidator,
+                performRebuild: { _ in
+                    rebuildExecutions += 1
+                    return try await withCheckedThrowingContinuation { continuation in
+                        resumeRebuild = continuation
+                    }
+                }
+            )
+        }
+        let deadline = Date().addingTimeInterval(2)
+        while !rebuilder.isRebuilding || resumeRebuild == nil, Date() < deadline {
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+        guard let continuation = resumeRebuild else {
+            firstTask.cancel()
+            XCTFail("first rebuild never reached its suspension point")
+            return
+        }
+        var resumed = false
+        defer {
+            if !resumed {
+                continuation.resume(returning: "cancelled")
+            }
+        }
+        XCTAssertTrue(rebuilder.isRebuilding, "rebuilder must publish active state while rebuild runs")
+        let duplicateOutcome = await rebuilder.rebuild(
+            validator: healthyValidator,
+            performRebuild: { _ in
+                rebuildExecutions += 1
+                return ""
+            }
+        )
+        XCTAssertNil(duplicateOutcome, "second concurrent rebuild must be refused while first rebuild is active")
+        resumed = true
+        continuation.resume(returning: "ok")
+        let firstOutcome = await firstTask.value
+        XCTAssertEqual(firstOutcome?.succeeded, true)
+        XCTAssertEqual(rebuildExecutions, 1, "only one rebuild may execute across concurrent triggers")
+        XCTAssertFalse(rebuilder.isRebuilding)
+        XCTAssertEqual(rebuilder.completedRebuildCount, 2)
+
+        healthyValidator.validationStatus = .installing
+        let blockedByValidator = await rebuilder.rebuild(
+            validator: healthyValidator,
+            performRebuild: { _ in
+                rebuildExecutions += 1
+                return ""
+            }
+        )
+        XCTAssertNil(blockedByValidator, "rebuild must not start while DependencyValidator is installing")
+        XCTAssertEqual(rebuildExecutions, 1)
+
+        // Mounted wiring & documentation checks.
+        let view = Self.source("PathChanger/UI/DiagnosticsView.swift")
+        XCTAssertTrue(view.contains("DiagnosticsRebuildPolicy.isRebuildAvailable(results: results)"),
+                      "DiagnosticsView must render a single rebuild action banner instead of per-row duplicates")
+        XCTAssertEqual(view.components(separatedBy: "\"diagnostics.installPymobiledevice3\"").count - 1, 1,
+                       "diagnostics.installPymobiledevice3 must appear once in DiagnosticsView")
+        XCTAssertTrue(view.contains(".disabled(isRunning || isAnyInstallActive)"),
+                      "Run Diagnostics must stay disabled while a runtime rebuild is in progress")
+        XCTAssertTrue(view.contains("tunnel.state.isActive"),
+                      "Diagnostics rebuild must guard against an active tunnel session")
+        XCTAssertTrue(view.contains("@ObservedObject var rebuilder: DiagnosticsRuntimeRebuilder = .shared"),
+                      "DiagnosticsView and DiagnosticsSheet must observe shared DiagnosticsRuntimeRebuilder across sheet lifecycles")
+        XCTAssertFalse(view.contains("@State private var isRebuildingRuntime"),
+                       "rebuild state must not be sheet-local @State")
+        XCTAssertTrue(view.contains(".interactiveDismissDisabled(isAnyInstallActive)"),
+                      "DiagnosticsSheet must block interactive dismissal while a managed runtime rebuild is active")
+        let sheetTail = view.components(separatedBy: "struct DiagnosticsSheet: View {").dropFirst().first ?? ""
+        XCTAssertTrue(sheetTail.contains(".disabled(isAnyInstallActive)"),
+                      "DiagnosticsSheet close button must be disabled while a managed runtime rebuild is active")
+        XCTAssertTrue(view.contains("rebuilder.rebuild("),
+                      "DiagnosticsView must run staged rebuild via shared DiagnosticsRuntimeRebuilder")
+        XCTAssertFalse(view.contains("dependencyValidator.installLatestPymobiledevice3()"),
+                       "DiagnosticsView must not call installLatestPymobiledevice3() directly (its catch forces showsRepairView = true)")
+
+        let onboarding = Self.source("PathChanger/UI/OnboardingView.swift")
+        XCTAssertFalse(onboarding.contains("minPymobiledevice3Version"),
+                       "OnboardingView must not hardcode the minimum floor as a version placeholder")
+        XCTAssertTrue(onboarding.contains("evaluatePymobiledevice3Probe("),
+                      "OnboardingViewModel.checkDependencies must decode the real capability probe version")
+        XCTAssertTrue(onboarding.contains("SystemDiagnostics.evaluateCapabilityProbeOutput("),
+                      "OnboardingView must share probe decoding and capability validation with SystemDiagnostics")
+        XCTAssertTrue(onboarding.contains("dependenciesPrimaryButtonTitle"),
+                      "OnboardingView dependencies step must switch button label to Next when dependencies are met")
+
+        let pmd3Updates = Self.source("docs/pymobiledevice3-updates.md")
+        XCTAssertTrue(pmd3Updates.contains("press **Install pymobiledevice3** in Diagnostics"),
+                      "docs/pymobiledevice3-updates.md must document the Diagnostics Install pymobiledevice3 button")
+    }
+
+    /// AUDIT-17 + BL-036: Onboarding must report the real detected pymobiledevice3 version from
+    /// the capability probe rather than hardcoding the 11.12.5 minimum floor placeholder,
+    /// and label the dependencies button via localized Next / Continue Anyway.
+    @MainActor
+    func testOnboardingReportsRealPymobiledevice3VersionAndNextButtonWhenDepsMet() throws {
+        let viewModel = OnboardingViewModel()
+        let caps = PythonPathResolver.requiredPymobiledevice3Capabilities.sorted()
+            .map { "\"\($0)\"" }.joined(separator: ",")
+        let validProbe = BoundedSeparatedProcessResult(
+            termination: .exited(0),
+            stdout: "{\"version\":\"11.49.1\",\"capabilities\":[\(caps)]}\n",
+            stderr: ""
+        )
+        let parsed = OnboardingViewModel.evaluatePymobiledevice3Probe(validProbe)
+        XCTAssertTrue(parsed.installed)
+        XCTAssertEqual(parsed.version, "11.49.1")
+        XCTAssertTrue(parsed.valid)
+        XCTAssertFalse(parsed.capabilitiesMissing)
+
+        let missingCap = BoundedSeparatedProcessResult(
+            termination: .exited(0),
+            stdout: "{\"version\":\"11.49.1\",\"capabilities\":[\"dvt_provider\"]}\n",
+            stderr: ""
+        )
+        let partial = OnboardingViewModel.evaluatePymobiledevice3Probe(missingCap)
+        XCTAssertTrue(partial.installed)
+        XCTAssertEqual(partial.version, "11.49.1")
+        XCTAssertFalse(partial.valid)
+        XCTAssertTrue(partial.capabilitiesMissing)
+
+        let missingCapCard = DependencyCard(
+            title: "pymobiledevice3", installed: partial.installed, valid: partial.valid,
+            version: partial.version, capabilitiesMissing: partial.capabilitiesMissing,
+            installCommand: nil, onInstall: nil
+        )
+        XCTAssertEqual(
+            missingCapCard.statusText,
+            NSLocalizedString("onboarding.dependency.capabilitiesMissing", comment: "")
+        )
+        XCTAssertNotEqual(
+            missingCapCard.statusText,
+            NSLocalizedString("onboarding.dependency.versionTooOld", comment: ""),
+            "missing capabilities on a current version must not be labeled Version too old"
+        )
+        let oldPythonCard = DependencyCard(
+            title: "Python", installed: true, valid: false, version: "3.11.0",
+            installCommand: nil, onInstall: nil
+        )
+        XCTAssertEqual(
+            oldPythonCard.statusText,
+            NSLocalizedString("onboarding.dependency.versionTooOld", comment: "")
+        )
+
+        let failed = BoundedSeparatedProcessResult(termination: .exited(1), stdout: "", stderr: "ModuleNotFoundError")
+        let absent = OnboardingViewModel.evaluatePymobiledevice3Probe(failed)
+        XCTAssertFalse(absent.installed)
+        XCTAssertNil(absent.version)
+        XCTAssertFalse(absent.valid)
+        XCTAssertFalse(absent.capabilitiesMissing)
+
+        XCTAssertEqual(viewModel.dependenciesPrimaryButtonTitle, L10n.text("onboarding.continueAnyway", "Continue Anyway"))
+        viewModel.dependencyResult = DependencyCheckResult(
+            python3Installed: true, pythonVersion: "Python 3.13.14",
+            pymobiledevice3Installed: true, pymobiledevice3Version: "11.49.1",
+            pythonVersionValid: true, pymobiledevice3VersionValid: true
+        )
+        XCTAssertEqual(viewModel.dependenciesPrimaryButtonTitle, L10n.text("onboarding.next", "Next"))
+    }
+}
