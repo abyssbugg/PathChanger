@@ -188,6 +188,36 @@ class ScannerTests(unittest.TestCase):
         rc, out, _ = self.scan([rel], {"PATHCHANGER_PERSONAL_NAMES": listed})
         self.assertEqual(rc, 1, out)
 
+    # PR 14 review round 2 (cubic 4977111933): the names file deduplicates by casefold,
+    # so matching does too; straße and STRASSE are one name.
+    def test_a_casefold_equivalent_spelling_in_a_file_is_a_hit(self):
+        for listed, written in ((NAME + "stra\u00dfe", NAME.upper() + "STRASSE"),
+                                (NAME.upper() + "STRASSE", NAME + "stra\u00dfe")):
+            rel = self.write("docs/spec.md", f"by {written} today\n")
+            rc, out, _ = self.scan([rel], {"PATHCHANGER_PERSONAL_NAMES": listed})
+            self.assertEqual(rc, 1, (listed, written))
+            self.assertNotIn(NAME, out.casefold())
+
+    def test_a_casefold_equivalent_spelling_in_a_path_is_a_hit_and_is_hidden(self):
+        listed = NAME + "stra\u00dfe"
+        rel = self.write(f"docs/{NAME.upper()}STRASSE-notes.md", "nothing here\n")
+        rc, out, _ = self.scan([rel], {"PATHCHANGER_PERSONAL_NAMES": listed})
+        self.assertEqual(rc, 1, out)
+        self.assertNotIn(NAME, out.casefold())
+        self.assertIn("docs/<listed name>-notes.md", out)
+
+    # PR 14 review round 2 (cubic 4977111949): a tracked path that cannot be read fails
+    # closed without printing a listed name or the absolute path (it holds the account).
+    def test_an_unreadable_tracked_path_fails_closed_without_the_name_or_absolute_path(self):
+        rel = f"docs/{NAME}-folder"
+        (self.root / rel).mkdir(parents=True)  # a directory: read_bytes fails with OSError
+        code, err = self.scan_exit([rel], {"PATHCHANGER_PERSONAL_NAMES": NAME})
+        self.assertEqual(code, 2)
+        self.assertNotIn(NAME, err)
+        self.assertNotIn(str(self.root), err)
+        self.assertIn("docs/<listed name>-folder", err)
+        self.assertIn("Error", err)
+
 
 if __name__ == "__main__":
     unittest.main()
