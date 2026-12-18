@@ -586,6 +586,26 @@ final class CancelledHelperCommandTests: XCTestCase {
         let count = await reads.count
         XCTAssertEqual(count, CancelledCommandReconciliation.attempts, "bounded")
     }
+
+    /// PR 12 review round 2 (cubic 4977131377, CodeRabbit 4977159560): a read can stall for the
+    /// helper client's ping timeout (5 s), and ten of them held the command slot for about 50 s.
+    /// One deadline bounds the whole reconciliation, a stalled read included.
+    func testAStalledRecordReadIsCutByOneDeadlineForTheWholeReconciliation() async {
+        let reads = ReadCounter()
+        let start = ProcessInfo.processInfo.systemUptime
+        let response = await CancelledCommandReconciliation.recordedResponse(
+            deviceID: deviceID, requestID: UUID(), generation: 7,
+            readRecord: {
+                _ = await reads.next()
+                try? await Task.sleep(nanoseconds: 2_000_000_000)  // the helper accepts but does not answer
+                return nil
+            },
+            sleep: { _ in }
+        )
+        let elapsed = ProcessInfo.processInfo.systemUptime - start
+        XCTAssertNil(response)
+        XCTAssertLessThan(elapsed, 3, "the reconciliation is bounded as a whole, not per read")
+    }
 }
 
 private actor ReadCounter {

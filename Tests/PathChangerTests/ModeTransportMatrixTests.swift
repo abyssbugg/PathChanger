@@ -300,6 +300,26 @@ final class EngineUnwindBeforeMoveTests: XCTestCase {
         XCTAssertEqual(state.currentLocation, target)
     }
 
+    /// PR 12 review round 2 (CodeRabbit 4977159583): leaving Teleport and coming back while
+    /// the Move waits for the ended run is a mode change: the waiting Teleport is not sent.
+    func testAModeRoundTripDuringTheWaitSupersedesTheTeleport() async {
+        let inFlight = await makeRunWithAnApplyInFlight()
+        let state = inFlight.state
+        let fake = inFlight.fake
+        state.activeMode = .teleport
+        state.stageLocation(target, for: .teleport)
+        let move = Task { await state.startSimulation() }
+        for _ in 0..<200 { await Task.yield() }
+        state.activeMode = .joystick
+        state.activeMode = .teleport
+        await releaseAll(fake)
+        await inFlight.run.value
+        await releaseAll(fake)
+        await move.value
+        let applied = await appliedCoordinates(fake)
+        XCTAssertFalse(applied.contains(target), "a mode change during the wait supersedes the Teleport, even back to Teleport")
+    }
+
     /// PR 12 review (BL-007): the joystick starts from where the ended run left the phone,
     /// not from the point held before the wait.
     func testJoystickStartsFromTheEndedRunsLastAppliedPoint() async {
