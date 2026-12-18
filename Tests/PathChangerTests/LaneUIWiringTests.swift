@@ -294,7 +294,7 @@ final class MountedUIHonestyTests: XCTestCase {
                        "DEPLOYMENT/03 must accurately document saved favorites/routes and 0o600 helper.json")
         XCTAssertFalse(secChecklist.contains("AUDIT-15") || secChecklist.contains("BL-018"),
                        "DEPLOYMENT/03 must describe gaps in plain language without undefined internal tracker IDs")
-        XCTAssertTrue(secChecklist.contains("decimal") && secChecklist.contains("lat=+37.5") && secChecklist.contains("(37, -122)"),
+        XCTAssertTrue(secChecklist.contains("parenthesized decimal") && secChecklist.contains("lat=+37.5") && secChecklist.contains("(37, -122)"),
                       "DEPLOYMENT/03 must state Logger.swift redaction limits for integer pairs and leading '+' signed labeled values")
         XCTAssertFalse(secChecklist.contains("MultipeerConnectivity: ✓ TLS encrypted"),
                        "DEPLOYMENT/03 must reflect that the macOS companion host was removed (F-05)")
@@ -310,7 +310,15 @@ final class MountedUIHonestyTests: XCTestCase {
                        "DEPLOYMENT/02 must describe gaps in plain language without undefined internal tracker IDs")
         XCTAssertFalse(signingGuide.contains("./build/PathChanger.app"),
                        "DEPLOYMENT/02 packaging and script examples must use the signed archive app, not stale ./build/PathChanger.app")
-        let step5Start = try XCTUnwrap(signingGuide.range(of: "### Step 5: Code Sign the App"))
+        XCTAssertFalse(signingGuide.contains("scripts/build-app-bundle.sh"),
+                       "DEPLOYMENT/02 must reference root build-app-bundle.sh, not non-existent scripts/build-app-bundle.sh")
+        XCTAssertFalse(signingGuide.contains("--password <app-specific-password"),
+                       "DEPLOYMENT/02 store-credentials examples must omit --password so notarytool prompts interactively")
+        let step4Start = try XCTUnwrap(signingGuide.range(of: "### Step 4: Build for Distribution"))
+        let step5Start = try XCTUnwrap(signingGuide.range(of: "### Step 5: Code Sign the App", range: step4Start.upperBound..<signingGuide.endIndex))
+        let step4Body = String(signingGuide[step4Start.lowerBound..<step5Start.lowerBound])
+        XCTAssertTrue(step4Body.contains("require the `xcodebuild archive` bundle"),
+                      "DEPLOYMENT/02 Step 4 must state explicitly that manual Steps 5-6 and Notarization require the xcodebuild archive output")
         let step6Start = try XCTUnwrap(signingGuide.range(of: "### Step 6: Verify Code Signature", range: step5Start.upperBound..<signingGuide.endIndex))
         let step5Body = String(signingGuide[step5Start.lowerBound..<step6Start.lowerBound])
         XCTAssertFalse(step5Body.contains("codesign --deep"),
