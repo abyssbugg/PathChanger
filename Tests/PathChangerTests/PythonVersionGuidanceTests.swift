@@ -842,6 +842,72 @@ final class LocalizationCoverageTests: XCTestCase {
     func testAMissingKeyFallsBackToItsEnglish() {
         XCTAssertEqual(L10n.text("q6.test.missingKey", "Fallback English"), "Fallback English")
     }
+
+    /// BL-036: OnboardingView, ContentView coach/reapply/clear UI, and OrganicChrome's
+    /// reconnect tooltip and stop-tunnel confirmation dialog must route all user-facing copy
+    /// through `L10n.text` with matching `en`/`ja` catalog entries.
+    func testOnboardingCoachAndTunnelDialogStringsAreLocalized() throws {
+        let onboarding = try String(contentsOf: root.appendingPathComponent("PathChanger/UI/OnboardingView.swift"), encoding: .utf8)
+        for forbidden in [
+            "Button(\"Back\")",
+            "Button(\"Get Started\")",
+            "Button(\"Continue Anyway\")",
+            "Button(\"Next\")",
+            "Button(\"Install in PathChanger\")",
+            "Button(\"Re-check Dependencies\")",
+            "Text(\"Capability-Based iOS Location Simulation\")",
+            "Text(\"All dependencies are installed!\")",
+            "Text(\"Some dependencies are missing\")",
+            "Text(\"Prepare Your iOS Device\")",
+            "Text(\"You're All Set!\")",
+            "Text(\"Copied to clipboard\")",
+            "ProgressView(\"Checking system dependencies...\")",
+            "case .welcome: return \"Welcome to PathChanger\"",
+            "case .dependencies: return \"System Dependencies\"",
+            "case .deviceSetup: return \"Device Setup\"",
+            "case .complete: return \"Ready to Go!\"",
+        ] {
+            XCTAssertFalse(onboarding.contains(forbidden), "OnboardingView still hardcodes \(forbidden)")
+        }
+        let onboardingCalls = try matches(#"L10n\.text\("#, in: onboarding).count
+        XCTAssertGreaterThanOrEqual(onboardingCalls, 30, "OnboardingView should localize its user-facing strings via L10n.text")
+
+        let content = try String(contentsOf: root.appendingPathComponent("PathChanger/UI/ContentView.swift"), encoding: .utf8)
+        for forbidden in [
+            "? \"Click the map to set a destination — the card comes to you.\"",
+            ": \"Connect a device or start the tunnel, then click the map.\"",
+            "Button(\"Got it\")",
+            "Label(\"Reapply location\", systemImage:",
+            "Label(\"Clear\", systemImage: \"xmark.circle\")",
+            "?? \"Send the held location to the iPhone again over the current connection\"",
+        ] {
+            XCTAssertFalse(content.contains(forbidden), "ContentView still hardcodes \(forbidden)")
+        }
+
+        let chrome = try String(contentsOf: root.appendingPathComponent("PathChanger/UI/OrganicChrome.swift"), encoding: .utf8)
+        for forbidden in [
+            "? \"PathChanger keeps trying to reconnect. Click to stop reconnecting.\"",
+            "\"Stop the tunnel?\",\n            isPresented: $confirmTunnelStop",
+            "Button(\"Stop Tunnel\", role: .destructive)",
+            "Text(\"The simulated location is held over this tunnel. Stopping it ends the location on the device.\")",
+        ] {
+            XCTAssertFalse(chrome.contains(forbidden), "OrganicChrome still hardcodes \(forbidden)")
+        }
+
+        let japanese = try table("ja")
+        for key in [
+            "onboarding.step.dependencies",
+            "onboarding.continueAnyway",
+            "onboarding.dependency.installButton",
+            "location.coach.ready",
+            "location.reapply.title",
+            "tunnel.pill.helpReconnecting",
+            "tunnel.stopDialog.title",
+        ] {
+            let value = try XCTUnwrap(japanese[key], "missing ja entry for \(key)")
+            XCTAssertFalse(value.isEmpty, "empty ja entry for \(key)")
+        }
+    }
 }
 
 /// Q6 D6: an unconfirmed disconnect says whether a close was sent; only a confirmed close ends the location.
