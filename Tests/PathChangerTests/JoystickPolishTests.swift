@@ -516,10 +516,14 @@ final class LocationSearchFocusRequestTests: XCTestCase {
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let app = try String(contentsOf: root.appendingPathComponent("PathChanger/PathChangerApp.swift"), encoding: .utf8)
         let menu = try XCTUnwrap(app.range(of: "Button(\"Set Location...\")"))
-        let menuItem = String(app[menu.lowerBound...].prefix(220))
-        XCTAssertTrue(menuItem.contains("appState.requestLocationSearchFocus()"), menuItem)
-        XCTAssertTrue(menuItem.contains(".appShortcut(.setLocation)"), menuItem)
-        XCTAssertTrue(menuItem.contains(".disabled(!appState.acceptsWindowShortcuts)"), menuItem)
+        // PR 23 review (Sourcery 4976769482): the action must be exactly the request, so a
+        // branch that skips it fails, and the two modifiers must follow the closure directly.
+        let open = try XCTUnwrap(app[menu.upperBound...].firstIndex(of: "{"))
+        let close = try XCTUnwrap(app[open...].firstIndex(of: "}"))
+        let action = app[app.index(after: open)..<close].trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertEqual(action, "appState.requestLocationSearchFocus()")
+        let modifiers = app[app.index(after: close)...].split(whereSeparator: \.isWhitespace).prefix(2).joined(separator: " ")
+        XCTAssertEqual(modifiers, ".appShortcut(.setLocation) .disabled(!appState.acceptsWindowShortcuts)")
         XCTAssertFalse(app.contains("showLocationInput"), "The flag nothing read must be gone")
     }
 }

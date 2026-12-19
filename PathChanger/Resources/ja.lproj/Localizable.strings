@@ -256,6 +256,7 @@
 "location.status.domain.connection" = "接続";
 "location.mode.teleport" = "テレポート";
 "location.mode.jump" = "ジャンプ";
+"location.mode.jumpTeleport" = "ジャンプテレポート";
 "location.mode.twoSpot" = "2地点";
 "location.mode.multiSpot" = "複数地点";
 "location.mode.joystick" = "ジョイスティック";
@@ -376,6 +377,11 @@
 "accessibility.map.stop" = "停止地点 %d";
 "accessibility.map.removeStop" = "停止地点を削除";
 "accessibility.onboarding.progress" = "ステップ %1$d/%2$d";
+"accessibility.diagnostics.close" = "診断を閉じる";
+"accessibility.toast.dismiss" = "通知を閉じる";
+"accessibility.panel.hide" = "パネルを隠す";
+"accessibility.panel.show" = "%@パネルを表示";
+"accessibility.panel.closeCard" = "%@カードを閉じる";
 "onboarding.dependency.installed" = "インストール済み";
 "onboarding.dependency.notInstalled" = "未インストール";
 "onboarding.dependency.versionTooOld" = "バージョンが古すぎます";
