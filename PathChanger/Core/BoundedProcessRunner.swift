@@ -396,8 +396,15 @@ struct BoundedProcessRunner: Sendable {
 }
 
 extension BoundedProcessRunner {
+    /// No subprocess deadline is longer than a day.
+    static let maximumDeadlineSeconds: TimeInterval = 86_400
+
     /// A timeout in seconds as the duration a monotonic deadline advances by (AUDIT-12).
+    /// `Duration.seconds` traps on a value that is not finite or out of range, so a malformed
+    /// timeout is clamped: infinite or too long is one day, negative or not a number is zero
+    /// (PR 26 review).
     static func deadlineDuration(seconds: TimeInterval) -> Duration {
-        .seconds(seconds)
+        guard !seconds.isNaN, seconds > 0 else { return .zero }
+        return .seconds(min(seconds, maximumDeadlineSeconds))
     }
 }
