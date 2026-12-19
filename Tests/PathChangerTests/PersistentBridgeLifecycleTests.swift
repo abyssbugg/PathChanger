@@ -510,7 +510,7 @@ final class RuntimeRebuildHold {
         return hold
     }
 
-    private func wait() async {
+    func wait() async {
         entered = true
         await withCheckedContinuation { continuation = $0 }
     }
@@ -601,5 +601,111 @@ final class RuntimeRebuildGuardRound2Tests: XCTestCase {
         try await waitFor { tunnel.automaticStarts == [udid] }
         try await waitFor { !reconnector.isReconnecting }
         XCTAssertNil(reconnector.exhaustedLimit)
+    }
+}
+
+/// PR 24 review round 3 (cubic P1, coderabbit): a foreign helper's replacement stops the orphan and
+/// then launches, so a rebuild that begins between the two waits for the launch instead of leaving
+/// no helper (and the orphan's held sessions ended); recovery's wait for a rebuild ends with its
+/// budget; and the rebuild hold these tests use cannot pass vacuously or hang.
+@MainActor
+final class RuntimeRebuildGuardRound3Tests: XCTestCase {
+    private func install(_ validator: DependencyValidator) {
+        let previous = ManagedRuntimeChangeGate.validator
+        ManagedRuntimeChangeGate.validator = { validator }
+        addTeardownBlock { @MainActor in ManagedRuntimeChangeGate.validator = previous }
+    }
+
+    private func waitFor(_ condition: @MainActor () async -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(5)
+        while !(await condition()) {
+            guard Date() < deadline else { XCTFail("timed out"); throw CancellationError() }
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+    }
+
+    func testARebuildBegunDuringAReplacementWaitsForItsLaunch() async throws {
+        var staged = false
+        let validator = DependencyValidator(check: { [] }, rebuild: { staged = true; return "ok" })
+        install(validator)
+        var stopped: CheckedContinuation<Void, Never>?
+        var launchRefusal: Error?
+        let replacement = Task { @MainActor in
+            try await ManagedRuntimeChangeGate.holdingRuntime("Location helper replacement") {
+                await withCheckedContinuation { stopped = $0 } // the orphan is stopped; the launch comes next
+                do { try ManagedRuntimeChangeGate.refuseIfChanging("Location helper launch") } catch { launchRefusal = error }
+            }
+        }
+        for _ in 0..<200 where stopped == nil { await Task.yield() }
+        guard let stopped else { return XCTFail("the replacement never reached its stop") }
+        let rebuild = Task { await validator.rebuildRuntimeFromTestedLock() }
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertTrue(validator.isChangingRuntime, "the rebuild began")
+        XCTAssertFalse(staged, "the rebuild staged a runtime between the replacement's stop and its launch")
+        stopped.resume()
+        try await replacement.value
+        XCTAssertNil(launchRefusal, "the launch was refused after the orphan was stopped: no helper is left")
+        let outcome = await rebuild.value
+        XCTAssertEqual(outcome?.succeeded, true)
+        XCTAssertTrue(staged, "the rebuild ran once the replacement ended")
+    }
+
+    func testAReplacementRefusedDuringARebuildStopsNothing() async {
+        _ = await RuntimeRebuildHold.begin(self)
+        var ran = false
+        do {
+            try await ManagedRuntimeChangeGate.holdingRuntime("Location helper replacement") { ran = true }
+            XCTFail("the replacement was not refused during a rebuild")
+        } catch {
+            XCTAssertEqual(error as? ManagedRuntimeChangeError, ManagedRuntimeChangeError(message: ManagedRuntimeChangeGate.refusalMessage))
+        }
+        XCTAssertFalse(ran, "the orphan would have been stopped during the rebuild")
+    }
+
+    func testARebuildWaitEndsWithTheRecoveryBudget() async throws {
+        _ = await RuntimeRebuildHold.begin(self)
+        let sleeper = ControlledReconnectSleeper()
+        var remaining: TimeInterval = 7
+        var result: Bool?
+        let wait = Task { @MainActor in
+            result = await ManagedRuntimeChangeGate.waitUntilUnchanged(
+                sleeper: sleeper, budgetEnded: { remaining <= 0 }, cappedToBudget: { min($0, remaining) }
+            )
+        }
+        addTeardownBlock { @MainActor in wait.cancel() }
+        try await waitFor { await sleeper.pendingCount() == 1 }
+        remaining = 2
+        await sleeper.releaseOldest()
+        try await waitFor { await sleeper.recordedRequests().count == 2 }
+        remaining = 0
+        await sleeper.releaseOldest()
+        try await waitFor { result != nil }
+        XCTAssertEqual(result, false, "the wait went on past the recovery budget while the rebuild continued")
+        let requests = await sleeper.recordedRequests()
+        XCTAssertEqual(requests, [5, 2], "each recheck is capped to what is left of the budget")
+    }
+
+    func testTheReplacementAndTheRecoveryWaitUseTheGateAsDesigned() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let bridge = try String(contentsOf: root.appendingPathComponent("PathChanger/Device/PersistentLocationBridge.swift"), encoding: .utf8)
+        XCTAssertTrue(
+            bridge.contains(#"ManagedRuntimeChangeGate.holdingRuntime("Location helper replacement") { try await helperController.replaceForeignHelper() }"#),
+            "the orphan's stop and the launch are not one use of the runtime"
+        )
+        let app = try String(contentsOf: root.appendingPathComponent("PathChanger/PathChangerApp.swift"), encoding: .utf8)
+        XCTAssertTrue(app.contains("budgetEnded: automaticReconnectBudgetExhausted,"), "recovery's rebuild wait ignores the 30-minute budget")
+        XCTAssertTrue(app.contains("cappedToBudget: cappedToAutomaticReconnectBudget"), "a rebuild recheck can outlast the budget")
+    }
+
+    func testARuntimeRebuildHoldEndedBeforeItsRebuildArrivesLetsItThrough() async {
+        let hold = RuntimeRebuildHold()
+        await hold.end()
+        var arrived = false
+        let arrival = Task { @MainActor in await hold.wait(); arrived = true }
+        for _ in 0..<200 where !arrived { await Task.yield() }
+        XCTAssertTrue(arrived, "a hold released before its rebuild arrives parks the rebuild forever")
+        if !arrived { await hold.end() } // without the fix: let the parked arrival go
+        await arrival.value
     }
 }
