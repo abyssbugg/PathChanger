@@ -478,6 +478,56 @@ final class SettingsPanelShortcutTests: XCTestCase {
     }
 }
 
+/// AUDIT-18 item 1: Location › Set Location… (⌘L) set `showLocationInput`, which nothing read,
+/// so the shortcut did nothing. It now asks the window to focus the location search through a
+/// request token the window observes; each request is a new value, so a repeated ⌘L is seen.
+@MainActor
+final class LocationSearchFocusRequestTests: XCTestCase {
+    func testARequestAsksTheWindowToFocusTheSearch() {
+        let state = AppState(startBackgroundServices: false)
+        let before = state.locationSearchFocusRequest
+        state.requestLocationSearchFocus()
+        XCTAssertNotEqual(state.locationSearchFocusRequest, before)
+    }
+
+    func testEveryRepeatedRequestIsANewValue() {
+        let state = AppState(startBackgroundServices: false)
+        var seen: Set<Int> = [state.locationSearchFocusRequest]
+        for _ in 0..<3 {
+            state.requestLocationSearchFocus()
+            XCTAssertTrue(seen.insert(state.locationSearchFocusRequest).inserted,
+                          "A repeated request must change the value the window observes")
+        }
+    }
+
+    func testARequestBehindTheSettingsPanelDoesNothing() {
+        let state = AppState(startBackgroundServices: false)
+        let before = state.locationSearchFocusRequest
+        state.isSettingsPanelShown = true
+        state.requestLocationSearchFocus()
+        XCTAssertEqual(state.locationSearchFocusRequest, before)
+        state.isSettingsPanelShown = false
+        state.requestLocationSearchFocus()
+        XCTAssertNotEqual(state.locationSearchFocusRequest, before)
+    }
+
+    func testTheMenuItemSendsTheRequestAndTheUnreadFlagIsGone() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let app = try String(contentsOf: root.appendingPathComponent("PathChanger/PathChangerApp.swift"), encoding: .utf8)
+        let menu = try XCTUnwrap(app.range(of: "Button(\"Set Location...\")"))
+        // PR 23 review (Sourcery 4976769482): the action must be exactly the request, so a
+        // branch that skips it fails, and the two modifiers must follow the closure directly.
+        let open = try XCTUnwrap(app[menu.upperBound...].firstIndex(of: "{"))
+        let close = try XCTUnwrap(app[open...].firstIndex(of: "}"))
+        let action = app[app.index(after: open)..<close].trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertEqual(action, "appState.requestLocationSearchFocus()")
+        let modifiers = app[app.index(after: close)...].split(whereSeparator: \.isWhitespace).prefix(2).joined(separator: " ")
+        XCTAssertEqual(modifiers, ".appShortcut(.setLocation) .disabled(!appState.acceptsWindowShortcuts)")
+        XCTAssertFalse(app.contains("showLocationInput"), "The flag nothing read must be gone")
+    }
+}
+
 /// AUD2-3: Location › Clear Location and ⌘K cleared with no confirmation and no eligibility
 /// check; the button asks "Return to real GPS?" and is disabled when nothing may be held.
 /// All three now share `canRequestClear` and the one confirmation.
