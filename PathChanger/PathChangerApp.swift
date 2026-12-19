@@ -1971,15 +1971,6 @@ class AppState: ObservableObject, LocationTerminationHandling {
 
     // MARK: Simulation Control
 
-    /// Why `canStartSimulation` refused a Move, for the log.
-    private var moveNotStartedReason: String {
-        switch moveBlockedByClear {
-        case .clearInProgress: return "a Clear is in progress"
-        case .clearUnresolved: return "the last Clear is unconfirmed"
-        case nil: return "the selected device is not ready"
-        }
-    }
-
     func startSimulation() async {
         guard !refusedWhileRuntimeChanges("Move") else { return }
         guard canStartSimulation else {
@@ -4256,35 +4247,21 @@ private final class ResumeOnce {
     }
 }
 
+extension AppState {
+    /// Why `canStartSimulation` refused a Move, for the log.
+    private var moveNotStartedReason: String {
+        switch moveBlockedByClear {
+        case .clearInProgress: return "a Clear is in progress"
+        case .clearUnresolved: return "the last Clear is unconfirmed"
+        case nil: return "the selected device is not ready"
+        }
+    }
+}
+
 // MARK: - Connection Status
 
 /// A Clear that keeps Move blocked: one still running, or one PathChanger could not confirm.
 enum LocationClearBlock: Equatable {
     case clearInProgress
     case clearUnresolved
-}
-
-enum ConnectionStatus {
-    case disconnected
-    case connecting
-    case connected
-    case error
-
-    var color: Color {
-        switch self {
-        case .disconnected: return .gray
-        case .connecting: return .yellow
-        case .connected: return .green
-        case .error: return .red
-        }
-    }
-
-    var text: String {
-        switch self {
-        case .disconnected: return "Disconnected"
-        case .connecting: return "Connecting..."
-        case .connected: return "Connected"
-        case .error: return "Error"
-        }
-    }
 }
