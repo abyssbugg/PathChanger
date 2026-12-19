@@ -1540,8 +1540,8 @@ class DeviceConnection:
 
 
 def validate_coordinate(value: any) -> Optional[float]:
-    """Validate and convert coordinate value."""
-    if value is None:
+    """Validate and convert coordinate value. A JSON boolean is not a number (AUDIT-13)."""
+    if value is None or isinstance(value, bool):
         return None
     try:
         coord = float(value)
@@ -1572,7 +1572,7 @@ def validate_request(request: dict) -> Tuple[bool, str]:
     if not request_id or not isinstance(request_id, str):
         return False, "Missing or invalid 'request_id' field"
     session_generation = request.get("session_generation")
-    if not isinstance(session_generation, int) or session_generation < 0:
+    if isinstance(session_generation, bool) or not isinstance(session_generation, int) or session_generation < 0:
         return False, "Missing or invalid 'session_generation' field"
     
     if cmd == "set_location":
@@ -1863,6 +1863,27 @@ def _replace_helper_record(record_path: str, record: dict) -> None:
             pass
 
 
+# AUDIT-13: a set_location/clear_location whose helper.json write failed, keyed by
+# (record_path, device digest). The next command for that device, under its command lock,
+# writes it again; a newer result for the device replaces it.
+_unrecorded_location_results: dict = {}
+
+
+def _retry_unrecorded_location_result(record_path: str, request: dict) -> None:
+    udid = request.get("udid")
+    if not isinstance(udid, str) or not udid:
+        return
+    key = (record_path, _device_id_digest(request))
+    pending = _unrecorded_location_results.get(key)
+    if pending is None:
+        return
+    try:
+        _record_location_result(record_path, *pending)
+    except Exception:
+        return
+    _unrecorded_location_results.pop(key, None)
+
+
 def _remove_owned_record(record_path: str) -> None:
     """Unlink helper.json only while it still names this process.
 
@@ -1989,15 +2010,19 @@ async def _execute_validated_socket_command(
     mutation and the helper.json update cannot interleave with another client's
     command for the same device.
     """
+    _retry_unrecorded_location_result(record_path, request)
     response = await process_command(connection, request)
     if isinstance(request.get("request_id"), str):
         response["request_id"] = request["request_id"]
     if isinstance(request.get("session_generation"), int):
         response["session_generation"] = request["session_generation"]
     if request.get("cmd") in {"set_location", "clear_location"}:
+        key = (record_path, _device_id_digest(request))
         try:
             _record_location_result(record_path, request, response)
+            _unrecorded_location_results.pop(key, None)
         except Exception as record_error:
+            _unrecorded_location_results[key] = (request, response)
             response = {
                 "success": False,
                 "error": f"Failed to persist helper session ownership: {record_error}",
@@ -2008,6 +2033,21 @@ async def _execute_validated_socket_command(
                 "ownership_record_may_be_stale": True,
             }
     return response
+
+
+SOCKET_WRITE_TIMEOUT_SECONDS = 5.0
+
+
+async def _send_response(writer, response: dict) -> bool:
+    """Write one reply. False when the client went away or stopped reading (AUDIT-13):
+    the connection is aborted and the handler stops serving it."""
+    try:
+        writer.write((json.dumps(response) + "\n").encode())
+        await asyncio.wait_for(writer.drain(), SOCKET_WRITE_TIMEOUT_SECONDS)
+        return True
+    except (BrokenPipeError, ConnectionResetError, asyncio.TimeoutError):
+        writer.transport.abort()
+        return False
 
 
 async def _handle_socket_client(
@@ -2032,8 +2072,8 @@ async def _handle_socket_client(
                     "code": "INVALID_REQUEST",
                 }
                 request = None
-                writer.write((json.dumps(response) + "\n").encode())
-                await writer.drain()
+                if not await _send_response(writer, response):
+                    break
                 continue
             if not line:
                 break
@@ -2076,16 +2116,16 @@ async def _handle_socket_client(
                     if isinstance(request, dict) and isinstance(request.get("session_generation"), int):
                         response["session_generation"] = request["session_generation"]
             response["helper_id"] = helper_id
-            writer.write((json.dumps(response) + "\n").encode())
-            await writer.drain()
+            if not await _send_response(writer, response):
+                break
             if isinstance(request, dict) and request.get("cmd") == "quit" and response.get("success"):
                 break
     finally:
         writer.close()
         try:
-            await writer.wait_closed()
-        except (BrokenPipeError, ConnectionResetError):
-            pass
+            await asyncio.wait_for(writer.wait_closed(), SOCKET_WRITE_TIMEOUT_SECONDS)
+        except (BrokenPipeError, ConnectionResetError, asyncio.TimeoutError):
+            writer.transport.abort()
         if current_task is not None:
             clients.discard(current_task)
 
@@ -2228,6 +2268,7 @@ def main():
     # import time would replace the importer's SIGTERM/SIGINT handlers.
     _register_signal_handlers()
 
+    helper_id = None
     try:
         if args.socket:
             auth_token = _load_auth_token(args.token_file)
@@ -2255,10 +2296,14 @@ def main():
     finally:
         loop.run_until_complete(connection.close_all())
         if args.record_file:
-            # Unlink the record only while it still names THIS process: during a
+            # Unlink the record only while it still names THIS helper: during a
             # colliding startup a successor helper may already have published its
-            # own record, and deleting it would orphan a live helper.
-            _remove_owned_record(args.record_file)
+            # own record, and deleting it would orphan a live helper. By helper_id
+            # once one exists, since a PID can be reused (AUDIT-13).
+            if helper_id is not None:
+                _remove_record_if_names(args.record_file, helper_id)
+            else:
+                _remove_owned_record(args.record_file)
         _shutdown_event = None
         _event_loop = None
         loop.close()
