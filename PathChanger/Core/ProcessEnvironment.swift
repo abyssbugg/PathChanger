@@ -226,3 +226,20 @@ extension ProcessEnvironment {
         public static let testLocationInjector = "PATHCHANGER_TEST_LOCATION_INJECTOR"
     }
 }
+
+// Lives here, beside what subprocesses launch with, because PersistentLocationBridge.swift is at its size ratchet.
+extension ManagedLocationHelperController {
+    /// The path the helper records for a launch input. `scripts/location_bridge.py` records
+    /// `os.path.realpath` of its interpreter and of itself, so this resolves with realpath(3) as well:
+    /// `URL.resolvingSymlinksInPath()` drops a leading /private, and adoption then refused this app's
+    /// own helper on `bridge_path` whenever the app ran under /tmp or Gatekeeper App Translocation
+    /// (/private/var/folders) (blocker 2026-12-10). A path realpath cannot resolve (a missing file)
+    /// keeps the earlier form; hashing it then fails as before.
+    nonisolated static func canonicalLaunchInputPath(_ path: String) -> String {
+        guard let resolved = realpath(path, nil) else {
+            return URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
+        }
+        defer { free(resolved) }
+        return String(cString: resolved)
+    }
+}

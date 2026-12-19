@@ -827,6 +827,7 @@ final class LocalizationCoverageTests: XCTestCase {
             let inline = try matches(#""((?:[^"\\]|\\.)*)""#, in: call[2]).map { $0[1] }.joined()
             XCTAssertEqual(english[key], inline, "en for \(key) differs from the English at its call site")
             let translated = try XCTUnwrap(japanese[key], "no Japanese for \(key)")
+            XCTAssertFalse(translated.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "ja for \(key) is empty")
             XCTAssertNotEqual(translated, inline, "ja for \(key) is untranslated")
             XCTAssertEqual(formatCount(translated), formatCount(inline), "ja for \(key) has different arguments")
         }
@@ -835,12 +836,114 @@ final class LocalizationCoverageTests: XCTestCase {
     func testBothTablesCarryTheSameKeysAndEveryKeyIsUsed() throws {
         let english = try table("en"), japanese = try table("ja"), code = try source()
         XCTAssertEqual(Set(english.keys), Set(japanese.keys))
+        XCTAssertEqual(english.filter { $0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.map(\.key).sorted(), [], "empty en localization values")
+        XCTAssertEqual(japanese.filter { $0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.map(\.key).sorted(), [], "empty ja localization values")
         let unused = english.keys.filter { !code.contains("\"\($0)\"") }.sorted()
         XCTAssertEqual(unused, [], "unused localization keys")
     }
 
     func testAMissingKeyFallsBackToItsEnglish() {
         XCTAssertEqual(L10n.text("q6.test.missingKey", "Fallback English"), "Fallback English")
+    }
+
+    /// BL-036: OnboardingView, ContentView coach/reapply/clear UI (including disabled reasons
+    /// and the Clear confirmation dialog), and OrganicChrome's reconnect tooltip and stop-tunnel
+    /// confirmation dialog must route all user-facing copy through `L10n.text` with matching
+    /// `en`/`ja` catalog entries and honest stop-dialog wording.
+    func testOnboardingCoachAndTunnelDialogStringsAreLocalized() throws {
+        let onboarding = try String(contentsOf: root.appendingPathComponent("PathChanger/UI/OnboardingView.swift"), encoding: .utf8)
+        let rawUIControlPattern = #"(?:\b(?:Button|Text|Label|ProgressView)|\.(?:help|accessibilityLabel|accessibilityHint|confirmationDialog))\(\s*"([^"]+)""#
+        let rawOnboardingLiterals = try matches(rawUIControlPattern, in: onboarding)
+            .map { $0[1] }
+            .filter { $0 != #"\(number)"# }
+        XCTAssertEqual(rawOnboardingLiterals, [], "OnboardingView hardcodes raw UI literals: \(rawOnboardingLiterals)")
+        let onboardingKeys = [
+            "onboarding.welcome.title", "onboarding.step.dependencies", "onboarding.step.deviceSetup", "onboarding.step.complete",
+            "onboarding.back", "onboarding.getStarted", "onboarding.continueAnyway", "onboarding.next", "onboarding.welcome.tagline",
+            "onboarding.dependencies.checking", "onboarding.dependencies.allInstalled", "onboarding.dependencies.someMissing",
+            "onboarding.dependencies.recheck", "onboarding.dependencies.clickNext", "onboarding.dependency.installButton",
+            "onboarding.deviceSetup.heading", "onboarding.complete.heading", "onboarding.copied"
+        ]
+        for key in onboardingKeys {
+            XCTAssertTrue(onboarding.contains("L10n.text(\"\(key)\","), "OnboardingView missing L10n.text call for \(key)")
+        }
+
+        let content = try String(contentsOf: root.appendingPathComponent("PathChanger/UI/ContentView.swift"), encoding: .utf8)
+        let reapplyEnumStart = try XCTUnwrap(content.range(of: "enum LocationReapplyAvailability: Equatable {"))
+        let reapplyEnumEnd = try XCTUnwrap(content.range(of: "static func resolve(", range: reapplyEnumStart.upperBound..<content.endIndex))
+        let reapplyReasonsSection = String(content[reapplyEnumStart.lowerBound..<reapplyEnumEnd.lowerBound])
+        let reapplyReasonKeys = [
+            "location.reapply.reason.tunnelNotLive", "location.reapply.reason.nothingHeld", "location.reapply.reason.clearing",
+            "location.reapply.reason.clearUnresolved", "location.reapply.reason.reapplying"
+        ]
+        for key in reapplyReasonKeys {
+            XCTAssertTrue(reapplyReasonsSection.contains("L10n.text(\"\(key)\","), "LocationReapplyAvailability missing L10n.text for \(key)")
+        }
+
+        let clearDialogStart = try XCTUnwrap(content.range(of: "isClearConfirmationShown"))
+        let clearDialogAnchor = content.index(clearDialogStart.lowerBound, offsetBy: -120, limitedBy: content.startIndex) ?? content.startIndex
+        let clearDialogEnd = try XCTUnwrap(content.range(of: "private var locationRowMeasurements:", range: clearDialogStart.upperBound..<content.endIndex))
+        let clearDialogSection = String(content[clearDialogAnchor..<clearDialogEnd.lowerBound])
+        let rawClearDialogLiterals = try matches(rawUIControlPattern, in: clearDialogSection)
+            .map { $0[1] }.filter { $0 != "Location" }
+        XCTAssertEqual(rawClearDialogLiterals, [], "Clear confirmation dialog hardcodes raw English literals: \(rawClearDialogLiterals)")
+        for key in ["location.clearDialog.title", "location.action.clear", "action.cancel", "location.clearDialog.message"] {
+            XCTAssertTrue(clearDialogSection.contains("L10n.text(\"\(key)\","), "Clear confirmation dialog missing L10n.text for \(key)")
+        }
+
+        let coachStart = try XCTUnwrap(content.range(of: "private var coachToast: some View {"))
+        let coachEnd = try XCTUnwrap(content.range(of: "private func updateCoach()", range: coachStart.upperBound..<content.endIndex))
+        let coachSection = String(content[coachStart.lowerBound..<coachEnd.lowerBound])
+        XCTAssertEqual(try matches(rawUIControlPattern, in: coachSection).map { $0[1] }, [], "coachToast hardcodes raw English strings")
+        let coachKeys = ["location.coach.ready", "location.coach.connectFirst", "location.coach.dismiss"]
+        for key in coachKeys {
+            XCTAssertTrue(coachSection.contains("L10n.text(\"\(key)\","), "coachToast missing L10n.text call for \(key)")
+        }
+
+        let reapplyBtnStart = try XCTUnwrap(content.range(of: "private func reapplyLocationButton("))
+        let clearBtnEnd = try XCTUnwrap(content.range(of: "private func connectionTone(", range: reapplyBtnStart.upperBound..<content.endIndex))
+        let reapplyAndClearSection = String(content[reapplyBtnStart.lowerBound..<clearBtnEnd.lowerBound])
+        let rawActionLiterals = try matches(rawUIControlPattern, in: reapplyAndClearSection).map { $0[1] }
+        XCTAssertEqual(rawActionLiterals, [], "Reapply and Clear controls hardcode raw English strings: \(rawActionLiterals)")
+        let actionKeys = [
+            "location.reapply.title", "location.reapply.help", "location.reapply.hint",
+            "action.clear", "location.clear.help", "location.clear.disabledHelp", "location.clear.hint"
+        ]
+        for key in actionKeys {
+            XCTAssertTrue(reapplyAndClearSection.contains("L10n.text(\"\(key)\","), "Reapply/Clear section missing L10n.text call for \(key)")
+        }
+
+        let chrome = try String(contentsOf: root.appendingPathComponent("PathChanger/UI/OrganicChrome.swift"), encoding: .utf8)
+        let tunnelStart = try XCTUnwrap(chrome.range(of: "private var tunnelButton: some View {"))
+        let tunnelEnd = try XCTUnwrap(chrome.range(of: "private func chromeIconButton(", range: tunnelStart.upperBound..<chrome.endIndex))
+        let tunnelSection = String(chrome[tunnelStart.lowerBound..<tunnelEnd.lowerBound])
+        XCTAssertEqual(try matches(rawUIControlPattern, in: tunnelSection).map { $0[1] }, [], "OrganicChrome.tunnelButton hardcodes raw English strings")
+        for key in ["tunnel.pill.helpReconnecting", "tunnel.stopDialog.title", "tunnel.stopDialog.confirm", "tunnel.stopDialog.message", "action.cancel"] {
+            XCTAssertTrue(tunnelSection.contains("L10n.text(\"\(key)\","), "OrganicChrome.tunnelButton missing L10n.text call for \(key)")
+        }
+
+        let english = try table("en"), japanese = try table("ja")
+        let clearDisabledEn = try XCTUnwrap(english["location.clear.disabledHelp"], "missing en location.clear.disabledHelp")
+        let clearDisabledJa = try XCTUnwrap(japanese["location.clear.disabledHelp"], "missing ja location.clear.disabledHelp")
+        XCTAssertFalse(clearDisabledEn.contains("no simulated location is held"), "location.clear.disabledHelp must stay state-neutral (Clear is also disabled while clearing or disconnected)")
+        XCTAssertFalse(clearDisabledJa.contains("保持されていません"), "ja location.clear.disabledHelp must stay state-neutral")
+        for stopKey in ["tunnel.stopDialog.message", "settingsPanel.tunnel.stopConfirm.message"] {
+            let enMessage = try XCTUnwrap(english[stopKey], "missing en entry for \(stopKey)")
+            let jaMessage = try XCTUnwrap(japanese[stopKey], "missing ja entry for \(stopKey)")
+            XCTAssertFalse(enMessage.contains("Stopping it ends the location"), "\(stopKey) must not promise Stop unconditionally ends device location")
+            XCTAssertTrue(enMessage.contains("confirm") && enMessage.contains("may remain held"), "\(stopKey) must note unconfirmed disconnect may keep location held")
+            XCTAssertFalse(jaMessage.contains("停止するとデバイス上の位置情報も終了します") || jaMessage.contains("停止すると、デバイス上の位置は終了します"), "ja \(stopKey) must not promise Stop ends location")
+            XCTAssertTrue(jaMessage.contains("確認できない") && jaMessage.contains("保持されたまま"), "ja \(stopKey) must note unconfirmed disconnect may keep location held")
+        }
+        let requiredJapaneseKeys = reapplyReasonKeys + coachKeys + [
+            "onboarding.step.dependencies", "onboarding.continueAnyway", "onboarding.dependency.installButton",
+            "location.reapply.title", "location.clear.help", "location.clear.disabledHelp", "location.clear.hint",
+            "location.clearDialog.title", "location.clearDialog.message", "tunnel.pill.helpReconnecting", "tunnel.stopDialog.title", "tunnel.stopDialog.message"
+        ]
+        for key in requiredJapaneseKeys {
+            let jaValue = try XCTUnwrap(japanese[key], "missing ja entry for \(key)")
+            XCTAssertFalse(jaValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "empty ja entry for \(key)")
+        }
     }
 }
 

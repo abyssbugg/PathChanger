@@ -461,23 +461,38 @@ extension TestProcessWatchdog {
         watchdog?.finish(file: file, line: line)
     }
 
-    /// Runs `process` under a watchdog, waits for it and returns what it wrote to standard error. The output goes
-    /// through a file read after the bounded wait, not a pipe read before it, so a child that keeps the descriptor
-    /// open (a background grandchild) cannot block the test.
-    static func runCapturingStandardError(
-        _ process: Process, seconds: TimeInterval = defaultSeconds, label: String,
+    /// The output streams `runCapturing(_:of:seconds:label:)` sends to its file; both share one file in written order.
+    enum CapturedOutput {
+        case standardOutput, standardError, standardOutputAndError
+    }
+
+    /// Runs `process` under a watchdog, waits for it and returns what it wrote to `output`. The output goes through a
+    /// file read after the bounded wait, not a pipe read before it, so a child that keeps the descriptor open (a
+    /// background grandchild) cannot block the test.
+    static func runCapturing(
+        _ output: CapturedOutput, of process: Process, seconds: TimeInterval = defaultSeconds, label: String,
         file: StaticString = #filePath, line: UInt = #line
-    ) throws -> String {
+    ) throws -> Data {
         let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("tmp_rovodev_stderr-\(UUID().uuidString).txt")
+            .appendingPathComponent("pathchanger-test-output-\(UUID().uuidString).txt")
         guard FileManager.default.createFile(atPath: url.path, contents: nil) else { throw CocoaError(.fileWriteUnknown) }
         defer { try? FileManager.default.removeItem(at: url) }
         let handle = try FileHandle(forWritingTo: url)
         defer { try? handle.close() }
-        process.standardError = handle
+        if output != .standardError { process.standardOutput = handle }
+        if output != .standardOutput { process.standardError = handle }
         try run(process, seconds: seconds, label: label)
         waitUntilExit(process, file: file, line: line)
-        return String(bytes: try Data(contentsOf: url), encoding: .utf8) ?? ""
+        return try Data(contentsOf: url)
+    }
+
+    /// `runCapturing(.standardError, of:)` as text.
+    static func runCapturingStandardError(
+        _ process: Process, seconds: TimeInterval = defaultSeconds, label: String,
+        file: StaticString = #filePath, line: UInt = #line
+    ) throws -> String {
+        let data = try runCapturing(.standardError, of: process, seconds: seconds, label: label, file: file, line: line)
+        return String(bytes: data, encoding: .utf8) ?? ""
     }
 }
 
@@ -640,6 +655,33 @@ final class TestProcessWatchdogTests: XCTestCase {
         let errorOutput = try TestProcessWatchdog.runCapturingStandardError(process, label: "sh with a background sleep")
         XCTAssertLessThan(started.duration(to: .now), .seconds(2), "the grandchild's open descriptor does not hold the read")
         XCTAssertEqual(errorOutput, "oops\n")
+        XCTAssertEqual(process.terminationStatus, 0)
+    }
+
+    func testStandardOutputIsReadAfterTheWaitSoAGrandchildHoldingItCannotBlock() throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        // The grandchild holds standard output for 30 s, far past the 15 s bound, so only a read that waits for it
+        // fails; a slow host's process start-up and scheduling stay far inside the bound (PR 10 review). It prints
+        // its PID so the test ends it.
+        process.arguments = ["-c", "echo out; /bin/sleep 30 & echo $!"]
+        process.standardError = FileHandle.nullDevice
+        let started = ContinuousClock.now
+        let output = try TestProcessWatchdog.runCapturing(.standardOutput, of: process, label: "sh with a background sleep")
+        let elapsed = started.duration(to: .now)
+        let lines = (String(bytes: output, encoding: .utf8) ?? "").split(separator: "\n").map(String.init)
+        if let pid = lines.last.flatMap({ pid_t($0) }), pid > 1 { kill(pid, SIGTERM) }
+        XCTAssertLessThan(elapsed, .seconds(15), "the grandchild's open descriptor does not hold the read")
+        XCTAssertEqual(lines.count, 2, "the output line and the grandchild's PID: \(lines)")
+        XCTAssertEqual(lines.first, "out")
+    }
+
+    func testStandardOutputAndErrorShareOneFileInTheOrderWritten() throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", "echo one; echo two >&2; echo three"]
+        let output = try TestProcessWatchdog.runCapturing(.standardOutputAndError, of: process, label: "sh both streams")
+        XCTAssertEqual(String(bytes: output, encoding: .utf8), "one\ntwo\nthree\n")
         XCTAssertEqual(process.terminationStatus, 0)
     }
 }

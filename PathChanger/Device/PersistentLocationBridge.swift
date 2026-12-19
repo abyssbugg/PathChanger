@@ -1631,10 +1631,8 @@ final class ManagedLocationHelperController {
         bridgePath: String,
         freshDigests: Bool = false
     ) throws -> ManagedLocationHelperExpectation {
-        let canonicalPythonPath = URL(fileURLWithPath: pythonPath)
-            .resolvingSymlinksInPath().standardizedFileURL.path
-        let canonicalBridgePath = URL(fileURLWithPath: bridgePath)
-            .resolvingSymlinksInPath().standardizedFileURL.path
+        let canonicalPythonPath = canonicalLaunchInputPath(pythonPath)
+        let canonicalBridgePath = canonicalLaunchInputPath(bridgePath)
         return ManagedLocationHelperExpectation(
             socketPath: paths.socketURL.path,
             adoptedSocketPaths: [paths.legacySocketURL.path],

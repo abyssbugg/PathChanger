@@ -309,7 +309,7 @@ struct PathChangerApp: App {
 
             CommandMenu("Location") {
                 Button("Set Location...") {
-                    appState.showLocationInput = true
+                    appState.requestLocationSearchFocus()
                 }
                 .appShortcut(.setLocation)
                 .disabled(!appState.acceptsWindowShortcuts)
@@ -851,7 +851,17 @@ class AppState: ObservableObject, LocationTerminationHandling {
     @Published private(set) var lastJoystickHeadingDegrees: Double?
 
     // MARK: UI State
-    @Published var showLocationInput: Bool = false
+    /// AUDIT-18: Location › Set Location… (⌘L) asks the window to focus the location search. The
+    /// window observes this token and moves focus on every change; each request is a new value, so
+    /// a repeated ⌘L is seen. It replaces a flag the menu set and nothing read.
+    @Published private(set) var locationSearchFocusRequest: Int = 0
+
+    /// Asks the window to focus the location search, never behind the Settings panel.
+    func requestLocationSearchFocus() {
+        guard acceptsWindowShortcuts else { return }
+        locationSearchFocusRequest &+= 1
+    }
+
     /// The centred in-window Settings panel is shown (ContentView owns it). The joystick's
     /// arrow keys and the window's location and simulation shortcuts never act behind it
     /// (review 2026-11-04 round 2 issue 8).
