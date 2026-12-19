@@ -352,12 +352,7 @@ final class AtEachStopHeadingTests: XCTestCase {
         let git = Process()
         git.executableURL = URL(fileURLWithPath: "/usr/bin/git")
         git.arguments = ["-C", root.path, "ls-files", "-z"]
-        let pipe = Pipe()
-        git.standardOutput = pipe
-        try git.run()
-        let listing = pipe.fileHandleForReading.readDataToEndOfFile()
-        try? pipe.fileHandleForReading.close()
-        git.waitUntilExit()
+        let listing = try TestProcessWatchdog.runCapturing(.standardOutput, of: git, label: "git ls-files")
         XCTAssertEqual(git.terminationStatus, 0, "harness: git ls-files ran")
         let tracked = try XCTUnwrap(String(bytes: listing, encoding: .utf8)).split(separator: "\0").map(String.init)
         var hits: [String] = []
