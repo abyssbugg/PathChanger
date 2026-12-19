@@ -369,3 +369,150 @@ final class AtEachStopHeadingTests: XCTestCase {
         XCTAssertEqual(hits, [], "the old heading text is still in tracked current files")
     }
 }
+
+final class SettingsFocusAndAccessibilityTests: XCTestCase {
+    private static func source(_ relativePath: String) throws -> String {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        return try String(contentsOf: root.appendingPathComponent(relativePath), encoding: .utf8)
+    }
+
+    /// BL-044: while OrganicSettingsSheet is shown, background window controls (including
+    /// toasts) must be disabled, hit-test blocked, and hidden from VoiceOver, and opening
+    /// Settings must clear search focus; icon-only chrome/sheet/toast/handle buttons must
+    /// carry truthful, localized accessibility labels.
+    func testSettingsSheetDisablesBackgroundAndIconButtonsExposeAccessibilityLabels() throws {
+        // Behavioral check for handleButton label across all four (cardOpen, savedOpen) states:
+        // when savedOpen is true, tapping switches to the mode card rather than hiding it.
+        // Compare against L10n accessors so the test stays locale-independent on Japanese hosts.
+        let showTeleport = L10n.Accessibility.showPanel("Teleport")
+        XCTAssertNotEqual(showTeleport, L10n.Accessibility.hidePanel)
+        XCTAssertEqual(PanelHandlePresentation.label(cardOpen: false, savedOpen: false, modeTitle: "Teleport"), showTeleport)
+        XCTAssertEqual(PanelHandlePresentation.label(cardOpen: true, savedOpen: false, modeTitle: "Teleport"), L10n.Accessibility.hidePanel)
+        XCTAssertEqual(PanelHandlePresentation.label(cardOpen: false, savedOpen: true, modeTitle: "Teleport"), showTeleport)
+        XCTAssertEqual(PanelHandlePresentation.label(cardOpen: true, savedOpen: true, modeTitle: "Teleport"), showTeleport)
+
+        // Verify Japanese localization does not mix English mode names into the panel handle or card title.
+        let modeCard = try Self.source("PathChanger/UI/ModeContextCard.swift")
+        let cardTitleStart = try XCTUnwrap(modeCard.range(of: "var cardTitle: String {"))
+        let cardTitleEnd = try XCTUnwrap(modeCard.range(of: "var cardIcon: String {", range: cardTitleStart.upperBound..<modeCard.endIndex))
+        let cardTitleBody = String(modeCard[cardTitleStart.lowerBound..<cardTitleEnd.lowerBound])
+        XCTAssertTrue(cardTitleBody.contains("localizedLabel") && cardTitleBody.contains("location.mode.jumpTeleport"),
+                      "AppMode.cardTitle must return localized mode titles instead of raw English literals")
+        let headerStart = try XCTUnwrap(modeCard.range(of: "private var header: some View {"))
+        let headerEnd = try XCTUnwrap(modeCard.range(of: "private var routeBlock: some View {", range: headerStart.upperBound..<modeCard.endIndex))
+        let headerBody = String(modeCard[headerStart.lowerBound..<headerEnd.lowerBound])
+        XCTAssertTrue(headerBody.contains(".help(L10n.Action.close)"),
+                      "ModeContextCard close button must localize its tooltip via L10n.Action.close")
+        XCTAssertFalse(headerBody.contains(".help(\"Close\")"),
+                       "ModeContextCard close button must not hardcode English .help(\"Close\")")
+        XCTAssertTrue(headerBody.contains(".accessibilityLabel(L10n.Accessibility.closeModeCard(mode.cardTitle))"),
+                      "ModeContextCard close button must localize its accessibilityLabel")
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let jaData = try Data(contentsOf: root.appendingPathComponent("PathChanger/Resources/ja.lproj/Localizable.strings"))
+        let jaTable = try XCTUnwrap(PropertyListSerialization.propertyList(from: jaData, format: nil) as? [String: String])
+        let jaCloseAction = try XCTUnwrap(jaTable["action.close"], "missing ja entry for action.close")
+        XCTAssertFalse(jaCloseAction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || jaCloseAction == "Close",
+                       "ja action.close must be localized and non-empty")
+        let jaShowFormat = try XCTUnwrap(jaTable["accessibility.panel.show"])
+        let jaCloseFormat = try XCTUnwrap(jaTable["accessibility.panel.closeCard"])
+        for (key, englishName) in [
+            ("location.mode.teleport", "Teleport"), ("location.mode.jumpTeleport", "Jump Teleport"),
+            ("location.mode.twoSpot", "Two-Spot"), ("location.mode.multiSpot", "Multi-Spot"),
+            ("location.mode.joystick", "Joystick"), ("location.mode.settings", "Settings")
+        ] {
+            let jaTitle = try XCTUnwrap(jaTable[key], "missing ja mode title for \(key)")
+            XCTAssertFalse(jaTitle.contains(englishName), "ja \(key) must not fall back to English \(englishName)")
+            XCTAssertFalse(String(format: jaShowFormat, jaTitle).contains(englishName), "Japanese show-panel label must not contain English \(englishName)")
+            XCTAssertFalse(String(format: jaCloseFormat, jaTitle).contains(englishName), "Japanese close-card label must not contain English \(englishName)")
+        }
+
+        let content = try Self.source("PathChanger/UI/ContentView.swift")
+        let titleBarStart = try XCTUnwrap(content.range(of: "OrganicTitleBar("))
+        let mapChromeRef = try XCTUnwrap(content.range(of: "mapChrome", range: titleBarStart.upperBound..<content.endIndex))
+        let backdropBg = try XCTUnwrap(content.range(of: ".background(Organic.bg)", range: mapChromeRef.upperBound..<content.endIndex))
+        let sheetStart = try XCTUnwrap(content.range(of: "if showSettings {", range: backdropBg.upperBound..<content.endIndex))
+        let mapChromeSection = String(content[mapChromeRef.lowerBound..<backdropBg.lowerBound])
+        XCTAssertEqual(
+            mapChromeSection.filter { $0 == "}" }.count,
+            2,
+            "the modal backdrop modifiers must sit on the enclosing window VStack (after closing both the map ZStack and window VStack), not on mapChrome"
+        )
+        XCTAssertFalse(mapChromeSection.contains(".disabled(showSettings)"),
+                       "showSettings disabling must not be attached only to mapChrome")
+
+        let vstackModifiers = String(content[backdropBg.lowerBound..<sheetStart.lowerBound])
+        let toastInVStack = try XCTUnwrap(
+            vstackModifiers.range(of: ".withToasts()"),
+            "ToastContainerView must live inside the enclosing window VStack so toasts cannot escape the Settings modal"
+        )
+        let disabledInVStack = try XCTUnwrap(
+            vstackModifiers.range(of: ".disabled(showSettings)"),
+            "enclosing window VStack must disable controls while showSettings is true so Tab cannot escape"
+        )
+        XCTAssertLessThan(
+            toastInVStack.lowerBound,
+            disabledInVStack.lowerBound,
+            ".withToasts() must be applied before .disabled(showSettings) so toast dismiss controls are also disabled"
+        )
+        XCTAssertTrue(vstackModifiers.contains(".accessibilityHidden(showSettings)"),
+                      "enclosing window VStack must hide controls from VoiceOver while showSettings is true")
+        XCTAssertTrue(vstackModifiers.contains(".allowsHitTesting(!showSettings)"),
+                      "enclosing window VStack must block pointer hits while showSettings is true")
+
+        let bodyEnd = try XCTUnwrap(content.range(of: "private var mapChrome: some View {", range: sheetStart.upperBound..<content.endIndex))
+        let outerZStackModifiers = String(content[sheetStart.upperBound..<bodyEnd.lowerBound])
+        XCTAssertFalse(outerZStackModifiers.contains(".withToasts()"),
+                       "outer ZStack must not mount .withToasts() outside the Settings modal boundary")
+        let settingsChangeStart = try XCTUnwrap(
+            outerZStackModifiers.range(of: ".onChange(of: showSettings)"),
+            "opening Settings must clear search focus via .onChange(of: showSettings)"
+        )
+        let settingsChangeTail = String(outerZStackModifiers[settingsChangeStart.lowerBound...])
+        XCTAssertTrue(settingsChangeTail.contains("searchFocused = false"), "opening Settings must clear searchFocused")
+        XCTAssertTrue(settingsChangeTail.contains("searchExpanded = false"), "opening Settings must clear searchExpanded")
+        XCTAssertTrue(settingsChangeTail.contains("searchFocusRequested = false"), "opening Settings must clear searchFocusRequested")
+
+        // Icon-only buttons must expose accurate, localized VoiceOver labels instead of SF Symbol names.
+        let handleStart = try XCTUnwrap(content.range(of: "private var handleButton: some View {"))
+        let handleEnd = try XCTUnwrap(content.range(of: "private var coachToast: some View {", range: handleStart.upperBound..<content.endIndex))
+        let handleBody = String(content[handleStart.lowerBound..<handleEnd.lowerBound])
+        XCTAssertTrue(handleBody.contains("PanelHandlePresentation.label("),
+                      "ContentView.handleButton must derive its help and accessibilityLabel from PanelHandlePresentation.label")
+        XCTAssertTrue(handleBody.contains(".accessibilityLabel("),
+                      "ContentView.handleButton icon-only chevron must carry an explicit accessibilityLabel")
+
+        let diagnostics = try Self.source("PathChanger/UI/DiagnosticsView.swift")
+        let sheetBodyStart = try XCTUnwrap(diagnostics.range(of: "struct DiagnosticsSheet: View {"))
+        let closeButtonStart = try XCTUnwrap(diagnostics.range(of: "Button {", range: sheetBodyStart.upperBound..<diagnostics.endIndex))
+        let diagnosticsViewCall = try XCTUnwrap(diagnostics.range(of: "DiagnosticsView()", range: closeButtonStart.upperBound..<diagnostics.endIndex))
+        let closeButtonBlock = String(diagnostics[closeButtonStart.lowerBound..<diagnosticsViewCall.lowerBound])
+        XCTAssertTrue(closeButtonBlock.contains("dismiss()"), "close button block must be the dismiss button")
+        XCTAssertTrue(closeButtonBlock.contains(".help(L10n.Accessibility.closeDiagnostics)"),
+                      "DiagnosticsSheet close button must localize its tooltip via L10n.Accessibility.closeDiagnostics")
+        XCTAssertTrue(closeButtonBlock.contains(".accessibilityLabel(L10n.Accessibility.closeDiagnostics)"),
+                      "DiagnosticsSheet close button must localize its accessibilityLabel via L10n.Accessibility.closeDiagnostics")
+
+        let chrome = try Self.source("PathChanger/UI/OrganicChrome.swift")
+        let iconHelperStart = try XCTUnwrap(chrome.range(of: "private func chromeIconButton("))
+        let iconHelperEnd = try XCTUnwrap(chrome.range(of: "private var deviceSubtitle: String {", range: iconHelperStart.upperBound..<chrome.endIndex))
+        let iconHelperBody = String(chrome[iconHelperStart.lowerBound..<iconHelperEnd.lowerBound])
+        XCTAssertTrue(iconHelperBody.contains(".accessibilityLabel(title)"),
+                      "OrganicTitleBar.chromeIconButton must expose title as its accessibilityLabel")
+
+        let toast = try Self.source("PathChanger/UI/ToastView.swift")
+        let dismissStart = try XCTUnwrap(toast.range(of: "onDismiss()"))
+        let dismissEnd = try XCTUnwrap(toast.range(of: ".padding(.horizontal, 16)", range: dismissStart.upperBound..<toast.endIndex))
+        let dismissTail = String(toast[dismissStart.lowerBound..<dismissEnd.lowerBound])
+        XCTAssertTrue(dismissTail.contains(".help(L10n.Accessibility.dismissNotification)"),
+                      "ToastView dismiss button must localize its tooltip via L10n.Accessibility.dismissNotification")
+        XCTAssertTrue(dismissTail.contains(".accessibilityLabel(L10n.Accessibility.dismissNotification)"),
+                      "ToastView dismiss button must localize its accessibilityLabel via L10n.Accessibility.dismissNotification")
+
+        let settingsSheet = try Self.source("PathChanger/UI/OrganicSettingsSheet.swift")
+        XCTAssertTrue(settingsSheet.contains(".accessibilityAddTraits(.isModal)"),
+                      "OrganicSettingsSheet must keep its modal accessibility trait")
+        XCTAssertTrue(settingsSheet.contains(".onExitCommand { isPresented = false }"),
+                      "OrganicSettingsSheet must keep Escape dismissal")
+    }
+}

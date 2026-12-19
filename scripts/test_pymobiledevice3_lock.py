@@ -461,11 +461,11 @@ def static_checks():
     report(bool(python) and (int(python.group(1)), int(python.group(2))) == lock.PYTHON_VERSION,
            "Python minor version matches the Swift contract")
 
-    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    found = section(ci, "Verify Location Lock Against PyPI")
+    ci = (ROOT / ".circleci" / "config.yml").read_text(encoding="utf-8")
+    found = re.search(r"(?m)^(\s+)name: Verify Location Lock Against PyPI\n\1command: \|\n((?:\1  .*\n)+)", ci)
     report(found is not None, "CI verifies the committed lock against PyPI")
     if found:
-        step, _ = found
+        step = found.group(2)
         report("pymobiledevice3_lock.py check-lock scripts/requirements-location.lock --in scripts/requirements-location.in" in step
                and "pymobiledevice3_lock.py verify-pypi scripts/requirements-location.lock --platform macosx_14_0_arm64" in step
                and "${{" not in step, "CI lock step checks the pin, the input and every hash for arm64")
