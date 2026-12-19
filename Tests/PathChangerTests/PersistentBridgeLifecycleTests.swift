@@ -1,3 +1,4 @@
+import CryptoKit
 import XCTest
 @testable import PathChanger
 
@@ -673,5 +674,139 @@ private actor ReadCounter {
     func next() -> Int {
         defer { count += 1 }
         return count
+    }
+}
+
+/// BLOCKER 2026-12-10: Start failed with "Location helper adoption evidence does not match: bridge_path" whenever the
+/// app ran from a path under a symlink (/tmp -> /private/tmp; Gatekeeper App Translocation under /private/var/folders).
+/// The helper records `os.path.realpath` of its interpreter and of itself, so the app must resolve its launch inputs
+/// the same way, and still refuse a helper that names another bridge.
+@MainActor
+final class LocationHelperAdoptionPathTests: XCTestCase {
+    private var root: URL!
+    private var sleeper: Process?
+
+    override func setUpWithError() throws {
+        // The app is handed the symlinked path; the helper records the real one under /private.
+        root = URL(fileURLWithPath: "/tmp", isDirectory: true)
+            .appendingPathComponent("pathchanger-realpath-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let resolved = try XCTUnwrap(Self.realPath(root.path))
+        XCTAssertTrue(resolved.hasPrefix("/private/"), "harness: /tmp does not lead into /private here: \(resolved)")
+    }
+
+    override func tearDownWithError() throws {
+        if let sleeper {
+            if sleeper.isRunning { sleeper.terminate() }
+            TestProcessWatchdog.waitUntilExit(sleeper)
+        }
+        try TestDirectoryCleanup.remove(root, createdAt: root)
+    }
+
+    func testAHelperRecordingTheRealPathsOfASymlinkedLaunchIsAdopted() async throws {
+        let controller = try makeController()
+        try writeRecord(pythonPath: try XCTUnwrap(Self.realPath(python.path)),
+                        bridgePath: try XCTUnwrap(Self.realPath(bridge.path)))
+        let error = await refreshError(controller)
+        XCTAssertNil(error as? ManagedLocationHelperRecord.AdoptionError,
+                     "the helper this app launched from a symlinked path was refused: \(String(describing: error))")
+        // Past the evidence check the refresh dials the recorded socket, which nothing serves here.
+        XCTAssertTrue(error is ManagedLocationHelperClient.ClientError,
+                      "harness: expected the socket dial to fail after adoption, got \(String(describing: error))")
+    }
+
+    func testAHelperRecordingAnotherBridgeOrPythonIsStillRefused() async throws {
+        let controller = try makeController()
+        // Same contents, another file: only the path differs, so only the path can refuse it.
+        let otherBridge = root.appendingPathComponent("other_location_bridge.py")
+        let otherPython = root.appendingPathComponent("other_python3")
+        try FileManager.default.copyItem(at: bridge, to: otherBridge)
+        try FileManager.default.copyItem(at: python, to: otherPython)
+        let realPython = try XCTUnwrap(Self.realPath(python.path))
+        let realBridge = try XCTUnwrap(Self.realPath(bridge.path))
+        let recordedPaths: [String: (python: String, bridge: String)] = [
+            "bridge_path": (realPython, try XCTUnwrap(Self.realPath(otherBridge.path))),
+            "python_path": (try XCTUnwrap(Self.realPath(otherPython.path)), realBridge)
+        ]
+        for (field, paths) in recordedPaths {
+            try writeRecord(pythonPath: paths.python, bridgePath: paths.bridge)
+            let error = await refreshError(controller)
+            XCTAssertEqual(error as? ManagedLocationHelperRecord.AdoptionError, .evidenceMismatch(field),
+                           "a helper naming another \(field) was not refused: \(String(describing: error))")
+        }
+    }
+
+    func testLaunchInputsResolveLikePythonsRealpath() throws {
+        let file = root.appendingPathComponent("location_bridge.py")
+        try Data("bridge stand-in".utf8).write(to: file)
+        let link = root.appendingPathComponent("linked_bridge.py")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
+        let real = try XCTUnwrap(Self.realPath(file.path))
+        XCTAssertEqual(ManagedLocationHelperController.canonicalLaunchInputPath(file.path), real)
+        XCTAssertEqual(ManagedLocationHelperController.canonicalLaunchInputPath(link.path), real)
+        // A missing file keeps the earlier form; hashing it then fails as before.
+        let missing = root.appendingPathComponent("missing.py").path
+        XCTAssertEqual(ManagedLocationHelperController.canonicalLaunchInputPath(missing),
+                       URL(fileURLWithPath: missing).resolvingSymlinksInPath().standardizedFileURL.path)
+    }
+
+    private var paths: ManagedLocationHelperPaths {
+        ManagedLocationHelperPaths(baseDirectory: root.appendingPathComponent("helper", isDirectory: true))
+    }
+
+    private var python: URL { root.appendingPathComponent("python3") }
+    private var bridge: URL { root.appendingPathComponent("location_bridge.py") }
+
+    private func makeController() throws -> ManagedLocationHelperController {
+        try Data("python stand-in".utf8).write(to: python)
+        try Data("bridge stand-in".utf8).write(to: bridge)
+        return ManagedLocationHelperController(paths: paths, pythonPath: python.path, bridgePath: bridge.path)
+    }
+
+    /// The record `scripts/location_bridge.py` writes, naming a live stand-in process.
+    private func writeRecord(pythonPath: String, bridgePath: String) throws {
+        let token = try paths.prepare()
+        if sleeper == nil {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/sleep")
+            process.arguments = ["60"]
+            process.standardInput = FileHandle.nullDevice
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            try TestProcessWatchdog.run(process, seconds: 60, label: "adoption-path stand-in helper")
+            sleeper = process
+        }
+        func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+        let record: [String: Any] = [
+            "protocol_version": 1,
+            "helper_id": UUID().uuidString,
+            "pid": Int(try XCTUnwrap(sleeper).processIdentifier),
+            "socket_path": paths.socketURL.path,
+            "python_path": pythonPath,
+            "python_sha256": hex(try Data(contentsOf: URL(fileURLWithPath: pythonPath))),
+            "bridge_path": bridgePath,
+            "bridge_sha256": hex(try Data(contentsOf: URL(fileURLWithPath: bridgePath))),
+            "token_sha256": hex(Data(token.utf8)),
+            "active_sessions": [],
+            "recent_results": []
+        ]
+        try JSONSerialization.data(withJSONObject: record).write(to: paths.recordURL, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0o600)],
+                                              ofItemAtPath: paths.recordURL.path)
+    }
+
+    private func refreshError(_ controller: ManagedLocationHelperController) async -> Error? {
+        do {
+            _ = try await controller.refreshConnection()
+            return nil
+        } catch {
+            return error
+        }
+    }
+
+    private static func realPath(_ path: String) -> String? {
+        guard let resolved = realpath(path, nil) else { return nil }
+        defer { free(resolved) }
+        return String(cString: resolved)
     }
 }
