@@ -876,11 +876,19 @@ final class MonotonicClockTests: XCTestCase {
 
     func testProcessDeadlinesAndProbeAgeUseTheMonotonicClock() throws {
         let runner = try source("PathChanger/Core/BoundedProcessRunner.swift")
-        XCTAssertEqual(runner.filter { $0.contains("Date()") || $0.contains(": Date") }, [], "BoundedProcessRunner uses the wall clock")
+        XCTAssertEqual(runner.filter(Self.readsTheWallClock), [], "BoundedProcessRunner uses the wall clock")
 
-        let waitForExit = try functionBody(file: "PathChanger/Device/TunneldManager.swift", signature: "private static func waitForExit(")
-        XCTAssertFalse(waitForExit.isEmpty, "TunneldManager.waitForExit not found")
-        XCTAssertEqual(waitForExit.filter { $0.contains("Date()") }, [], "TunneldManager.waitForExit uses the wall clock")
+        // PR 26 review (Sourcery 4982828487, 4982828499, cubic 4982862276; Agent B): the app-exit
+        // stop and the Wi-Fi connect wait bounded their deadlines on the wall clock too.
+        for (signature, name) in [
+            ("private static func waitForExit(", "waitForExit"),
+            ("static func stopBeforeExit(", "stopBeforeExit"),
+            ("private func connectHelper(", "connectHelper")
+        ] {
+            let body = try functionBody(file: "PathChanger/Device/TunneldManager.swift", signature: signature)
+            XCTAssertFalse(body.isEmpty, "TunneldManager.\(name) not found")
+            XCTAssertEqual(body.filter(Self.readsTheWallClock), [], "TunneldManager.\(name) uses the wall clock")
+        }
 
         let monitor = try source("PathChanger/Device/TunnelHealthMonitor.swift")
         let probeLines = monitor.filter { $0.contains("lastSuccessfulEndpointProbeAt") }
@@ -891,6 +899,26 @@ final class MonotonicClockTests: XCTestCase {
 
     private static let repositoryRoot = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+
+    /// PR 26 review (Sourcery 4982828509, cubic 4982862314): `Date.now` is the wall clock too.
+    private static func readsTheWallClock(_ line: String) -> Bool {
+        line.contains("Date()") || line.contains("Date.now") || line.contains(": Date")
+    }
+
+    /// PR 26 review (Sourcery 4982828481, cubic 4982862304): `Duration.seconds` traps on a value
+    /// that is not finite or out of range. A malformed timeout is clamped, never a crash.
+    func testAMalformedTimeoutBecomesABoundedDeadlineInsteadOfACrash() {
+        // A negative timeout is checked first: it is the one case the unclamped helper survives.
+        guard BoundedProcessRunner.deadlineDuration(seconds: -5) == .zero else {
+            return XCTFail("a negative timeout must be a zero deadline")
+        }
+        let cap = Duration.seconds(86_400)  // one day: no subprocess deadline is longer
+        XCTAssertEqual(BoundedProcessRunner.deadlineDuration(seconds: 2.5), .milliseconds(2_500))
+        XCTAssertEqual(BoundedProcessRunner.deadlineDuration(seconds: 1e300), cap)
+        XCTAssertEqual(BoundedProcessRunner.deadlineDuration(seconds: .infinity), cap)
+        XCTAssertEqual(BoundedProcessRunner.deadlineDuration(seconds: -.infinity), .zero)
+        XCTAssertEqual(BoundedProcessRunner.deadlineDuration(seconds: .nan), .zero)
+    }
 
     private func source(_ file: String) throws -> [String] {
         try String(contentsOf: Self.repositoryRoot.appendingPathComponent(file), encoding: .utf8)
