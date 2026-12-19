@@ -538,6 +538,7 @@ struct OrganicTitleBar: View {
         }
         .buttonStyle(.plain)
         .help(title)
+        .accessibilityLabel(title)
     }
 
     private var deviceSubtitle: String {
@@ -993,5 +994,4 @@ struct TunnelPillFace: View {
         }
     }
 }
-
 

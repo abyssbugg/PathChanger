@@ -256,6 +256,7 @@
 "location.status.domain.connection" = "Connection";
 "location.mode.teleport" = "Teleport";
 "location.mode.jump" = "Jump";
+"location.mode.jumpTeleport" = "Jump Teleport";
 "location.mode.twoSpot" = "Two-Spot";
 "location.mode.multiSpot" = "Multi-Spot";
 "location.mode.joystick" = "Joystick";
@@ -376,6 +377,11 @@
 "accessibility.map.stop" = "Stop %d";
 "accessibility.map.removeStop" = "Remove stop";
 "accessibility.onboarding.progress" = "Step %1$d of %2$d";
+"accessibility.diagnostics.close" = "Close Diagnostics";
+"accessibility.toast.dismiss" = "Dismiss notification";
+"accessibility.panel.hide" = "Hide panel";
+"accessibility.panel.show" = "Show %@ panel";
+"accessibility.panel.closeCard" = "Close the %@ card";
 "onboarding.dependency.installed" = "Installed";
 "onboarding.dependency.notInstalled" = "Not installed";
 "onboarding.dependency.versionTooOld" = "Version too old";
