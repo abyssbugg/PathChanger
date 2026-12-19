@@ -227,6 +227,57 @@ final class PersistentScrollCueTests: XCTestCase {
         XCTAssertEqual(keys.map { MapOverlayFrames.frames[$0] }, measured, "the frames are measured at the window's own size")
         XCTAssertEqual(window.contentLayoutRect.size.width, size.width, accuracy: 0.5, "the window keeps its size")
     }
+
+    /// PR 9 review (BL-009): the bounded settle runs on the main actor, so `ready` and its AppKit layout run on the
+    /// main thread after every `await`, and it reports whether `ready` held before its bound passed.
+    func testTheBoundedSettleStaysOnTheMainThreadAndReportsWhetherReadyHeld() async throws {
+        let size = CGSize(width: 320, height: 200)
+        let window = TestAppWindow.make(size: size)
+        // tearDown closes it and the test keeps its own reference, as `host` does.
+        window.isReleasedWhenClosed = false
+        let view = NSView(frame: CGRect(origin: .zero, size: size))
+        window.contentView = view
+        windows.append(window)
+        var calls = 0, offMain = 0
+        let held = await TestAppWindow.settle(window, view, size: size, within: 2) {
+            calls += 1
+            if !Thread.isMainThread { offMain += 1 }
+            return calls >= 4
+        }
+        XCTAssertTrue(held, "ready held before the bound passed")
+        XCTAssertEqual(offMain, 0, "ready ran off the main thread \(offMain) of \(calls) times")
+        let start = ProcessInfo.processInfo.systemUptime
+        let timedOut = await TestAppWindow.settle(window, view, size: size, within: 0.5) { false }
+        XCTAssertFalse(timedOut, "a bound that passes without ready is reported")
+        XCTAssertGreaterThanOrEqual(ProcessInfo.processInfo.systemUptime - start, 0.5, "the bound is waited out")
+    }
+
+    /// PR 9 review round 2 (cubic 4977084630, CodeRabbit 4977111204): the result is the bounded loop's own. A `ready`
+    /// that would hold only when asked again after the deadline is reported as not held, and it is not asked again:
+    /// `measureGrid` counts steady passes inside `ready`, so a call after the bound would add one.
+    func testTheBoundedSettleReportsTheLoopsResultAndDoesNotAskAgainAfterTheDeadline() async throws {
+        let size = CGSize(width: 320, height: 200)
+        let window = TestAppWindow.make(size: size)
+        window.isReleasedWhenClosed = false
+        let view = NSView(frame: CGRect(origin: .zero, size: size))
+        window.contentView = view
+        windows.append(window)
+        // The clock reads the start twice (deadline, first relayout), then reads past the deadline.
+        let base = Date()
+        var clockReads = 0, pastDeadline = false, callsAfterDeadline = 0
+        let clock: () -> Date = {
+            clockReads += 1
+            guard clockReads > 2 else { return base }
+            pastDeadline = true
+            return base.addingTimeInterval(10)
+        }
+        let held = await TestAppWindow.settle(window, view, size: size, within: 1, now: clock) {
+            if pastDeadline { callsAfterDeadline += 1 }
+            return pastDeadline
+        }
+        XCTAssertFalse(held, "ready held only after the bound passed, so the bound is reported")
+        XCTAssertEqual(callsAfterDeadline, 0, "ready is not asked again once the bound passed")
+    }
 }
 
 /// The app's main window as `.windowStyle(.hiddenTitleBar)` builds it: titled, with the
@@ -262,30 +313,40 @@ enum TestAppWindow {
         }
     }
 
-    /// Settles, then keeps laying out until `ready` holds or 3 s pass: a slower host (CircleCI run efe2506d
+    /// Settles, then keeps laying out until `ready` holds or `seconds` (3 by default) pass: a slower host (CircleCI run efe2506d
     /// on 24e4239) can publish measured frames after the fixed settle above. The recorded frames are one
     /// store for every window, and a closed window's late onDisappear can remove keys this window recorded
     /// (CI-4, CircleCI job 81fcb262); at an unchanged size nothing records them again. So every 0.3 s
     /// without them the window is laid out one point wider and back: each frame is recorded afresh, and
-    /// the last record is taken at `size` itself.
-    static func settle(_ window: NSWindow, _ view: NSView, size: CGSize, until ready: () -> Bool) async {
+    /// the last record is taken at `size` itself. It runs on the main actor, so `ready` and every AppKit call stay
+    /// on the main thread after each `await`, and it returns whether `ready` held: a caller that needs it fails when
+    /// the bound passes instead of measuring frames that never settled (PR 9 review, BL-009).
+    @MainActor
+    @discardableResult
+    static func settle(_ window: NSWindow, _ view: NSView, size: CGSize, within seconds: TimeInterval = 3,
+                       now: () -> Date = Date.init, until ready: () -> Bool) async -> Bool {
         await settle(window, view, size: size)
-        let deadline = Date().addingTimeInterval(3)
-        var nextRelayout = Date().addingTimeInterval(0.3)
-        while !ready(), Date() < deadline {
-            if Date() >= nextRelayout {
+        let deadline = now().addingTimeInterval(seconds)
+        var nextRelayout = now().addingTimeInterval(0.3)
+        // The loop's own last check is the result: asking again after the deadline could
+        // report a late success, and `measureGrid` counts steady passes inside `ready`.
+        var held = ready()
+        while !held, now() < deadline {
+            if now() >= nextRelayout {
                 for width in [size.width + 1, size.width] {
                     window.setContentSize(CGSize(width: width, height: size.height))
                     view.layoutSubtreeIfNeeded()
                     RunLoop.main.run(until: Date().addingTimeInterval(0.03))
                     await Task.yield()
                 }
-                nextRelayout = Date().addingTimeInterval(0.3)
+                nextRelayout = now().addingTimeInterval(0.3)
             }
             view.layoutSubtreeIfNeeded()
             RunLoop.main.run(until: Date().addingTimeInterval(0.03))
             await Task.yield()
+            held = ready()
         }
+        return held
     }
 
     /// Close, minimise and zoom in top-left coordinates of the window.

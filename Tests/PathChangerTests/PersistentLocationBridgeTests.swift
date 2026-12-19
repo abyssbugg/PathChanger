@@ -3459,16 +3459,8 @@ asyncio.run(verify())
             await c.close_all()
         asyncio.run(verify())
         """
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: PythonPathResolver.managedPythonPath)
-        process.arguments = ["-B", "-c", code]
-        let stderr = Pipe()
-        process.standardError = stderr
-        try TestProcessWatchdog.run(process, label: "testPythonHelperOwnsTheOnlyDeviceConnection")
-        let errorOutput = String(data: stderr.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        try? stderr.fileHandleForReading.close()
-        TestProcessWatchdog.waitUntilExit(process)
-        XCTAssertEqual(process.terminationStatus, 0, errorOutput)
+        let (status, errorOutput) = try runManagedPython(code)
+        XCTAssertEqual(status, 0, errorOutput)
     }
 
     /// Live 2026-11-01: usbmux drops a Wi-Fi phone for seconds to minutes while no
@@ -3572,16 +3564,8 @@ asyncio.run(verify())
             assert result["success"] is True and result["actual_channel"] == "userspaceRSD", result
         asyncio.run(verify())
         """
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: PythonPathResolver.managedPythonPath)
-        process.arguments = ["-B", "-c", code]
-        let stderr = Pipe()
-        process.standardError = stderr
-        try TestProcessWatchdog.run(process, label: "testPythonHelperReportsDeviceNotVisibleAndEveryLanesError")
-        let errorOutput = String(data: stderr.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        try? stderr.fileHandleForReading.close()
-        TestProcessWatchdog.waitUntilExit(process)
-        XCTAssertEqual(process.terminationStatus, 0, errorOutput)
+        let (status, errorOutput) = try runManagedPython(code)
+        XCTAssertEqual(status, 0, errorOutput)
     }
 
     /// Live 2026-11-01: for 3.5 minutes usbmux listed no Wi-Fi phone, so all three
@@ -5314,16 +5298,8 @@ asyncio.run(verify())
             assert isinstance(cls, type) and issubclass(cls, exceptions.PyMobileDevice3Exception), name
         assert not issubclass(exceptions.ConnectionTerminatedError, ConnectionError)
         """
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: PythonPathResolver.managedPythonPath)
-        process.arguments = ["-B", "-c", code]
-        let stderr = Pipe()
-        process.standardError = stderr
-        try TestProcessWatchdog.run(process, label: "testManagedRuntimeProvidesMobdev2LaneAPI")
-        let errorOutput = String(data: stderr.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        try? stderr.fileHandleForReading.close()
-        TestProcessWatchdog.waitUntilExit(process)
-        XCTAssertEqual(process.terminationStatus, 0, errorOutput)
+        let (status, errorOutput) = try runManagedPython(code)
+        XCTAssertEqual(status, 0, errorOutput)
     }
 
     /// The helper record must never list a held location on a connection that is
@@ -5445,16 +5421,8 @@ asyncio.run(verify())
                 await c.close_all()
         asyncio.run(verify())
         """
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: PythonPathResolver.managedPythonPath)
-        process.arguments = ["-B", "-c", code]
-        let stderr = Pipe()
-        process.standardError = stderr
-        try TestProcessWatchdog.run(process, label: "testPythonHelperKeepsConnectionTruthHonest")
-        let errorOutput = String(data: stderr.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        try? stderr.fileHandleForReading.close()
-        TestProcessWatchdog.waitUntilExit(process)
-        XCTAssertEqual(process.terminationStatus, 0, errorOutput)
+        let (status, errorOutput) = try runManagedPython(code)
+        XCTAssertEqual(status, 0, errorOutput)
     }
 
     func testPythonCommandLoopPropagatesConnectionType() throws {
