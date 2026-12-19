@@ -730,3 +730,33 @@ final class DeviceDiscoveryReconciliationTests: XCTestCase {
         }
     }
 }
+
+// PR 11 review round 4 (an extension: the class body is at its recorded size).
+extension DeviceDiscoveryReconciliationTests {
+    /// PR 11 review round 4: output the scan could not read to the end is a failed read, not an
+    /// absence. Neither the transport refresh nor discovery counts it as a transport miss.
+    @MainActor
+    func testAnUnreadableUsbmuxScanIsNotATransportMiss() async {
+        let phone = #"[{"ConnectionType":"USB","UniqueDeviceID":"00008130-0011223344556677","DeviceName":"iPhone"}]"#
+        let unreadable = phone + "\n[" + String(repeating: #""[\"" [1] "#, count: 2_000)
+        XCTAssertFalse(JSONObjectArrayScanner.scan(unreadable).isComplete)
+        for path in ["transport refresh", "discovery"] {
+            let manager = ScriptedPythonDeviceManager()
+            manager.connectionMode = .wifi
+            manager.outputs = ["usbmux": phone, "bonjour": "[]"]
+            await manager.refreshTransportAvailability()
+            XCTAssertTrue(manager.usbTransportAvailable, path)
+            manager.outputs["usbmux"] = unreadable
+            for _ in 0..<3 {
+                if path == "discovery" { await manager.refreshDevices() } else { await manager.refreshTransportAvailability() }
+            }
+            XCTAssertTrue(manager.usbTransportAvailable, "\(path): an unreadable scan counted as a miss")
+            XCTAssertEqual(manager.usbDirectDeviceIds, ["00008130-0011223344556677"], path)
+            manager.outputs["usbmux"] = "[]"
+            for _ in 0..<3 {
+                if path == "discovery" { await manager.refreshDevices() } else { await manager.refreshTransportAvailability() }
+            }
+            XCTAssertFalse(manager.usbTransportAvailable, "\(path): a readable empty list still counts misses")
+        }
+    }
+}

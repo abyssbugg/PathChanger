@@ -390,8 +390,10 @@ class DeviceConnection:
         self._ddi_prefetch = None
         self._already_mounted_error = None
         self._ddi_mount_locks: dict = {}
-        # Per device: mounts that succeeded (a mount queued behind one returns mounted), and
-        # the image download in flight (one at a time, also across a timed-out mount).
+        # Per device: the count of mounts that succeeded and the connection (provider) the
+        # last one mounted over (a mount queued behind one returns mounted while that
+        # connection is still held), and the image download in flight (one at a time,
+        # also across a timed-out mount).
         self._ddi_mount_successes: dict = {}
         self._ddi_prefetch_tasks: dict = {}
         self._open_locks: dict = {}
@@ -844,17 +846,20 @@ class DeviceConnection:
             return {"success": False, "error": self._DDI_UNSUPPORTED}
         key = self._cache_key(udid, connection_type)
         lock = self._ddi_mount_locks.setdefault(key, asyncio.Lock())
-        mounts_before = self._ddi_mount_successes.get(key, 0)
+        mounts_before = self._ddi_mount_successes.get(key, (0, None))[0]
         # The budget starts once this mount holds the lock (review 2026-11-03 issue 5): it
         # used to include the wait behind another mount, so a second mount timed out while
         # the first mounted the image. The wait is bounded by the holder's own budget.
         async with lock:
-            if self._ddi_mount_successes.get(key, 0) != mounts_before:
-                # The mount this one queued behind mounted the image: what was asked for.
-                return {"success": True, "mounted": True}
             provider = self._held_provider(udid, connection_type)
             if provider is None:
                 return dict(self._DDI_NOT_CONNECTED)
+            mounts, mounted_over = self._ddi_mount_successes.get(key, (0, None))
+            if mounts != mounts_before and mounted_over is provider:
+                # The mount this one queued behind mounted the image over this same
+                # connection: what was asked for. After a reboot and reconnect (a new
+                # provider) that result belongs to the old connection (PR 13 review).
+                return {"success": True, "mounted": True}
             timeout = DDI_MOUNT_TIMEOUT_SECONDS
             try:
                 await asyncio.wait_for(self._mount_ddi(key, provider), timeout)
@@ -864,7 +869,11 @@ class DeviceConnection:
                 already = self._already_mounted_error
                 if already is None or not isinstance(error, already):
                     return {"success": False, "error": f"{type(error).__name__}: {error}"}
-            self._ddi_mount_successes[key] = self._ddi_mount_successes.get(key, 0) + 1
+            # A disconnect, replacement or close_all can run while the mount waits and
+            # forget this record; only the connection still held is recorded, so a closed
+            # provider is never written back (PR 13 review round 3).
+            if self._held_provider(udid, connection_type) is provider:
+                self._ddi_mount_successes[key] = (self._ddi_mount_successes.get(key, (0, None))[0] + 1, provider)
         return {"success": True, "mounted": True}
 
     async def _mount_ddi(self, key: str, provider) -> None:
@@ -1452,6 +1461,9 @@ class DeviceConnection:
         if cached is None or (expected is not None and cached is not expected):
             return True
         self._service_cache.pop(cache_key, None)
+        # The mount record names this connection: forget it with the connection, so a
+        # closed provider is never kept alive (PR 13 review).
+        self._ddi_mount_successes.pop(cache_key, None)
         confirmed = True
         try:
             await cached["stack"].aclose()
@@ -1532,6 +1544,7 @@ class DeviceConnection:
         """Close all cached async connections."""
         cached_services = list(self._service_cache.values())
         self._service_cache.clear()
+        self._ddi_mount_successes.clear()
         for cached in cached_services:
             try:
                 await cached["stack"].aclose()
@@ -2110,6 +2123,16 @@ async def _send_response(writer, response: dict) -> bool:
         return False
 
 
+# Socket commands that skip the per-device command lock (AUDIT-01). ddi_mount talks to
+# the image mounter (its own service connection, not DVT), writes no helper record and
+# serializes itself per device (_ddi_mount_locks, which also lets a second mount reuse
+# the first's result). Under the command lock a mount of up to DDI_MOUNT_TIMEOUT_SECONDS
+# queued every connection_status probe behind it, and the app's health monitor ended a
+# healthy tunnel mid-mount. connection_status stays serialized: it uses the same DVT
+# connection as set_location and clear_location.
+_COMMANDS_OUTSIDE_COMMAND_LOCK = frozenset({"ddi_mount"})
+
+
 async def _handle_socket_client(
     reader, writer, connection, auth_token, helper_id, record_path, clients
 ):
@@ -2160,9 +2183,10 @@ async def _handle_socket_client(
                         # Serialize each device's mutation + record write across
                         # all clients; commands without a UDID (ping/status/quit)
                         # stay unserialized because they mutate no per-device
-                        # state.
+                        # state, and a DDI mount keeps its own per-device lock.
                         udid = request.get("udid")
-                        if isinstance(udid, str) and udid:
+                        if (isinstance(udid, str) and udid
+                                and request.get("cmd") not in _COMMANDS_OUTSIDE_COMMAND_LOCK):
                             async with connection.command_lock(udid):
                                 response = await _execute_validated_socket_command(
                                     connection, request, record_path
