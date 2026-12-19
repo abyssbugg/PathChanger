@@ -14,6 +14,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.dont_write_bytecode = True
@@ -154,6 +155,32 @@ class SocketWritesAreBounded(unittest.TestCase):
         self.assertEqual([json.loads(line)["request_id"] for line in writer.written], ["p1", "p2"])
         self.assertFalse(writer.transport.aborted)
 
+    # PR 27 review (cubic 4986349020): BrokenPipeError and ConnectionResetError are two OSErrors; a
+    # disconnected client can raise others (EPIPE variants, ENOTCONN, EHOSTUNREACH).
+    def test_any_os_error_while_sending_ends_the_handler(self):
+        async def drain():
+            raise OSError(57, "Socket is not connected")
+        writer = FakeWriter(drain)
+        reader, clients = self.serve(writer)
+        self.assertEqual(reader.reads, 1)
+        self.assertTrue(writer.transport.aborted)
+        self.assertTrue(writer.closed)
+        self.assertEqual(clients, set())
+
+    def test_an_os_error_while_closing_is_contained(self):
+        async def drain():
+            return None
+
+        class ClosingFails(FakeWriter):
+            async def wait_closed(self):
+                raise OSError(57, "Socket is not connected")
+
+        writer = ClosingFails(drain)
+        reader, clients = self.serve(writer)
+        self.assertEqual(len(writer.written), 2)
+        self.assertTrue(writer.transport.aborted)
+        self.assertEqual(clients, set())
+
 
 class ShutdownRemovesOnlyThisHelpersRecord(unittest.TestCase):
     def setUp(self):
@@ -205,6 +232,19 @@ class ShutdownRemovesOnlyThisHelpersRecord(unittest.TestCase):
         output = self.run_main()
         self.assertIn("Internal error", output)
         self.assertFalse(os.path.exists(self.record_path), "this helper's own record was left behind")
+
+    # PR 27 review (sourcery 4986349004): a token that fails to load leaves no helper_id, and this
+    # helper never published a record, so a record carrying our (reused) PID is another helper's.
+    def test_a_record_with_this_pid_survives_a_token_that_fails_to_load(self):
+        with lb._helper_record_lock(self.record_path):
+            lb._replace_helper_record(self.record_path, lb._helper_identity_record(
+                "/tmp/other.sock", "other-token", "successor-helper"))
+        self.assertEqual(lb._read_helper_record(self.record_path)["pid"], os.getpid())
+        os.chmod(self.token_path, 0o644)  # _load_auth_token refuses a token others can read
+        output = self.run_main()
+        self.assertIn("Internal error", output)
+        self.assertTrue(os.path.exists(self.record_path), "another helper's record was removed by PID")
+        self.assertEqual(lb._read_helper_record(self.record_path)["helper_id"], "successor-helper")
 
 
 def status_request(request_id, udid=UDID):
@@ -297,6 +337,128 @@ class AFailedOwnershipRecordIsReconciled(unittest.TestCase):
         self.assertEqual(len(lb._unrecorded_location_results), 1)
         self.execute(status_request("p"))
         self.assertEqual(len(self.sessions()), 1)
+
+    # PR 27 review round 1: a replayed result keeps its own times (sourcery 4986349009), only a
+    # successful mutation replaces a pending success (sourcery 4986349003), and a pending set whose
+    # connection closed is history, not a held location (sourcery 4986348999, coderabbit 4986353513).
+    def results(self):
+        return lb._read_helper_record(self.path).get("recent_results", [])
+
+    def test_a_replayed_result_keeps_the_time_it_was_applied(self):
+        with mock.patch.object(lb.time, "time", return_value=1000.0):
+            self.break_writes()
+            self.execute(set_request(request_id="r1"))
+        lb.json.dump = self.saved[1]
+        with mock.patch.object(lb.time, "time", return_value=5000.0):
+            self.execute(status_request("p"))
+        self.assertEqual([s["acknowledged_at"] for s in self.sessions()], [1000.0])
+        self.assertEqual([r["completed_at"] for r in self.results() if r["request_id"] == "r1"], [1000.0])
+
+    def failing_device(self):
+        async def process(connection, request):
+            return {"success": False, "error": "device refused", "code": "DEVICE_ERROR"}
+        lb.process_command = process
+
+    def test_a_later_failed_set_keeps_the_pending_success_when_its_own_write_fails(self):
+        self.break_writes()
+        self.execute(set_request(request_id="r1"))
+        self.failing_device()
+        response = self.execute(set_request(request_id="r2", lat=2.0))
+        self.assertFalse(response["success"])
+        lb.json.dump = self.saved[1]
+        self.execute(status_request("p"))
+        self.assertEqual([s["request_id"] for s in self.sessions()], ["r1"], "a failed set erased the pending success")
+
+    def test_a_later_failed_set_keeps_the_pending_success_when_its_own_write_works(self):
+        lb.json.dump = FailingDump(self.saved[1], 1)
+        self.execute(set_request(request_id="r1"))       # its write fails: pending
+        lb.json.dump = FailingDump(self.saved[1], 1)
+        self.failing_device()
+        self.execute(set_request(request_id="r2", lat=2.0))  # the retry fails, its own write works
+        lb.json.dump = self.saved[1]
+        self.execute(status_request("p"))
+        self.assertEqual([s["request_id"] for s in self.sessions()], ["r1"], "a recorded failure dropped the pending success")
+        self.assertEqual(lb._unrecorded_location_results, {})
+
+    def test_a_later_successful_clear_still_replaces_the_pending_set(self):
+        self.break_writes()
+        self.execute(set_request(request_id="r1"))
+        self.execute(set_request(cmd="clear_location", request_id="c1"))
+        lb.json.dump = self.saved[1]
+        self.execute(status_request("p"))
+        self.assertEqual(self.sessions(), [])
+
+    def test_a_pending_set_whose_connection_closed_is_not_restored(self):
+        self.break_writes()
+        self.execute(set_request(request_id="r1"))
+        lb._device_connection_closed(self.path, UDID)    # its forget write fails too
+        lb.json.dump = self.saved[1]
+        self.execute(status_request("p"))
+        self.assertEqual(self.sessions(), [], "a closed connection's location came back as active")
+        self.assertEqual([r["request_id"] for r in self.results() if r["success"]], ["r1"], "the applied result was lost")
+        self.assertEqual(lb._unrecorded_location_results, {})
+
+    def test_a_closed_connection_forgets_the_recorded_session(self):
+        self.execute(set_request(request_id="r1"))
+        self.assertEqual(len(self.sessions()), 1)
+        lb._device_connection_closed(self.path, UDID)
+        self.assertEqual(self.sessions(), [])
+
+    def test_another_devices_closed_connection_keeps_the_pending_set(self):
+        self.break_writes()
+        self.execute(set_request(request_id="r1"))
+        lb.json.dump = self.saved[1]
+        lb._device_connection_closed(self.path, "00008130-1111111111111111")
+        self.execute(status_request("p"))
+        self.assertEqual([s["request_id"] for s in self.sessions()], ["r1"])
+
+
+class FailingDump:
+    """json.dump that fails its first `failures` calls, then writes."""
+    def __init__(self, real, failures):
+        self.real, self.failures = real, failures
+
+    def __call__(self, obj, destination, **kwargs):
+        if self.failures > 0:
+            self.failures -= 1
+            raise OSError("disk full")
+        return self.real(obj, destination, **kwargs)
+
+
+class ABooleanGenerationIsNeverEchoed(unittest.TestCase):
+    # PR 27 review (sourcery 4986349006, cubic 4986349023): `bool` is an `int` in Python, so a
+    # rejected `session_generation: true` was echoed into a field Swift decodes as UInt64, and the
+    # client failed to decode the rejection itself.
+    def setUp(self):
+        self.saved = lb._stdin_reader
+
+    def tearDown(self):
+        lb._stdin_reader = self.saved
+
+    def test_the_socket_rejection_carries_no_boolean_generation(self):
+        async def drain():
+            return None
+        for value in (True, False):
+            line = (json.dumps({"cmd": "ping", "request_id": "b1", "session_generation": value,
+                                "auth_token": TOKEN}) + "\n").encode()
+            writer = FakeWriter(drain)
+            asyncio.run(asyncio.wait_for(lb._handle_socket_client(
+                FakeReader([line]), writer, None, TOKEN, "helper-t", "/nonexistent/helper.json", set()), 5.0))
+            response = json.loads(writer.written[0])
+            self.assertEqual(response["code"], "INVALID_REQUEST")
+            self.assertEqual(response["request_id"], "b1")
+            self.assertNotIn("session_generation", response, f"session_generation={value} was echoed")
+
+    def test_the_stdio_rejection_carries_no_boolean_generation(self):
+        async def lines():
+            yield json.dumps({"cmd": "ping", "request_id": "b2", "session_generation": True})
+        lb._stdin_reader = lines
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            asyncio.run(lb._process_commands(None))
+        response = json.loads(output.getvalue().splitlines()[0])
+        self.assertEqual(response["code"], "INVALID_REQUEST")
+        self.assertNotIn("session_generation", response)
 
 
 if __name__ == "__main__":
