@@ -494,6 +494,7 @@ final class DeadBridgeMachineryTests: XCTestCase {
 final class RuntimeRebuildHold {
     private var continuation: CheckedContinuation<Void, Never>?
     private var entered = false
+    private var released = false // PR 24 review round 3: an end before the rebuild arrives lets it through
     private var task: Task<DependencyValidator.RuntimeRebuildOutcome?, Never>?
 
     static func begin(_ testCase: XCTestCase) async -> RuntimeRebuildHold {
@@ -507,15 +508,18 @@ final class RuntimeRebuildHold {
         }
         hold.task = Task { await validator.rebuildRuntimeFromTestedLock() }
         for _ in 0..<200 where !hold.entered { await Task.yield() }
+        XCTAssertTrue(hold.entered, "the rebuild never reached the session hold")
         return hold
     }
 
     func wait() async {
         entered = true
+        guard !released else { return }
         await withCheckedContinuation { continuation = $0 }
     }
 
     func end() async {
+        released = true
         continuation?.resume()
         continuation = nil
         _ = await task?.value
@@ -552,7 +556,8 @@ final class RuntimeRebuildGuardRound2Tests: XCTestCase {
         for _ in 0..<50 { await Task.yield() }
         XCTAssertTrue(validator.isChangingRuntime)
         XCTAssertFalse(rebuildStarted, "the rebuild changed the runtime under a running check")
-        pausedCheck?.resume()
+        guard let paused = pausedCheck else { return XCTFail("the check never reached its pause") }
+        paused.resume()
         await check.value
         let outcome = await rebuild.value
         XCTAssertEqual(outcome?.succeeded, true)
