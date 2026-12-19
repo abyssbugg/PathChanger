@@ -122,7 +122,7 @@ enum TimedOutCommandReconciliation {
                 lastError = error
             }
         }
-        return .failed(lastError ?? PersistentBridgeError.timeout)
+        return .failed(lastError ?? PersistentLocationBridge.PersistentBridgeError.timeout)
     }
 }
 
