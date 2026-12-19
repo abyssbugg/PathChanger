@@ -98,6 +98,12 @@ enum SearchFocusPolicy {
         let shouldCollapseSearch: Bool
     }
 
+    struct DeferredFocusResult: Equatable {
+        let shouldFocus: Bool
+        let shouldClearPendingRequest: Bool
+        let shouldCollapseSearch: Bool
+    }
+
     static func acceptsFocus(during event: NSEvent.EventType?) -> Bool {
         guard let event else { return false }
         return [.leftMouseDown, .leftMouseUp, .rightMouseDown, .otherMouseDown, .keyDown].contains(event)
@@ -121,6 +127,18 @@ enum SearchFocusPolicy {
         }
         return FocusChangeResult(shouldClearPendingRequest: false, shouldRejectFocus: false,
                                  shouldCollapseSearch: !wasRequested)
+    }
+
+    static func resolveDeferredFocusAttempt(
+        showSettings: Bool, isSettingsPanelShown: Bool, isSearchFocused: Bool
+    ) -> DeferredFocusResult {
+        guard !showSettings, !isSettingsPanelShown else {
+            return DeferredFocusResult(shouldFocus: false, shouldClearPendingRequest: true, shouldCollapseSearch: true)
+        }
+        if isSearchFocused {
+            return DeferredFocusResult(shouldFocus: false, shouldClearPendingRequest: true, shouldCollapseSearch: false)
+        }
+        return DeferredFocusResult(shouldFocus: true, shouldClearPendingRequest: false, shouldCollapseSearch: false)
     }
 
     static func resolveLayoutTransition(

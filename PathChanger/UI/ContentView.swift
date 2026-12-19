@@ -428,6 +428,7 @@ struct ContentView: View {
     @State private var searchExpanded = false
     /// The opened field's focus comes from the button's click or key, one run loop later.
     @State private var searchFocusRequested = false
+    @State private var searchFocusAttempt = 0
     @State private var showErrorDialog = false
     @State private var cardOpen = false
     @State private var savedOpen = false
@@ -663,7 +664,7 @@ struct ContentView: View {
                 searchBarPanel
                     .frame(width: min(LocationPanelMetrics.searchBaseWidth, max(LocationPanelMetrics.collapsedSearchWidth, locationRowWidth - locationRowWidths.width(of: plan.status) - LocationPanelMetrics.sectionGap)))
                     .accessibilitySortPriority(3)
-                    .onAppear { DispatchQueue.main.async { if !showSettings, !appState.isSettingsPanelShown { searchFocusRequested = true; searchFocused = true } else { searchFocusRequested = false; collapseSearch() } } }
+                    .onAppear { deliverDeferredSearchFocus() }
             }
         }
         .frame(maxWidth: .infinity)
@@ -694,10 +695,7 @@ struct ContentView: View {
                         .reportsWidth { locationRowWidths.status[form.rawValue] = $0 }
                 }
             }
-            .fixedSize()
-            .frame(width: 0, height: 0, alignment: .topLeading)
-            .hidden()
-            .accessibilityHidden(true)
+            .fixedSize().frame(width: 0, height: 0, alignment: .topLeading).hidden().accessibilityHidden(true)
         }
         .allowsHitTesting(false)
     }
@@ -707,21 +705,23 @@ struct ContentView: View {
 
     private func applySearchFocus(_ action: SearchFocusPolicy.FocusRequestResult) {
         if action.shouldRequestFocus { searchFocusRequested = true }; if action.shouldExpand { searchExpanded = true }
-        if action.shouldFocusImmediately { DispatchQueue.main.async { if !showSettings, !appState.isSettingsPanelShown { searchFocusRequested = true; searchFocused = true } } }
+        if action.shouldFocusImmediately { deliverDeferredSearchFocus() }
     }
 
-    private var searchBarPanel: some View {
-        searchField
-            .padding(LocationPanelMetrics.inset)
-            .locationSection("locationBar.search")
+    private func deliverDeferredSearchFocus() {
+        searchFocusAttempt &+= 1; let attempt = searchFocusAttempt
+        DispatchQueue.main.async {
+            let step = SearchFocusPolicy.resolveDeferredFocusAttempt(showSettings: showSettings, isSettingsPanelShown: appState.isSettingsPanelShown, isSearchFocused: searchFocused)
+            if step.shouldClearPendingRequest { searchFocusRequested = false }; if step.shouldCollapseSearch { collapseSearch() }
+            if step.shouldFocus { searchFocusRequested = true; searchFocused = true; DispatchQueue.main.async { if searchFocusAttempt == attempt { searchFocusRequested = false } } }
+        }
     }
+
+    private var searchBarPanel: some View { searchField.padding(LocationPanelMetrics.inset).locationSection("locationBar.search") }
 
     private func modeBarPanel(iconOnly: Bool) -> some View {
-        modePill(iconOnly: iconOnly)
-            .recordsMapOverlayFrame("modeGroup")
-            .padding(.horizontal, LocationPanelMetrics.inset)
-            .locationSection("locationBar.modes")
-            .recordsMapOverlayFrame(iconOnly ? "locationModes.iconOnly" : "locationModes.labelled")
+        modePill(iconOnly: iconOnly).recordsMapOverlayFrame("modeGroup").padding(.horizontal, LocationPanelMetrics.inset)
+            .locationSection("locationBar.modes").recordsMapOverlayFrame(iconOnly ? "locationModes.iconOnly" : "locationModes.labelled")
     }
 
     /// The status section in one of its forms; `records` is false for the measuring copies.
