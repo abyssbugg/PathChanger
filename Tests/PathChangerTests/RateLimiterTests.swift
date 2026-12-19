@@ -893,7 +893,8 @@ final class MonotonicClockTests: XCTestCase {
         let monitor = try source("PathChanger/Device/TunnelHealthMonitor.swift")
         let probeLines = monitor.filter { $0.contains("lastSuccessfulEndpointProbeAt") }
         XCTAssertFalse(probeLines.isEmpty)
-        XCTAssertEqual(probeLines.filter { $0.contains("Date()") || $0.contains("Date?") }, [], "the endpoint probe age uses the wall clock")
+        // PR 26 review (cubic 4986771067): the same wall-clock patterns as every other guard, plus an optional `Date?`.
+        XCTAssertEqual(probeLines.filter { Self.readsTheWallClock($0) || $0.contains("Date?") }, [], "the endpoint probe age uses the wall clock")
         XCTAssertTrue(probeLines.contains { $0.contains("ContinuousClock.Instant?") })
     }
 
