@@ -28,6 +28,10 @@ class DependencyValidator: ObservableObject {
     /// The check running now: a second caller shares it, and a runtime change waits for it so
     /// its result cannot land on the change's (PR 24 review round 2).
     private var validationInFlight: Task<Void, Never>?
+    /// Operations holding the runtime (`ManagedRuntimeChangeGate.holdingRuntime`): a change waits
+    /// for them before it stages anything (PR 24 review round 3).
+    private var runtimeHolds = 0
+    private var runtimeHoldWaiters: [CheckedContinuation<Void, Never>] = []
 
     enum ValidationStatus {
         case pending
@@ -247,6 +251,8 @@ class DependencyValidator: ObservableObject {
         }
         // A check that began before this change finishes before anything is staged or promoted.
         await validationInFlight?.value
+        // A foreign helper's replacement that stopped the orphan launches its successor first.
+        await waitForRuntimeHolds()
         validationStatus = .installing
         reportProgress("Preparing the managed location runtime…")
 
@@ -577,6 +583,29 @@ extension DependencyValidator {
     }
 }
 
+extension DependencyValidator {
+    /// Admits one use of the runtime; false while it changes.
+    func beginRuntimeHold() -> Bool {
+        guard !isChangingRuntime else { return false }
+        runtimeHolds += 1
+        return true
+    }
+
+    func endRuntimeHold() {
+        runtimeHolds -= 1
+        guard runtimeHolds == 0 else { return }
+        let waiters = runtimeHoldWaiters
+        runtimeHoldWaiters = []
+        waiters.forEach { $0.resume() }
+    }
+
+    private func waitForRuntimeHolds() async {
+        while runtimeHolds > 0 {
+            await withCheckedContinuation { runtimeHoldWaiters.append($0) }
+        }
+    }
+}
+
 /// PR 18 review (owner 2026-12-18): while the managed runtime is installed or rebuilt, no tunnel
 /// or location session starts, because each would launch the location helper from (or hash) a
 /// managed Python that is being replaced. Refused, not queued: a rebuild can take minutes.
@@ -586,30 +615,39 @@ enum ManagedRuntimeChangeGate {
     /// The validator whose change the gate reads; tests install their own.
     static var validator: () -> DependencyValidator = { .shared }
 
-    /// True while the runtime is installed or rebuilt (not logged).
-    static var isChanging: Bool { validator().isChangingRuntime }
+    /// True inside `holdingRuntime`: the holder's own launch goes ahead while a change waits for it.
+    @TaskLocal static var isHoldingRuntime = false
+
+    /// True while the runtime is installed or rebuilt (not logged), except to a holder.
+    static var isChanging: Bool { validator().isChangingRuntime && !isHoldingRuntime }
 
     /// PR 24 review round 2: an automatic location burst waits here for a runtime change to end
     /// instead of being refused (and spent) or reapplying through a helper whose runtime is
     /// replaced. False when the waiting task was cancelled. PR 24 review round 3 (coderabbit):
-    /// `budgetEnded` and `cappedToBudget` let the caller's recovery budget bound this wait.
+    /// also false once the caller's recovery budget ends, and no recheck outlasts it.
     static func waitUntilUnchanged(
         sleeper: any RecoverySleeping,
         budgetEnded: () -> Bool = { false },
         cappedToBudget: (TimeInterval) -> TimeInterval = { $0 }
     ) async -> Bool {
         while isChanging, !Task.isCancelled {
-            try? await sleeper.sleep(seconds: TunnelAutoReconnector.runtimeChangeRecheckSeconds)
+            if budgetEnded() { return false }
+            try? await sleeper.sleep(seconds: cappedToBudget(TunnelAutoReconnector.runtimeChangeRecheckSeconds))
         }
         return !Task.isCancelled
     }
 
     /// PR 24 review round 3 (cubic): an operation that stops what it must then start again (a
     /// foreign helper's replacement) runs as one use of the runtime. Refused before it begins
-    /// while the runtime changes, so nothing is stopped.
+    /// while the runtime changes, so nothing is stopped; once admitted, a change that begins
+    /// meanwhile waits for it to end, and its own launch is not refused.
     static func holdingRuntime<T>(_ action: String, _ body: () async throws -> T) async throws -> T {
+        if isHoldingRuntime { return try await body() }
         try refuseIfChanging(action)
-        return try await body()
+        let holder = validator()
+        guard holder.beginRuntimeHold() else { throw ManagedRuntimeChangeError(message: refusalMessage) }
+        defer { holder.endRuntimeHold() }
+        return try await $isHoldingRuntime.withValue(true, operation: body)
     }
 
     /// The refusal while the runtime changes (logged with what it refused), nil otherwise.
