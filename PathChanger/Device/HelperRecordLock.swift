@@ -122,6 +122,9 @@ enum TimedOutCommandReconciliation {
                 lastError = error
             }
         }
+        // A Stop while the last read returned normally, without the result, is the
+        // cancellation too: the read does not have to throw (PR 12 review round 3).
+        if Task.isCancelled { return .cancelled }
         return .failed(lastError ?? PersistentLocationBridge.PersistentBridgeError.timeout)
     }
 }
