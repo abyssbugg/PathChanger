@@ -92,6 +92,40 @@ enum CancelledCommandReconciliation {
     }
 }
 
+/// AUDIT-03: a command that timed out may still have reached the phone. Read the helper's
+/// record a few times for its result. A Stop during the reads is the caller's cancellation,
+/// not a failed reconciliation: the healthy helper is kept (PR 12 review round 2).
+@MainActor
+enum TimedOutCommandReconciliation {
+    enum Outcome {
+        case recorded(PersistentBridgeWireResponse)
+        case cancelled
+        case failed(Error)
+    }
+
+    static let attempts = 3
+    static let spacingNanoseconds: UInt64 = 500_000_000
+
+    /// `read` refreshes the helper connection and returns the command's recorded result, or nil.
+    static func reconcile(
+        read: () async throws -> PersistentBridgeWireResponse?,
+        sleep: (UInt64) async -> Void = { try? await Task.sleep(nanoseconds: $0) }
+    ) async -> Outcome {
+        var lastError: Error?
+        for attempt in 0..<attempts {
+            if Task.isCancelled { return .cancelled }
+            if attempt > 0 { await sleep(spacingNanoseconds) }
+            do {
+                if let response = try await read() { return .recorded(response) }
+            } catch {
+                if error is CancellationError || Task.isCancelled { return .cancelled }
+                lastError = error
+            }
+        }
+        return .failed(lastError ?? PersistentBridgeError.timeout)
+    }
+}
+
 extension PersistentLocationBridge {
     /// P0-4: runs the post-acknowledgement refresh and durable confirmation. Once the
     /// provider acknowledged, a failure here must not read as a command that never ran.

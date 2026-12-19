@@ -3424,35 +3424,29 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
             throw PersistentBridgeError.timeout
         }
 
-        var lastReconciliationError: Error?
-        for attempt in 0..<3 {
-            if Task.isCancelled { return try await handleCancellation(request) }
-            if attempt > 0 { try? await Task.sleep(nanoseconds: 500_000_000) }
-            do {
-                let connection = try await controller.refreshConnection()
-                if let adoptedHelperID,
-                   adoptedHelperID != connection.record.helperID {
-                    throw ManagedLocationHelperController.ControllerError.helperIdentityMismatch
-                }
-                helperConnection = connection
-                adoptedHelperID = connection.record.helperID
-                adoptedHelperSessions = connection.record.activeSessions
-                if let result = connection.record.recordedResult(
-                    deviceID: deviceID, requestID: request.request_id, generation: request.session_generation
-                ) {
-                    lastError = nil
-                    return try result.wireResponse()
-                }
-            } catch {
-                // Stop during the record read is the cancellation, not a failed reconciliation
-                // that discards the healthy helper (PR 12 review round 2).
-                if error is CancellationError || Task.isCancelled { return try await handleCancellation(request) }
-                lastReconciliationError = error
+        let outcome = await TimedOutCommandReconciliation.reconcile(read: {
+            let connection = try await controller.refreshConnection()
+            if let adoptedHelperID = self.adoptedHelperID,
+               adoptedHelperID != connection.record.helperID {
+                throw ManagedLocationHelperController.ControllerError.helperIdentityMismatch
             }
+            self.helperConnection = connection
+            self.adoptedHelperID = connection.record.helperID
+            self.adoptedHelperSessions = connection.record.activeSessions
+            guard let result = connection.record.recordedResult(
+                deviceID: deviceID, requestID: request.request_id, generation: request.session_generation
+            ) else { return nil }
+            self.lastError = nil
+            return try result.wireResponse()
+        })
+        switch outcome {
+        case .recorded(let response):
+            return response
+        case .cancelled:
+            return try await handleCancellation(request)
+        case .failed(let error):
+            invalidateManagedHelperState(after: error, failedOn: sentOn)
+            throw PersistentBridgeError.timeout
         }
-
-        let error = lastReconciliationError ?? PersistentBridgeError.timeout
-        invalidateManagedHelperState(after: error, failedOn: sentOn)
-        throw PersistentBridgeError.timeout
     }
 }
