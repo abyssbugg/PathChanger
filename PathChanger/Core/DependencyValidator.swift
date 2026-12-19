@@ -591,12 +591,25 @@ enum ManagedRuntimeChangeGate {
 
     /// PR 24 review round 2: an automatic location burst waits here for a runtime change to end
     /// instead of being refused (and spent) or reapplying through a helper whose runtime is
-    /// replaced. False when the waiting task was cancelled.
-    static func waitUntilUnchanged(sleeper: any RecoverySleeping) async -> Bool {
+    /// replaced. False when the waiting task was cancelled. PR 24 review round 3 (coderabbit):
+    /// `budgetEnded` and `cappedToBudget` let the caller's recovery budget bound this wait.
+    static func waitUntilUnchanged(
+        sleeper: any RecoverySleeping,
+        budgetEnded: () -> Bool = { false },
+        cappedToBudget: (TimeInterval) -> TimeInterval = { $0 }
+    ) async -> Bool {
         while isChanging, !Task.isCancelled {
             try? await sleeper.sleep(seconds: TunnelAutoReconnector.runtimeChangeRecheckSeconds)
         }
         return !Task.isCancelled
+    }
+
+    /// PR 24 review round 3 (cubic): an operation that stops what it must then start again (a
+    /// foreign helper's replacement) runs as one use of the runtime. Refused before it begins
+    /// while the runtime changes, so nothing is stopped.
+    static func holdingRuntime<T>(_ action: String, _ body: () async throws -> T) async throws -> T {
+        try refuseIfChanging(action)
+        return try await body()
     }
 
     /// The refusal while the runtime changes (logged with what it refused), nil otherwise.

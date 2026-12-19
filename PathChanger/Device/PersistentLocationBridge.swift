@@ -2853,7 +2853,7 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
             category: .device
         )
         do {
-            let fresh = try await helperController.replaceForeignHelper()
+            let fresh = try await ManagedRuntimeChangeGate.holdingRuntime("Location helper replacement") { try await helperController.replaceForeignHelper() }
             helperConnection = fresh
             adoptedHelperID = fresh.record.helperID
             adoptedHelperSessions = fresh.record.activeSessions
