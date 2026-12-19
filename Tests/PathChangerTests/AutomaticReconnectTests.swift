@@ -545,6 +545,21 @@ final class AutomaticReconnectTests: XCTestCase {
         XCTAssertFalse(fixture.state.locationSessionCoordinator.state.application.isActive)
     }
 
+    func testABurstWaitsForARuntimeRebuildWithoutReapplying() async throws {
+        let fixture = makeFixture()
+        try seedHeldLocation(fixture)
+        let rebuild = await RuntimeRebuildHold.begin(self)
+        losePhone(fixture)
+        try await waitUntil("the fallback timer") { await fixture.sleeper.pendingCount() == 1 }
+        fixture.state.device.wifiDirectDeviceIds = [deviceID]
+        try await waitUntil("the rebuild wait") { await fixture.sleeper.recordedRequests() == [60, 5] }
+        let duringRebuild = await applyCount(fixture.injector)
+        XCTAssertEqual(duringRebuild, 0, "PR 24 round 2: no reapply while the runtime is rebuilt")
+        await rebuild.end()
+        await fixture.sleeper.releaseOldest()
+        try await waitUntil("the reapply") { await fixture.injector.pendingApplicationCount() == 1 }
+    }
+
     func testThePhoneComingBackRunsOneBurstAndReappliesBeforeActive() async throws {
         let fixture = makeFixture()
         try seedHeldLocation(fixture)

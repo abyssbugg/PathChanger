@@ -1483,6 +1483,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
 
     /// Start the selected tunnel mode against the selected device, when available.
     func startSelectedTunnel() async {
+        guard !refusedWhileRuntimeChanges("Start Tunnel") else { return }
         // An explicit Start lifts a Stop's hold on automatic reconnect; a wait that is
         // already running keeps waiting (the phone may come back through this Start).
         liftAutomaticReconnectHoldByUser()
@@ -1540,6 +1541,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
     /// hold on automatic reconnect; whatever reapplies afterwards follows the automatic
     /// reconnect's own rules. A second click while one runs waits for it.
     func reconnectTunnel() async {
+        guard !refusedWhileRuntimeChanges("Reconnect") else { return }
         if let tunnelReconnectTask {
             await tunnelReconnectTask.value
             return
@@ -1980,14 +1982,9 @@ class AppState: ObservableObject, LocationTerminationHandling {
     // MARK: Simulation Control
 
     func startSimulation() async {
+        guard !refusedWhileRuntimeChanges("Move") else { return }
         guard canStartSimulation else {
-            let reason: String
-            switch moveBlockedByClear {
-            case .clearInProgress: reason = "a Clear is in progress"
-            case .clearUnresolved: reason = "the last Clear is unconfirmed"
-            case nil: reason = "the selected device is not ready"
-            }
-            Logger.info("[Move] Not started (\(activeMode)): \(reason)", category: .session)
+            Logger.info("[Move] Not started (\(activeMode)): \(moveNotStartedReason)", category: .session)
             return
         }
         // A one-shot Move (Teleport, one Jump hop) still applying: a second click raced
@@ -4115,7 +4112,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
                     guard spacingEnd != .cancelled else { return }
                 }
             }
-            guard !Task.isCancelled else { return }
+            guard await ManagedRuntimeChangeGate.waitUntilUnchanged(sleeper: automaticReconnect.sleeper, budgetEnded: automaticReconnectBudgetExhausted, cappedToBudget: cappedToAutomaticReconnectBudget) else { return }
             if automaticReconnectBudgetExhausted() { return }
             let decision = automaticReconnectDecision()
             guard case .wait(let current) = decision, current == deviceID else {
@@ -4260,35 +4257,21 @@ private final class ResumeOnce {
     }
 }
 
+extension AppState {
+    /// Why `canStartSimulation` refused a Move, for the log.
+    private var moveNotStartedReason: String {
+        switch moveBlockedByClear {
+        case .clearInProgress: return "a Clear is in progress"
+        case .clearUnresolved: return "the last Clear is unconfirmed"
+        case nil: return "the selected device is not ready"
+        }
+    }
+}
+
 // MARK: - Connection Status
 
 /// A Clear that keeps Move blocked: one still running, or one PathChanger could not confirm.
 enum LocationClearBlock: Equatable {
     case clearInProgress
     case clearUnresolved
-}
-
-enum ConnectionStatus {
-    case disconnected
-    case connecting
-    case connected
-    case error
-
-    var color: Color {
-        switch self {
-        case .disconnected: return .gray
-        case .connecting: return .yellow
-        case .connected: return .green
-        case .error: return .red
-        }
-    }
-
-    var text: String {
-        switch self {
-        case .disconnected: return "Disconnected"
-        case .connecting: return "Connecting..."
-        case .connected: return "Connected"
-        case .error: return "Error"
-        }
-    }
 }
