@@ -631,6 +631,41 @@ final class CancelledHelperCommandTests: XCTestCase {
         }
         XCTAssertEqual(returned, acknowledgement)
     }
+
+    /// PR 12 review round 3 (CodeRabbit 4979642646): a Stop while the last record read of a
+    /// timed-out command finishes normally, without the result, is the cancellation. It must
+    /// not fall through to the failure that discards the healthy helper.
+    func testAStopDuringTheLastRecordReadOfATimedOutCommandIsTheCancellation() async {
+        let reads = ReadCounter()
+        let outcome = await Task { @MainActor in
+            await TimedOutCommandReconciliation.reconcile(read: {
+                if await reads.next() == TimedOutCommandReconciliation.attempts - 1 {
+                    withUnsafeCurrentTask { $0?.cancel() }  // Stop; the read itself returns normally
+                }
+                return nil
+            }, sleep: { _ in })
+        }.value
+        guard case .cancelled = outcome else {
+            return XCTFail("a Stop during the last read must keep the helper, got \(outcome)")
+        }
+        let count = await reads.count
+        XCTAssertEqual(count, TimedOutCommandReconciliation.attempts)
+    }
+
+    func testATimedOutCommandWithNothingRecordedAndNoStopStillFails() async {
+        let reads = ReadCounter()
+        let outcome = await Task { @MainActor in
+            await TimedOutCommandReconciliation.reconcile(read: {
+                _ = await reads.next()
+                return nil
+            }, sleep: { _ in })
+        }.value
+        guard case .failed = outcome else {
+            return XCTFail("nothing recorded and no Stop is a failed reconciliation, got \(outcome)")
+        }
+        let count = await reads.count
+        XCTAssertEqual(count, TimedOutCommandReconciliation.attempts, "bounded")
+    }
 }
 
 private actor ReadCounter {
