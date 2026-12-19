@@ -100,22 +100,22 @@ resource payload). Its current, deliberate contents are:
 Do **not** add App Sandbox category keys (`com.apple.security.network.*`,
 `device.*`, `files.*`, `personal-information.*`): they are inert without the
 `com.apple.security.app-sandbox` master key and the CI entitlements gate
-(`ci.yml` → Check Entitlements) fails the build if they appear. Likewise do not
+(CircleCI `security-scan` → Check Entitlements) fails the build if they appear. Likewise do not
 add `com.apple.security.get-task-allow` (breaks notarization) or
 `com.apple.security.automation.apple-events` (no AppleEvents usage exists;
 `NSAppleEventsUsageDescription` was removed from `Resources/Info.plist`).
 
 ### Step 4: Build for Distribution
 
-The release workflow's build is `swift build -c release` followed by
-`build-app-bundle.sh` under `REQUIRE_PRODUCTION_SIGNING=1`. Manual equivalents for
-owner reference (agent-driven work must use FlowDeck, never raw Apple CLIs):
+The automated release workflow builds and signs the bundle via `swift build -c release`
+followed by `./build-app-bundle.sh` under `REQUIRE_PRODUCTION_SIGNING=1`. The manual
+signing, verification, packaging, and notarization steps below (Steps 5–6, Notarization
+Steps 2–6, and the `notarize.sh` example) require the `xcodebuild archive` bundle
+(`./PathChanger.xcarchive/Products/Applications/PathChanger.app`); owner reference only
+(agent-driven work must use FlowDeck, never raw Apple CLIs):
 
 ```bash
-# From the repository root
-swift build -c release
-
-# Or archive via the XcodeGen-generated project
+# Archive via the XcodeGen-generated project (required for Steps 5–6 and Notarization below)
 xcodebuild archive \
   -scheme PathChanger \
   -configuration Release \
@@ -127,39 +127,57 @@ xcodebuild archive \
 ### Step 5: Code Sign the App
 
 ```bash
-# Option A: Using codesign command (manual control)
-codesign --deep \
-  --force \
-  --verify \
-  --verbose \
-  --sign "Developer ID Application: Your Name (TEAM_ID)" \
-  --entitlements Resources/PathChanger.entitlements \
-  ./build/PathChanger.app
+# Option A: Using codesign command (manual inside-out signing; avoids Apple-deprecated --deep
+# for signing — note that build-app-bundle.sh still passes --deep and has not yet been migrated to inside-out signing)
+set -euo pipefail
+IDENTITY="Developer ID Application: Your Name (TEAM_ID)"
+APP="./PathChanger.xcarchive/Products/Applications/PathChanger.app"
+SPARKLE="$APP/Contents/Frameworks/Sparkle.framework"
 
-# Option B: Using notarytool with code-sign option
-# Credentials come from a keychain profile — never pass secrets on argv
-# (they are visible to every local process via `ps`).
+# 1. Sign nested Sparkle XPC services, Autoupdate, Updater.app, and Sparkle.framework
+codesign --force --options runtime --timestamp --sign "$IDENTITY" "$SPARKLE/Versions/B/XPCServices/Installer.xpc"
+codesign --force --options runtime --timestamp --sign "$IDENTITY" "$SPARKLE/Versions/B/XPCServices/Downloader.xpc"
+codesign --force --options runtime --timestamp --sign "$IDENTITY" "$SPARKLE/Versions/B/Autoupdate"
+codesign --force --options runtime --timestamp --sign "$IDENTITY" "$SPARKLE/Versions/B/Updater.app"
+codesign --force --options runtime --timestamp --sign "$IDENTITY" "$SPARKLE"
+
+# 2. Sign the outer app bundle with its entitlements
+codesign --force \
+  --options runtime \
+  --timestamp \
+  --verbose \
+  --sign "$IDENTITY" \
+  --entitlements Resources/PathChanger.entitlements \
+  "$APP"
+
+# After signing above, store notarization credentials in a keychain profile —
+# omit --password so notarytool prompts interactively (never pass secrets on argv,
+# which are visible to every local process via `ps`) — then zip the signed app bundle
+# (`notarytool submit` accepts a ZIP, DMG, or PKG, not a raw `.app`).
 notarytool store-credentials "pathchanger-notary" \
   --apple-id your-apple-id@example.com \
-  --team-id XXXXXXXXXX \
-  --password <app-specific-password-entered-interactively>
+  --team-id XXXXXXXXXX
 
-notarytool submit \
+ditto -c -k --keepParent "$APP" PathChanger.zip
+
+notarytool submit PathChanger.zip \
   --keychain-profile pathchanger-notary \
-  ./PathChanger.app
+  --wait
 ```
 
 ### Step 6: Verify Code Signature
 
 ```bash
-# Verify signature
-codesign --verify --verbose ./build/PathChanger.app
+APP="./PathChanger.xcarchive/Products/Applications/PathChanger.app"
+
+# Recursively verify the outer app and all nested Sparkle signatures
+codesign --verify --deep --strict --verbose=2 "$APP"
 
 # Check entitlements
-codesign --display --entitlements - ./build/PathChanger.app
+codesign --display --entitlements - "$APP"
 
 # Detailed signature info
-spctl -a -v ./build/PathChanger.app
+spctl -a -v "$APP"
 ```
 
 ---
@@ -181,16 +199,18 @@ spctl -a -v ./build/PathChanger.app
 ### Step 2: Create Notarization-Ready App
 
 ```bash
-# Create DMG or ZIP for distribution
+APP="./PathChanger.xcarchive/Products/Applications/PathChanger.app"
+
+# Create DMG or ZIP for distribution from the signed archive app
 # Option A: DMG (recommended for macOS apps)
 hdiutil create -volname PathChanger \
-  -srcfolder ./build/PathChanger.app \
+  -srcfolder "$APP" \
   -ov -format UDZO \
   ./PathChanger.dmg
 
 # Option B: ZIP
 ditto -c -k --keepParent \
-  ./build/PathChanger.app \
+  "$APP" \
   PathChanger.zip
 ```
 
@@ -260,10 +280,10 @@ For CI/CD environments, use this script:
 ```bash
 #!/bin/zsh
 # notarize.sh - Automated notarization script
-# Credentials come from a keychain profile created once via:
+# Credentials come from a keychain profile created once via (notarytool prompts for the password):
 #   notarytool store-credentials "pathchanger-notary" \
-#     --apple-id <id> --team-id <team> --password <app-specific-password>
-# The password is NEVER a script argument — argv is world-readable via `ps`.
+#     --apple-id <id> --team-id <team>
+# Omit --password and never pass it as a script argument — argv is world-readable via `ps`.
 
 set -e
 
@@ -321,7 +341,7 @@ Usage:
 ```bash
 chmod +x notarize.sh
 ./notarytool-store-credentials-first   # one-time: store the keychain profile
-./notarize.sh ./build/PathChanger.app pathchanger-notary
+./notarize.sh ./PathChanger.xcarchive/Products/Applications/PathChanger.app pathchanger-notary
 ```
 
 ---

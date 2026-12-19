@@ -42,6 +42,38 @@
 "onboarding.previous" = "前へ";
 "onboarding.python.title" = "Python %@";
 "onboarding.python.detail" = "PathChangerは位置ヘルパー用に専用のPython %1$@ランタイムを作成します。Python %1$@がない場合は、brew install python@%1$@ または pyenv install %1$@ でインストールしてから、依存関係をもう一度確認してください。";
+"onboarding.step.dependencies" = "システム依存関係";
+"onboarding.step.deviceSetup" = "デバイスの設定";
+"onboarding.step.complete" = "準備完了です！";
+"onboarding.back" = "戻る";
+"onboarding.continueAnyway" = "このまま続行";
+"onboarding.welcome.tagline" = "機能ベースの iOS 位置情報シミュレーション";
+"onboarding.feature.gps.title" = "GPS シミュレーション";
+"onboarding.feature.gps.description" = "iOS デバイスに任意の位置情報を設定します";
+"onboarding.feature.route.title" = "ルート再生";
+"onboarding.feature.route.description" = "GPX ルートに沿って自然な移動を再現します";
+"onboarding.feature.transport.title" = "USB と Wi-Fi";
+"onboarding.feature.transport.description" = "USB またはワイヤレス接続で接続します";
+"onboarding.feature.secure.title" = "安全";
+"onboarding.feature.secure.description" = "すべての処理は Mac 上でローカルに実行されます";
+"onboarding.dependencies.checking" = "システム依存関係を確認しています...";
+"onboarding.dependencies.allInstalled" = "すべての依存関係がインストールされています！";
+"onboarding.dependencies.someMissing" = "一部の依存関係が不足しています";
+"onboarding.dependencies.recheck" = "依存関係を再確認";
+"onboarding.dependencies.clickNext" = "「次へ」をクリックして依存関係を確認します";
+"onboarding.dependency.installButton" = "PathChanger にインストール";
+"onboarding.deviceSetup.heading" = "iOS デバイスを準備";
+"onboarding.deviceSetup.developerMode.description" = "設定 → プライバシーとセキュリティ → デベロッパモード → オン";
+"onboarding.deviceSetup.trust.title" = "このコンピュータを信頼";
+"onboarding.deviceSetup.trust.description" = "USB で接続し、確認が表示されたら「信頼」をタップしてください";
+"onboarding.deviceSetup.connect.description" = "最速の接続には USB を、手軽な接続には Wi-Fi を使用します";
+"onboarding.deviceSetup.note" = "デベロッパモードの有効化には Apple ID とデバイスの再起動が必要です";
+"onboarding.complete.heading" = "設定が完了しました！";
+"onboarding.complete.subtitle" = "PathChanger を使用する準備が整いました";
+"onboarding.complete.tip1" = "デバイスを接続してトンネルを開始してください";
+"onboarding.complete.tip2" = "地図をクリックして位置を設定します";
+"onboarding.complete.tip3" = "ルート再生用に GPX ファイルを読み込みます";
+"onboarding.copied" = "クリップボードにコピーしました";
 
 // MARK: - Sidebar
 "sidebar.devices" = "デバイス";
@@ -224,6 +256,7 @@
 "location.status.domain.connection" = "接続";
 "location.mode.teleport" = "テレポート";
 "location.mode.jump" = "ジャンプ";
+"location.mode.jumpTeleport" = "ジャンプテレポート";
 "location.mode.twoSpot" = "2地点";
 "location.mode.multiSpot" = "複数地点";
 "location.mode.joystick" = "ジョイスティック";
@@ -244,6 +277,22 @@
 "location.action.resetRoute" = "ルートをリセット";
 "location.teleport.noTarget" = "ターゲットが選択されていません";
 "location.teleport.targetHint" = "検索、地図のクリック、または座標入力で選択します。";
+"location.coach.ready" = "地図をクリックして目的地を設定してください — カードが自動で開きます。";
+"location.coach.connectFirst" = "デバイスを接続するかトンネルを開始してから、地図をクリックしてください。";
+"location.coach.dismiss" = "了解";
+"location.reapply.title" = "位置情報を再適用";
+"location.reapply.help" = "現在の接続で保持中の位置情報を iPhone に再送信します";
+"location.reapply.hint" = "現在の接続で保持中の位置情報を iPhone に再送信します";
+"location.reapply.reason.tunnelNotLive" = "先に接続してください: トンネルが有効ではありません";
+"location.reapply.reason.nothingHeld" = "再適用するものがありません: 保持中の位置情報がありません";
+"location.reapply.reason.clearing" = "位置情報をクリアしています: クリアが完了するまでお待ちください";
+"location.reapply.reason.clearUnresolved" = "PathChanger は前回のクリアを確認できませんでした: もう一度クリアを押してください";
+"location.reapply.reason.reapplying" = "位置情報を再適用しています…";
+"location.clear.help" = "iPhone を実際の位置情報に戻します";
+"location.clear.disabledHelp" = "現在クリアは利用できません";
+"location.clear.hint" = "iPhone を実際の位置情報に戻します";
+"location.clearDialog.title" = "実際の GPS に戻しますか？";
+"location.clearDialog.message" = "適用された位置情報を解除する操作はこれだけです。";
 
 // MARK: - Location Status Accessibility Values
 "accessibility.location.status.connection" = "接続状態";
@@ -281,7 +330,7 @@
 "settingsPanel.tunnel.stopReconnecting" = "再接続を中止";
 "settingsPanel.tunnel.reconnect" = "トンネルを再接続";
 "settingsPanel.tunnel.stopConfirm.title" = "トンネルを停止しますか？";
-"settingsPanel.tunnel.stopConfirm.message" = "シミュレートした位置はこのトンネルで保持されています。停止すると、デバイス上の位置は終了します。";
+"settingsPanel.tunnel.stopConfirm.message" = "シミュレートされた位置情報はこのトンネルで保持されています。停止するとデバイス上の位置情報の終了を試みますが、切断を確認できない場合は位置情報が保持されたままになることがあります。";
 "settingsPanel.commandTimeout" = "コマンドのタイムアウト";
 "settingsPanel.commandTimeout.detail" = "デバイスの応答を待つ時間。接続が遅い場合は長くしてください";
 "settingsPanel.seconds" = "%d 秒";
@@ -328,6 +377,11 @@
 "accessibility.map.stop" = "停止地点 %d";
 "accessibility.map.removeStop" = "停止地点を削除";
 "accessibility.onboarding.progress" = "ステップ %1$d/%2$d";
+"accessibility.diagnostics.close" = "診断を閉じる";
+"accessibility.toast.dismiss" = "通知を閉じる";
+"accessibility.panel.hide" = "パネルを隠す";
+"accessibility.panel.show" = "%@パネルを表示";
+"accessibility.panel.closeCard" = "%@カードを閉じる";
 "onboarding.dependency.installed" = "インストール済み";
 "onboarding.dependency.notInstalled" = "未インストール";
 "onboarding.dependency.versionTooOld" = "バージョンが古すぎます";
@@ -377,6 +431,8 @@
 "tunnel.pill.live" = "トンネル有効";
 "tunnel.pill.failed" = "トンネル失敗";
 "tunnel.pill.stopUnconfirmed" = "停止を要求しました — 切断は確認されていません。";
+"tunnel.pill.stopUnconfirmedShort" = "停止未確認";
+"tunnel.pill.startShort" = "開始";
 "tunnel.pill.off" = "トンネル無効";
 "tunnel.pill.cancel" = "キャンセル";
 "tunnel.pill.stop" = "停止";
@@ -386,6 +442,10 @@
 "tunnel.pill.axStop" = "トンネルを停止";
 "tunnel.pill.axStopReconnecting" = "再接続を停止";
 "tunnel.pill.axReconnect" = "トンネルに再接続";
+"tunnel.pill.helpReconnecting" = "PathChanger は再接続を試み続けています。クリックすると再接続を停止します。";
+"tunnel.stopDialog.title" = "トンネルを停止しますか？";
+"tunnel.stopDialog.confirm" = "トンネルを停止";
+"tunnel.stopDialog.message" = "シミュレートされた位置情報はこのトンネルで保持されています。停止するとデバイス上の位置情報の終了を試みますが、切断を確認できない場合は位置情報が保持されたままになることがあります。";
 "tunnel.sm.starting" = "%@ トンネルを開始しています...";
 "tunnel.sm.launched" = "プロセスを起動しました。接続を確立しています...";
 "tunnel.sm.tunnel" = "トンネル";

@@ -365,3 +365,63 @@ enum WiFiPreparation {
         }
     }
 }
+
+// MARK: - USB readiness probe (TunneldManager)
+
+extension TunneldManager {
+    /// What one `usbmux list` run says about USB: the phone (any phone when nil) on USB, not listed, or a run that
+    /// failed, with its reason and the last line of its error output.
+    enum USBProbe: Equatable {
+        case usb, notListed, failed(String)
+    }
+
+    /// The Start error a USB probe means, or nil when the phone is on USB. A failed check is not a missing phone:
+    /// its reason and last error line are logged by the probe (PR 11 review).
+    static func usbStartRefusal(_ probe: USBProbe) -> String? {
+        switch probe {
+        case .usb:
+            return nil
+        case .notListed:
+            return "USB is not visible to this Mac. Use a data cable, unlock the phone, and tap Trust. Wi‑Fi is still available — choose Wi‑Fi to use it."
+        case .failed:
+            return "This Mac could not check USB: the device list command failed. Try Start again. Wi‑Fi is still available — choose Wi‑Fi to use it."
+        }
+    }
+
+    /// A clean run is read for the phone; any other run is a failed probe naming its termination and the last line
+    /// of its error output, so it is never mistaken for a disconnected phone (PR 11 review).
+    static func usbmuxProbe(_ result: BoundedSeparatedProcessResult, for deviceId: String?) -> USBProbe {
+        guard let failure = result.failureDescription else {
+            return usbmuxProbe(scan: JSONObjectArrayScanner.scan(result.stdout), for: deviceId)
+        }
+        let lastLine = result.stderr.split(whereSeparator: \.isNewline).last.map { String($0.prefix(300)) }
+        return .failed("usbmux list " + failure + (lastLine.map { ": \($0)" } ?? ""))
+    }
+
+    /// The audit line an oversized `usbmux list` output writes, as every subprocess output over the limit did before.
+    static func usbmuxSecurityEvent(_ result: BoundedSeparatedProcessResult) -> String? {
+        result.termination == .outputLimitExceeded ? "[SECURITY] usbmux list output exceeded the limit" : nil
+    }
+
+    /// Whether `usbmux list` names `deviceId` (any device when nil) on USB. Only standard output of a clean exit
+    /// counts, parsed bracket-aware: slicing merged output from the first "[" to the last "]" trapped when a "]"
+    /// came first and ended the app (AUDIT-02). Every array of objects counts, so an empty array printed before the
+    /// list does not hide it (PR 11 review).
+    static func usbmuxListReportsUSB(_ result: BoundedSeparatedProcessResult, for deviceId: String?) -> Bool {
+        usbmuxProbe(result, for: deviceId) == .usb
+    }
+
+    /// What a clean run's standard output says. Output that could not be read, or that holds no list at all, is a
+    /// failed check, never a phone that is not listed; an empty list is "not listed" (PR 11 review).
+    static func usbmuxProbe(scan: JSONObjectArrayScanner.Scan, for deviceId: String?) -> USBProbe {
+        guard scan.isComplete else { return .failed("usbmux list output could not be read") }
+        guard !scan.arrays.isEmpty else { return .failed("usbmux list printed no device list") }
+        let listed = scan.arrays.joined().contains { device in
+            if let deviceId, (device["UniqueDeviceID"] as? String ?? device["Identifier"] as? String) != deviceId {
+                return false
+            }
+            return (device["ConnectionType"] as? String)?.caseInsensitiveCompare("USB") == .orderedSame
+        }
+        return listed ? .usb : .notListed
+    }
+}

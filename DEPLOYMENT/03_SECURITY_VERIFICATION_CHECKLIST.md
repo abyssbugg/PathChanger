@@ -106,8 +106,8 @@
   - [ ] Zombie process prevention: YES
 
 ### 7. User Data Protection
-- [ ] **No Sensitive Data Caching**
-  - [ ] GPS coordinates not persisted to disk
+- [ ] **Local Persistence & Sensitive Data Posture**
+  - [ ] User-saved Favorites/Recents (`UserDefaults`), saved routes (`routes.json`), and managed-helper session recovery state (`helper.json`, mode `0o600`) persist coordinates intentionally; production logs redact labeled coordinates (without a leading `+` sign, so `lat=+37.5` is not matched) and parenthesized decimal `(lat, lon)` pairs where both values include decimals (so integer pairs such as `(37, -122)` and bare unparenthesized decimal pairs are not matched; see `PathChanger/Core/Logger.swift`), and `FileLogger` is disabled by default
   - [ ] Device credentials not stored
   - [ ] Tunnel tokens not logged
 
@@ -183,7 +183,7 @@
 
 - [ ] **Export Compliance**
   - [ ] Not subject to EAR encryption regulations
-  - [ ] Only encrypts local transit (MultipeerConnectivity)
+  - [ ] Only uses standard Apple-exempt HTTPS/TLS (Sparkle feed checks, MapKit) and local USB/Wi-Fi device channels (lockdown/RSD/RemotePairing); MultipeerConnectivity is not used in the shipping macOS app (F-05)
   - [ ] Status: Self-certified for export
 
 ### 12. Performance Security
@@ -206,16 +206,17 @@
 
 - [ ] **Apple Frameworks Security**
   - SwiftUI: ✓ Secure by default
-  - MultipeerConnectivity: ✓ TLS encrypted
+  - MultipeerConnectivity: N/A in shipping macOS app (`PathChangerCompanion` is unsupported/not distributed; macOS companion host removed in F-05)
   - Foundation: ✓ Audited
 
 ### 14. Test Coverage Review
 
-Historical percentages below predate the remediation suite (~2000 tests); treat as
-stale until re-measured on the release candidate. Canonical local run:
-`./scripts/test.sh` (wraps `swift test` with scratch-path/framework-linking
-workarounds); agent-driven runs use FlowDeck. `PATHCHANGER_RUN_DEVICE_TESTS=1`
-stays unset — device tests remain skipped.
+Historical percentages below predate the remediation suite (~2,200 tests); treat as
+stale until re-measured on the release candidate. Canonical local verification:
+app-hosted `ReleaseTesting` scheme gate via FlowDeck (see `docs/test-gates.md`),
+`scripts/run-python-tests.sh`, `scripts/lint.sh --base-ref origin/main`,
+and `python3 scripts/check-sensitive-data.py`. `PATHCHANGER_RUN_DEVICE_TESTS=1`
+and `PATHCHANGER_RUN_PRIVILEGED_TESTS=1` stay unset — device and privileged tests remain skipped.
 
 | Test Suite | Coverage | Critical | Status |
 |-----------|----------|----------|--------|
