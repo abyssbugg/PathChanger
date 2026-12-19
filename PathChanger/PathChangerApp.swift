@@ -396,45 +396,6 @@ enum LocationQuitDialogText {
     }
 }
 
-enum TunnelQuitStopResult: Equatable, Sendable {
-    case stopped
-    case failed(String)
-}
-
-/// Tunnel teardown used by the quit flow. `TunneldManager.shared` is the only
-/// production conformer; tests substitute a fake.
-@MainActor
-protocol TunnelQuitControlling: AnyObject {
-    /// Stops the tunnel and returns only after its process has exited.
-    func stopTunnelForQuit() async -> TunnelQuitStopResult
-    /// Keeps the tunnel running past app exit for a preserved location session.
-    func retainTunnelForPreservedLocation()
-    /// The close Stop Tunnel started for `deviceId`; true once the helper confirmed it.
-    func pendingHelperStop(for deviceId: String) -> Task<Bool, Never>?
-    /// An explicit user action (Reconnect, or a Move while Stop's latch is not set) lifts a previous Stop's block.
-    func resumeLocationCommands(for deviceId: String)
-    /// G5 H6/D5: one user Retry Disconnect for Stop's held connection; the outcome after it, or nil
-    /// when this controller has no Stop outcome to retry. Never clears Stop's latch.
-    func retryStopDisconnectForHeldLocation() async -> StopDisconnectStatus?
-    /// D6: what Stop's (or the last Retry's) disconnect established; nil when this controller has none.
-    var stopDisconnectOutcome: StopDisconnectStatus? { get }
-}
-
-extension TunnelQuitControlling {
-    func retryStopDisconnectForHeldLocation() async -> StopDisconnectStatus? { nil }
-    var stopDisconnectOutcome: StopDisconnectStatus? { nil }
-}
-
-extension TunneldManager {
-    var isStopDisconnectUnconfirmed: Bool { stopDisconnect?.isUnconfirmed ?? false }
-    var stopDisconnectOutcome: StopDisconnectStatus? { stopDisconnect }
-
-    func retryStopDisconnectForHeldLocation() async -> StopDisconnectStatus? {
-        await retryStopDisconnect()
-        return stopDisconnect
-    }
-}
-
 // MARK: - App State
 
 /// Global application state with full simulation control
@@ -2809,29 +2770,6 @@ class AppState: ObservableObject, LocationTerminationHandling {
         }
     }
 
-    /// Waits for the engine task last ended (Stop, an edit, a mode change) to unwind: its
-    /// last apply may still be at the bridge, and a new Move must never overlap it on the
-    /// device (AUDIT-04: Teleport and the joystick start used to race it). A cancelled run
-    /// returns promptly. False when a Clear, a mode change or another Move came first.
-    /// `endingRunningEngine` first ends an engine still running (a one-shot Move's latest
-    /// intent wins instead of racing it).
-    private func awaitUnwindingEngine(for mode: AppMode, endingRunningEngine: Bool = false) async -> Bool {
-        if endingRunningEngine, isMovementEngineRunning { await stopSimulation() }
-        guard let unwinding = unwindingEngineTask else { return true }
-        let generation = locationOperationGeneration, stopEpoch = stopSimulationEpoch, modeEpoch = simulation.modeChangeEpoch
-        isAwaitingEngineUnwind = true
-        await unwinding.value
-        isAwaitingEngineUnwind = false
-        if unwindingEngineTask == unwinding { unwindingEngineTask = nil }
-        guard canBeginLocationOperation, activeMode == mode, generation == locationOperationGeneration,
-              stopEpoch == stopSimulationEpoch, modeEpoch == simulation.modeChangeEpoch,
-              !isMovementEngineRunning, stopRun == nil else {
-            Logger.info("[Move] Not started: a Clear, a mode change or another Move came first", category: .session)
-            return false
-        }
-        return true
-    }
-
     // MARK: Stop-by-stop engine (Jump, Two-Spot, Multi-Spot; PRODUCT_REQUIREMENTS 3.2-3.4, 3.6)
 
     /// One Move in a stop mode: the next stop (one stop per Move) or every remaining stop
@@ -4241,6 +4179,31 @@ class AppState: ObservableObject, LocationTerminationHandling {
                 once.resume(true)
             }
         }
+    }
+}
+
+extension AppState {
+    /// Waits for the engine task last ended (Stop, an edit, a mode change) to unwind: its
+    /// last apply may still be at the bridge, and a new Move must never overlap it on the
+    /// device (AUDIT-04: Teleport and the joystick start used to race it). A cancelled run
+    /// returns promptly. False when a Clear, a mode change or another Move came first.
+    /// `endingRunningEngine` first ends an engine still running (a one-shot Move's latest
+    /// intent wins instead of racing it).
+    private func awaitUnwindingEngine(for mode: AppMode, endingRunningEngine: Bool = false) async -> Bool {
+        if endingRunningEngine, isMovementEngineRunning { await stopSimulation() }
+        guard let unwinding = unwindingEngineTask else { return true }
+        let generation = locationOperationGeneration, stopEpoch = stopSimulationEpoch, modeEpoch = simulation.modeChangeEpoch
+        isAwaitingEngineUnwind = true
+        await unwinding.value
+        isAwaitingEngineUnwind = false
+        if unwindingEngineTask == unwinding { unwindingEngineTask = nil }
+        guard canBeginLocationOperation, activeMode == mode, generation == locationOperationGeneration,
+              stopEpoch == stopSimulationEpoch, modeEpoch == simulation.modeChangeEpoch,
+              !isMovementEngineRunning, stopRun == nil else {
+            Logger.info("[Move] Not started: a Clear, a mode change or another Move came first", category: .session)
+            return false
+        }
+        return true
     }
 }
 
