@@ -129,11 +129,15 @@ actor RateLimiter {
     /// Available tokens
     private var tokens: Double
 
-    /// Last refill timestamp
-    private var lastRefillTime: Date
+    /// Last refill reading of `now` (AUDIT-12: monotonic, so a wall-clock step never
+    /// freezes refill or the minimum interval)
+    private var lastRefillTime: ContinuousClock.Instant
 
-    /// Last allowed request timestamp
-    private var lastRequestTime: Date?
+    /// Last allowed request reading of `now`
+    private var lastRequestTime: ContinuousClock.Instant?
+
+    /// The limiter's clock (injected by tests)
+    private let now: @Sendable () -> ContinuousClock.Instant
 
     // MARK: Statistics
 
@@ -148,16 +152,19 @@ actor RateLimiter {
     ///   - capacity: Maximum burst capacity (default: AppConstants.RateLimiting.defaultTokenBucketCapacity)
     ///   - refillRate: Tokens per second (default: AppConstants.RateLimiting.defaultTokenRefillRate)
     ///   - minIntervalMs: Minimum milliseconds between updates (default: AppConstants.RateLimiting.defaultMinIntervalMs)
+    ///   - now: Monotonic clock reading (default: `ContinuousClock.now`)
     init(
         capacity: Int = AppConstants.RateLimiting.defaultTokenBucketCapacity,
         refillRate: Double = AppConstants.RateLimiting.defaultTokenRefillRate,
-        minIntervalMs: Double = AppConstants.RateLimiting.defaultMinIntervalMs
+        minIntervalMs: Double = AppConstants.RateLimiting.defaultMinIntervalMs,
+        now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
     ) {
         self.capacity = capacity
         self.refillRate = refillRate
         self.minIntervalMs = minIntervalMs
         self.tokens = Double(capacity) // Start with full capacity
-        self.lastRefillTime = Date()
+        self.now = now
+        self.lastRefillTime = now()
     }
 
     // MARK: Rate Limiting
@@ -172,7 +179,7 @@ actor RateLimiter {
 
         // Check minimum interval
         if let lastRequest = lastRequestTime {
-            let elapsedMs = Date().timeIntervalSince(lastRequest) * 1000
+            let elapsedMs = lastRequest.duration(to: now()).timeInterval * 1000
             if elapsedMs < minIntervalMs {
                 throttledRequests += 1
                 return false
@@ -182,7 +189,7 @@ actor RateLimiter {
         // Check token availability
         if tokens >= 1.0 {
             tokens -= 1.0
-            lastRequestTime = Date()
+            lastRequestTime = now()
             allowedRequests += 1
             return true
         } else {
@@ -220,7 +227,7 @@ actor RateLimiter {
 
         if tokens >= Double(count) {
             tokens -= Double(count)
-            lastRequestTime = Date()
+            lastRequestTime = now()
             allowedRequests += 1
             totalRequests += 1
             return true
@@ -235,12 +242,14 @@ actor RateLimiter {
 
     /// Refill tokens based on elapsed time since last refill
     private func refillTokens() {
-        let now = Date()
-        let elapsed = now.timeIntervalSince(lastRefillTime)
+        let current = now()
+        // An earlier reading (an injected clock stepping back) adds nothing and never
+        // moves the refill point back.
+        let elapsed = max(0, lastRefillTime.duration(to: current).timeInterval)
         let tokensToAdd = elapsed * refillRate
 
         tokens = min(Double(capacity), tokens + tokensToAdd)
-        lastRefillTime = now
+        lastRefillTime = max(lastRefillTime, current)
     }
 
     /// Get current token count
@@ -275,7 +284,7 @@ actor RateLimiter {
     /// Reset limiter state (refill all tokens)
     func reset() {
         tokens = Double(capacity)
-        lastRefillTime = Date()
+        lastRefillTime = now()
         lastRequestTime = nil
         resetStats()
     }
@@ -502,7 +511,7 @@ actor RequestQueueManager {
     private var lagMetrics = QueueLagMetrics()
 
     /// Timestamp tracking for throughput calculation
-    private var throughputWindow: [Date] = []
+    private var throughputWindow: [ContinuousClock.Instant] = []
     private let throughputWindowDuration: TimeInterval = 5.0 // 5 second window
 
     // MARK: Per-Priority Configuration
@@ -522,7 +531,7 @@ actor RequestQueueManager {
     ]
 
     /// Tracks enqueue timestamps per priority for rate limiting
-    private var enqueueHistory: [QueuedLocationRequest.RequestPriority: [Date]] = [
+    private var enqueueHistory: [QueuedLocationRequest.RequestPriority: [ContinuousClock.Instant]] = [
         .high: [],
         .normal: [],
         .low: []
@@ -531,8 +540,23 @@ actor RequestQueueManager {
     /// Rate limiting window duration (1 second)
     private let rateLimitWindowSeconds: TimeInterval = 1.0
 
-    init(maxQueueSize: Int = AppConstants.RateLimiting.defaultMaxQueueSize) {
+    /// The queue's monotonic clock for its rate and throughput windows (injected by tests)
+    private let now: @Sendable () -> ContinuousClock.Instant
+
+    init(
+        maxQueueSize: Int = AppConstants.RateLimiting.defaultMaxQueueSize,
+        now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
+    ) {
         self.maxQueueSize = maxQueueSize
+        self.now = now
+    }
+
+    /// Inserts after the last request of equal or higher priority: high priority first,
+    /// then arrival order. AUDIT-12: the old sort ordered equal priorities by their wall-
+    /// clock `timestamp`, so a request stamped before a clock step back jumped the queue.
+    private func insertInArrivalOrder(_ request: QueuedLocationRequest) {
+        let index = queue.lastIndex(where: { $0.priority >= request.priority }).map { $0 + 1 } ?? 0
+        queue.insert(request, at: index)
     }
 
     // MARK: Queue Operations with Security
@@ -571,15 +595,7 @@ actor RequestQueueManager {
         // Record enqueue for rate limiting
         recordEnqueue(request.priority)
 
-        queue.append(request)
-
-        // Sort by priority (high first) then timestamp (oldest first)
-        queue.sort { lhs, rhs in
-            if lhs.priority != rhs.priority {
-                return lhs.priority > rhs.priority
-            }
-            return lhs.timestamp < rhs.timestamp
-        }
+        insertInArrivalOrder(request)
 
         // Log queue health if approaching limits
         let metrics = getHealthMetrics()
@@ -651,15 +667,7 @@ actor RequestQueueManager {
         // Record enqueue for rate limiting
         recordEnqueue(request.priority)
 
-        queue.append(request)
-
-        // Sort by priority (high first) then timestamp (oldest first)
-        queue.sort { lhs, rhs in
-            if lhs.priority != rhs.priority {
-                return lhs.priority > rhs.priority
-            }
-            return lhs.timestamp < rhs.timestamp
-        }
+        insertInArrivalOrder(request)
 
         return .success(true)
     }
@@ -669,7 +677,8 @@ actor RequestQueueManager {
     /// Record that a request was processed (call when dequeuing)
     /// - Parameter queuedAt: The timestamp when the request was enqueued
     func recordProcessed(queuedAt: Date) {
-        let queueTimeMs = Date().timeIntervalSince(queuedAt) * 1000
+        // `queuedAt` is a wall-clock stamp; a clock step back must not record negative lag.
+        let queueTimeMs = max(0, Date().timeIntervalSince(queuedAt) * 1000)
 
         lagMetrics.processedRequests += 1
         lagMetrics.maxQueueTimeMs = max(lagMetrics.maxQueueTimeMs, queueTimeMs)
@@ -679,13 +688,13 @@ actor RequestQueueManager {
         lagMetrics.averageQueueTimeMs = lagMetrics.averageQueueTimeMs * (1 - alpha) + queueTimeMs * alpha
 
         // Track throughput
-        throughputWindow.append(Date())
+        throughputWindow.append(now())
         updateThroughput()
     }
 
     /// Update throughput calculation
     private func updateThroughput() {
-        let cutoff = Date().addingTimeInterval(-throughputWindowDuration)
+        let cutoff = now().advanced(by: .seconds(-throughputWindowDuration))
         throughputWindow = throughputWindow.filter { $0 > cutoff }
         lagMetrics.throughputPerSecond = Double(throughputWindow.count) / throughputWindowDuration
     }
@@ -722,12 +731,12 @@ actor RequestQueueManager {
         if enqueueHistory[priority] == nil {
             enqueueHistory[priority] = []
         }
-        enqueueHistory[priority]?.append(Date())
+        enqueueHistory[priority]?.append(now())
     }
 
     /// Remove enqueue records older than rate limit window
     private func cleanupOldHistory(_ priority: QueuedLocationRequest.RequestPriority) {
-        let cutoff = Date().addingTimeInterval(-rateLimitWindowSeconds)
+        let cutoff = now().advanced(by: .seconds(-rateLimitWindowSeconds))
         enqueueHistory[priority] = enqueueHistory[priority]?.filter { $0 > cutoff } ?? []
     }
 
@@ -855,5 +864,12 @@ actor RequestQueueManager {
     /// Set processing state
     func setProcessing(_ processing: Bool) {
         isProcessing = processing
+    }
+}
+
+extension Duration {
+    /// The duration in seconds (negative for a negative duration).
+    var timeInterval: TimeInterval {
+        Double(components.seconds) + Double(components.attoseconds) / 1e18
     }
 }

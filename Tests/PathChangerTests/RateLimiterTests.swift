@@ -748,6 +748,200 @@ final class RequestQueueWaiterTests: XCTestCase {
     }
 }
 
+/// AUDIT-12 (BL-015): rate limiting, queue windows and process deadlines measure elapsed time on a
+/// monotonic clock. The wall clock (`Date()`) can step backwards or forwards (NTP, manual change, sleep
+/// correction): a step back once froze token refill and the priority window, and a step forward
+/// expired a process deadline early. The limiter and the queue take an injected clock so a test can
+/// move time both ways; the process loops are checked in source.
+final class MonotonicClockTests: XCTestCase {
+
+    /// A clock the test moves by hand, including backwards.
+    private final class ManualClock: @unchecked Sendable {
+        private let lock = NSLock()
+        private var instant = ContinuousClock.now
+
+        var now: ContinuousClock.Instant {
+            lock.lock(); defer { lock.unlock() }
+            return instant
+        }
+
+        func advance(by duration: Duration) {
+            lock.lock(); defer { lock.unlock() }
+            instant = instant.advanced(by: duration)
+        }
+    }
+
+    private func request(_ deviceID: String, timestamp: Date, priority: QueuedLocationRequest.RequestPriority = .normal) -> QueuedLocationRequest {
+        QueuedLocationRequest(
+            coordinate: LocationCoordinate(latitude: 37.0, longitude: -122.0),
+            device: Device(id: deviceID, displayName: "Test Device", connectionType: .usb),
+            timestamp: timestamp,
+            priority: priority
+        )
+    }
+
+    func testTokensRefillOnTheLimitersOwnClock() async {
+        let clock = ManualClock()
+        let limiter = RateLimiter(capacity: 2, refillRate: 1, minIntervalMs: 0, now: { clock.now })
+        let consumed = await limiter.tryConsume(tokens: 2)
+        XCTAssertTrue(consumed)
+        let empty = await limiter.availableTokens()
+        XCTAssertEqual(empty, 0, accuracy: 1e-9)
+        clock.advance(by: .seconds(1))
+        let refilled = await limiter.availableTokens()
+        XCTAssertEqual(refilled, 1, accuracy: 1e-9)
+    }
+
+    func testAnEarlierReadingNeverRemovesTokensOrDelaysTheNextRefill() async {
+        let clock = ManualClock()
+        let limiter = RateLimiter(capacity: 3, refillRate: 1, minIntervalMs: 0, now: { clock.now })
+        let consumed = await limiter.tryConsume(tokens: 3)
+        XCTAssertTrue(consumed)
+        clock.advance(by: .seconds(1))
+        let afterOne = await limiter.availableTokens()
+        XCTAssertEqual(afterOne, 1, accuracy: 1e-9)
+        clock.advance(by: .seconds(-10))
+        let afterStepBack = await limiter.availableTokens()
+        XCTAssertEqual(afterStepBack, 1, accuracy: 1e-9, "an earlier reading must not remove tokens")
+        clock.advance(by: .seconds(11))
+        let afterRecovery = await limiter.availableTokens()
+        XCTAssertEqual(afterRecovery, 2, accuracy: 1e-9, "refill continues from the latest reading")
+    }
+
+    func testTheMinimumIntervalIsMeasuredOnTheLimitersClock() async {
+        let clock = ManualClock()
+        let limiter = RateLimiter(capacity: 10, refillRate: 10, minIntervalMs: 50, now: { clock.now })
+        let first = await limiter.checkRequest()
+        let second = await limiter.checkRequest()
+        XCTAssertTrue(first)
+        XCTAssertFalse(second, "a second request inside the interval is throttled")
+        clock.advance(by: .milliseconds(60))
+        let third = await limiter.checkRequest()
+        XCTAssertTrue(third, "the interval is over on the limiter's clock")
+    }
+
+    func testThePriorityRateWindowUsesTheQueuesClock() async {
+        let clock = ManualClock()
+        let queue = RequestQueueManager(now: { clock.now })
+        let limit = Int(AppConstants.PriorityLimits.highPriorityRateLimit)
+        for index in 0..<limit {
+            let result = await queue.enqueue(request("device-\(index)", timestamp: Date(), priority: .high))
+            XCTAssertTrue(result.isSuccess)
+        }
+        let over = await queue.enqueue(request("device-over", timestamp: Date(), priority: .high))
+        guard case .failure(.rateLimitExceeded(.high)) = over else {
+            return XCTFail("expected the high-priority rate limit, got \(over)")
+        }
+        clock.advance(by: .milliseconds(1100))
+        let later = await queue.enqueue(request("device-later", timestamp: Date(), priority: .high))
+        XCTAssertTrue(later.isSuccess, "the window has passed on the queue's clock")
+    }
+
+    func testSamePriorityRequestsLeaveInArrivalOrderWhateverTheirTimestamps() async {
+        let queue = RequestQueueManager()
+        let first = request("device-a", timestamp: Date())
+        let second = request("device-b", timestamp: Date().addingTimeInterval(-3600))
+        _ = await queue.enqueue(first)
+        _ = await queue.enqueue(second)
+        let out1 = await queue.dequeue()
+        let out2 = await queue.dequeue()
+        XCTAssertEqual(out1?.id, first.id)
+        XCTAssertEqual(out2?.id, second.id)
+    }
+
+    func testLatestWinsKeepsArrivalOrderWhateverTheTimestamps() async {
+        let queue = RequestQueueManager()
+        await queue.setStrategy(.latestWins)
+        let first = request("device-a", timestamp: Date())
+        let second = request("device-b", timestamp: Date().addingTimeInterval(-3600))
+        let urgent = request("device-c", timestamp: Date(), priority: .high)
+        _ = await queue.enqueueWithStrategy(first)
+        _ = await queue.enqueueWithStrategy(second)
+        _ = await queue.enqueueWithStrategy(urgent)
+        let out1 = await queue.dequeue()
+        let out2 = await queue.dequeue()
+        let out3 = await queue.dequeue()
+        XCTAssertEqual(out1?.id, urgent.id, "higher priority still leaves first")
+        XCTAssertEqual(out2?.id, first.id)
+        XCTAssertEqual(out3?.id, second.id)
+    }
+
+    func testLagMetricsNeverGoNegative() async {
+        let queue = RequestQueueManager()
+        await queue.recordProcessed(queuedAt: Date().addingTimeInterval(3600))
+        let metrics = await queue.getLagMetrics()
+        XCTAssertGreaterThanOrEqual(metrics.maxQueueTimeMs, 0)
+        XCTAssertGreaterThanOrEqual(metrics.averageQueueTimeMs, 0)
+    }
+
+    func testProcessDeadlinesAndProbeAgeUseTheMonotonicClock() throws {
+        let runner = try source("PathChanger/Core/BoundedProcessRunner.swift")
+        XCTAssertEqual(runner.filter(Self.readsTheWallClock), [], "BoundedProcessRunner uses the wall clock")
+
+        // PR 26 review (Sourcery 4982828487, 4982828499, cubic 4982862276; Agent B): the app-exit
+        // stop and the Wi-Fi connect wait bounded their deadlines on the wall clock too.
+        for (signature, name) in [
+            ("private static func waitForExit(", "waitForExit"),
+            ("static func stopBeforeExit(", "stopBeforeExit"),
+            ("private func connectHelper(", "connectHelper")
+        ] {
+            let body = try functionBody(file: "PathChanger/Device/TunneldManager.swift", signature: signature)
+            XCTAssertFalse(body.isEmpty, "TunneldManager.\(name) not found")
+            XCTAssertEqual(body.filter(Self.readsTheWallClock), [], "TunneldManager.\(name) uses the wall clock")
+        }
+
+        let monitor = try source("PathChanger/Device/TunnelHealthMonitor.swift")
+        let probeLines = monitor.filter { $0.contains("lastSuccessfulEndpointProbeAt") }
+        XCTAssertFalse(probeLines.isEmpty)
+        // PR 26 review (cubic 4986771067): the same wall-clock patterns as every other guard, plus an optional `Date?`.
+        XCTAssertEqual(probeLines.filter { Self.readsTheWallClock($0) || $0.contains("Date?") }, [], "the endpoint probe age uses the wall clock")
+        XCTAssertTrue(probeLines.contains { $0.contains("ContinuousClock.Instant?") })
+    }
+
+    private static let repositoryRoot = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+
+    /// PR 26 review (Sourcery 4982828509, cubic 4982862314): `Date.now` is the wall clock too.
+    private static func readsTheWallClock(_ line: String) -> Bool {
+        line.contains("Date()") || line.contains("Date.now") || line.contains(": Date")
+    }
+
+    /// PR 26 review (Sourcery 4982828481, cubic 4982862304): `Duration.seconds` traps on a value
+    /// that is not finite or out of range. A malformed timeout is clamped, never a crash.
+    func testAMalformedTimeoutBecomesABoundedDeadlineInsteadOfACrash() {
+        // A negative timeout is checked first: it is the one case the unclamped helper survives.
+        guard BoundedProcessRunner.deadlineDuration(seconds: -5) == .zero else {
+            return XCTFail("a negative timeout must be a zero deadline")
+        }
+        let cap = Duration.seconds(86_400)  // one day: no subprocess deadline is longer
+        XCTAssertEqual(BoundedProcessRunner.deadlineDuration(seconds: 2.5), .milliseconds(2_500))
+        XCTAssertEqual(BoundedProcessRunner.deadlineDuration(seconds: 1e300), cap)
+        XCTAssertEqual(BoundedProcessRunner.deadlineDuration(seconds: .infinity), cap)
+        XCTAssertEqual(BoundedProcessRunner.deadlineDuration(seconds: -.infinity), .zero)
+        XCTAssertEqual(BoundedProcessRunner.deadlineDuration(seconds: .nan), .zero)
+    }
+
+    private func source(_ file: String) throws -> [String] {
+        try String(contentsOf: Self.repositoryRoot.appendingPathComponent(file), encoding: .utf8)
+            .components(separatedBy: "\n")
+            .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
+    }
+
+    /// The lines of the function whose declaration starts with `signature`, through its closing brace.
+    private func functionBody(file: String, signature: String) throws -> [String] {
+        let lines = try source(file)
+        guard let start = lines.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces).hasPrefix(signature) }) else { return [] }
+        var depth = 0, opened = false, body: [String] = []
+        for line in lines[start...] {
+            body.append(line)
+            depth += line.filter { $0 == "{" }.count - line.filter { $0 == "}" }.count
+            opened = opened || line.contains("{")
+            if opened && depth <= 0 { break }
+        }
+        return body
+    }
+}
+
 // Helper extension for Result
 extension Result {
     var isSuccess: Bool {
