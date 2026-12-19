@@ -605,6 +605,14 @@ final class SearchFocusPolicyTests: XCTestCase {
             .ignored,
             "layout transitions must never act while Settings is open"
         )
+        XCTAssertEqual(SearchFocusPolicy.resolveDeferredFocusAttempt(showSettings: false, isSettingsPanelShown: false, isSearchFocused: false),
+                       .init(shouldFocus: true, shouldClearPendingRequest: false, shouldCollapseSearch: false))
+        XCTAssertEqual(SearchFocusPolicy.resolveDeferredFocusAttempt(showSettings: false, isSettingsPanelShown: false, isSearchFocused: true),
+                       .init(shouldFocus: false, shouldClearPendingRequest: true, shouldCollapseSearch: false),
+                       "repeated ⌘L while already focused must clear searchFocusRequested so a subsequent blur collapses search")
+        XCTAssertEqual(SearchFocusPolicy.resolveDeferredFocusAttempt(showSettings: true, isSettingsPanelShown: false, isSearchFocused: false),
+                       .init(shouldFocus: false, shouldClearPendingRequest: true, shouldCollapseSearch: true),
+                       "abandoned deferred focus behind Settings must clear searchFocusRequested and collapse search")
     }
 
     @MainActor
@@ -675,6 +683,21 @@ final class SearchFocusPolicyTests: XCTestCase {
                              "requestLocationSearchFocus() must expand collapsed search in mounted ContentView")
         XCTAssertEqual(MapOverlayFrames.locationRow?.searchFocused, true,
                        "requestLocationSearchFocus() must focus the expanded search field in mounted ContentView")
+
+        // PR #25 review (cubic 4983789076): invoking ⌘L again while already focused must not leave
+        // searchFocusRequested stuck true and block a subsequent real blur from collapsing search.
+        openState.requestLocationSearchFocus()
+        await TestAppWindow.settle(openWindow, openHost, size: size)
+        openWindow.makeFirstResponder(nil)
+        await TestAppWindow.settle(openWindow, openHost, size: size) {
+            MapOverlayFrames.locationRow?.searchFocused == false
+                && abs((MapOverlayFrames.settled["locationBar.search"]?.width ?? 0) - LocationPanelMetrics.collapsedSearchWidth) <= 1.0
+        }
+        XCTAssertEqual(MapOverlayFrames.locationRow?.searchFocused, false,
+                       "blurring the search field must clear searchFocused")
+        let widthAfterBlur = try XCTUnwrap(MapOverlayFrames.settled["locationBar.search"]?.width)
+        XCTAssertEqual(widthAfterBlur, LocationPanelMetrics.collapsedSearchWidth, accuracy: 1.0,
+                       "real blur after repeated ⌘L must collapse search rather than leaving it stuck open")
     }
 
     @MainActor
@@ -794,8 +817,10 @@ final class SearchFocusPolicyTests: XCTestCase {
         let onAppearFocus = try XCTUnwrap(content.range(of: "if expanded {"))
         let onAppearEnd = try XCTUnwrap(content.range(of: ".frame(maxWidth: .infinity)", range: onAppearFocus.upperBound..<content.endIndex))
         let onAppearSlice = String(content[onAppearFocus.lowerBound..<onAppearEnd.lowerBound])
-        XCTAssertTrue(onAppearSlice.contains("!showSettings") && onAppearSlice.contains("searchFocusRequested = true") && onAppearSlice.contains("searchFocused = true"),
-                      "deferred .onAppear focus on expanded searchBarPanel must guard against Settings and preserve searchFocusRequested")
+        XCTAssertTrue(onAppearSlice.contains("deliverDeferredSearchFocus()"),
+                      "deferred .onAppear focus on expanded searchBarPanel must route through deliverDeferredSearchFocus()")
+        XCTAssertTrue(content.contains("SearchFocusPolicy.resolveDeferredFocusAttempt("),
+                      "deliverDeferredSearchFocus() must route through SearchFocusPolicy.resolveDeferredFocusAttempt")
         XCTAssertTrue(content.contains("SearchFocusPolicy.resolveFocusChange("),
                       "ContentView.onChange(of: searchFocused) must route through SearchFocusPolicy.resolveFocusChange")
     }
