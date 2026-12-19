@@ -2486,8 +2486,10 @@ final class TunnelAutoReconnectPolicyTests: XCTestCase {
     }
 
     func testAStartOrStopInFlightIsNeverOverlapped() {
-        XCTAssertEqual(TunnelAutoReconnectPolicy.evaluate(inputs(tunnel: .starting, becameVisible: true, since: 60)), .busy)
-        XCTAssertEqual(TunnelAutoReconnectPolicy.evaluate(inputs(tunnel: .stopping, since: 60)), .busy)
+        XCTAssertEqual(TunnelAutoReconnectPolicy.evaluate(inputs(tunnel: .starting, becameVisible: true, since: 60)),
+                       .busy(seconds: TunnelAutoReconnectPolicy.busyRecheck))
+        XCTAssertEqual(TunnelAutoReconnectPolicy.evaluate(inputs(tunnel: .stopping, since: 60)),
+                       .busy(seconds: TunnelAutoReconnectPolicy.busyRecheck))
     }
 
     func testEveryHelperModeReconnectsFromErrorOrIdle() {
@@ -2512,7 +2514,7 @@ final class TunnelAutoReconnectPolicyTests: XCTestCase {
         due.followUpDue = true
         XCTAssertEqual(TunnelAutoReconnectPolicy.evaluate(due), .attempt(deviceID: id))
         due.tunnel = .starting
-        XCTAssertEqual(TunnelAutoReconnectPolicy.evaluate(due), .busy)
+        XCTAssertEqual(TunnelAutoReconnectPolicy.evaluate(due), .busy(seconds: TunnelAutoReconnectPolicy.busyRecheck))
         due.tunnel = .error("x")
         due.isStoppedByUser = true
         XCTAssertEqual(TunnelAutoReconnectPolicy.evaluate(due), .stop(.stoppedByUser))
