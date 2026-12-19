@@ -1826,8 +1826,7 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
 
 @MainActor
 class AppDelegate: NSObject, NSApplicationDelegate {
-    /// Sparkle updater controller for auto-updates
-    lazy var updaterController = UpdaterController()
+    var updaterLaunch = UpdaterLaunch() // Sparkle's updater, created at launch (AUDIT-14)
     weak var terminationHandler: (any LocationTerminationHandling)?
     private var terminationReplyPending = false
 
@@ -1948,6 +1947,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     nonisolated func applicationDidFinishLaunching(_ notification: Notification) {
         Task { @MainActor in
             Organic.registerFonts()
+            self.updaterLaunch.startIfAllowed()
         }
     }
 

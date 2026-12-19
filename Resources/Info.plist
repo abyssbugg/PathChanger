@@ -55,6 +55,6 @@
 	<key>SUPublicEDKey</key>
 	<string>hFzJgLmFc3okXejhXEkzGK6SLisvE4RRo6d48Ejh1iE=</string>
 	<key>SUEnableAutomaticChecks</key>
-	<false/>
+	<true/>
 </dict>
 </plist>

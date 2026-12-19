@@ -2088,7 +2088,7 @@ final class AppStateSimulationTests: XCTestCase {
         let state = makeState()
         let udid = "00000000-0000000000000001"
         state.selectedDevice = Device(
-            id: "2c0f:f5c0:600:ac13:1839:d9a8:fd2b:a7ad",
+            id: "2001:db8:600:ac13:1839:d9a8:fd2b:a7ad",
             displayName: "Paired iOS Device",
             connectionType: .wifi
         )

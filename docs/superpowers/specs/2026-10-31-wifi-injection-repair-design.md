@@ -2,7 +2,7 @@
 
 - **Date:** 2026-10-31
 - **Status:** Draft for owner review
-- **Evidence basis:** Live supervised session, 2026-10-31 (owner present; phone iOS 27.2, iPhone16,2, UDID `00008130-…9A001C`; app built fresh from `main` @ `f631141`, artifact sha256 `5b603c8ea7e07fdd…`)
+- **Evidence basis:** Live supervised session, 2026-10-31 (owner present; phone iOS 27.2, iPhone16,2, UDID `00000000-0000000000000000` (placeholder; the real UDID is kept out of the repository); app built fresh from `main` @ `f631141`, artifact sha256 `5b603c8ea7e07fdd…`)
 - **Author:** ZCode session (lead engineer protocol)
 
 ## 1. Problem statement

@@ -303,13 +303,13 @@ struct PathChangerApp: App {
             // Check for Updates menu item (in App menu after About)
             CommandGroup(after: .appInfo) {
                 Button("Check for Updates...") {
-                    appDelegate.updaterController.checkForUpdates()
+                    appDelegate.updaterLaunch.checkForUpdates()
                 }
             }
 
             CommandMenu("Location") {
                 Button("Set Location...") {
-                    appState.showLocationInput = true
+                    appState.requestLocationSearchFocus()
                 }
                 .appShortcut(.setLocation)
                 .disabled(!appState.acceptsWindowShortcuts)
@@ -851,7 +851,17 @@ class AppState: ObservableObject, LocationTerminationHandling {
     @Published private(set) var lastJoystickHeadingDegrees: Double?
 
     // MARK: UI State
-    @Published var showLocationInput: Bool = false
+    /// AUDIT-18: Location › Set Location… (⌘L) asks the window to focus the location search. The
+    /// window observes this token and moves focus on every change; each request is a new value, so
+    /// a repeated ⌘L is seen. It replaces a flag the menu set and nothing read.
+    @Published private(set) var locationSearchFocusRequest: Int = 0
+
+    /// Asks the window to focus the location search, never behind the Settings panel.
+    func requestLocationSearchFocus() {
+        guard acceptsWindowShortcuts else { return }
+        locationSearchFocusRequest &+= 1
+    }
+
     /// The centred in-window Settings panel is shown (ContentView owns it). The joystick's
     /// arrow keys and the window's location and simulation shortcuts never act behind it
     /// (review 2026-11-04 round 2 issue 8).
@@ -3776,8 +3786,15 @@ class AppState: ObservableObject, LocationTerminationHandling {
         statusMessage = String(format: L10n.text("status.stoppedReconnectingOther", "Stopped reconnecting to the previous iPhone because you selected %@. Press Start to connect to it."), "\(selected.displayName)")
     }
 
-    /// Plain words for the GUI while PathChanger waits for (or is reconnecting to) the phone.
+    /// Plain words for the GUI while PathChanger waits for (or is reconnecting to) the phone,
+    /// and once the tunnel reconnect ran out of budget (AUDIT-11).
     var automaticReconnectNotice: String? {
+        let tunnelText = tunnelAutoReconnector.exhaustedLimit.map(TunnelAutoReconnectPolicy.exhaustedText)
+        guard let location = locationReconnectNotice else { return tunnelText }
+        return tunnelText.map { "\($0)\n\(location)" } ?? location
+    }
+
+    private var locationReconnectNotice: String? {
         if let limit = automaticReconnectExhaustion { return Self.automaticReconnectExhaustedText(limit) }
         guard isAwaitingAutomaticReconnect else { return nil }
         // P0-3: an explicit Reapply may restart the wait after an unconfirmed close; the
@@ -3793,11 +3810,12 @@ class AppState: ObservableObject, LocationTerminationHandling {
 
     /// P0-4: the one place an explicit Start, Reconnect tunnel, Reapply location or Move
     /// lifts a Stop's or Clear's hold on automatic reconnect; it also starts a new
-    /// automatic-recovery budget and ends an exhausted one.
+    /// automatic-recovery budget and ends an exhausted one, the tunnel reconnect's too.
     private func liftAutomaticReconnectHoldByUser() {
         isAutomaticReconnectLatchedByUser = false
         automaticReconnectBudget = nil
         automaticReconnectExhaustion = nil
+        tunnelAutoReconnector.resetBudgetForUserAction()
     }
 
     private func automaticReconnectDecision() -> AutoReconnectPolicy.Decision {

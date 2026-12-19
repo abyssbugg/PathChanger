@@ -78,3 +78,12 @@ class AccessibilityAnnouncer {
         announce("Error: \(message)", priority: .high)
     }
 }
+
+/// Pure accessibility/tooltip copy for the map-panel toggle handle (BL-044 / PR #22 review).
+/// When Saved & History is open, tapping switches to the mode card rather than hiding it,
+/// so "Hide panel" is reserved strictly for `cardOpen && !savedOpen`.
+enum PanelHandlePresentation {
+    static func label(cardOpen: Bool, savedOpen: Bool, modeTitle: String) -> String {
+        cardOpen && !savedOpen ? L10n.Accessibility.hidePanel : L10n.Accessibility.showPanel(modeTitle)
+    }
+}
