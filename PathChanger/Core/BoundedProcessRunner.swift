@@ -191,7 +191,7 @@ struct BoundedProcessRunner: Sendable {
         try? pipe.fileHandleForWriting.close()
 
         let descriptor = reader.fileDescriptor
-        let deadline = ContinuousClock.now.advanced(by: .seconds(timeout))
+        let deadline = ContinuousClock.now.advanced(by: Self.deadlineDuration(seconds: timeout))
         var output = Data()
         var stopReason: BoundedProcessResult.Termination?
         var exitedAt: ContinuousClock.Instant?
@@ -280,7 +280,7 @@ struct BoundedProcessRunner: Sendable {
         try? stdoutPipe.fileHandleForWriting.close()
         try? stderrPipe.fileHandleForWriting.close()
 
-        let deadline = ContinuousClock.now.advanced(by: .seconds(timeout))
+        let deadline = ContinuousClock.now.advanced(by: Self.deadlineDuration(seconds: timeout))
         var stdoutData = Data()
         var stderrData = Data()
         var stdoutDone = false
@@ -392,5 +392,12 @@ struct BoundedProcessRunner: Sendable {
         if process.isRunning {
             kill(process.processIdentifier, SIGKILL)
         }
+    }
+}
+
+extension BoundedProcessRunner {
+    /// A timeout in seconds as the duration a monotonic deadline advances by (AUDIT-12).
+    static func deadlineDuration(seconds: TimeInterval) -> Duration {
+        .seconds(seconds)
     }
 }
