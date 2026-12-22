@@ -866,3 +866,16 @@ enum Logger {
         var name: String { rawValue }
     }
 }
+
+extension PersistentLocationBridge {
+    /// A failed command's line, with UDID-shaped tokens redacted. set_location failures
+    /// are repeat-suppressed: the joystick retries at its update rate.
+    static func logCommandFailure(_ command: String, _ text: String) {
+        let line = "[PersistentBridge] \(command) failed: " + LogRedaction.redactingDeviceIdentifiers(text)
+        if command == "set_location" {
+            Logger.error(line, category: .device, repeatKey: "PersistentBridge.set_location")
+        } else {
+            Logger.error(line, category: .device)
+        }
+    }
+}
