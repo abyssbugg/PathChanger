@@ -571,7 +571,7 @@ final class TunnelStateMachine: ObservableObject {
                 newState: .error(message),
                 actions: [
                     .logTransition(from: .starting, to: .error(message), event: event),
-                    .notifyStateChange(state: .error(message)),
+                    .notifyStateChange(state: .error(message)), .stopHealthMonitor,
                     // Tunnel launch is privileged and must follow an explicit user action.
                     // Automatic recovery only moved `.error` back to `.starting`; the
                     // launchProcess action cannot elevate, so the UI stayed in a permanent

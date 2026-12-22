@@ -757,9 +757,30 @@ final class Audit14TunnelRuntimeTests: XCTestCase {
         machine.reset()
         XCTAssertNil(observedErrorOnIdlePublish, "reset() must clear context before publishing .idle")
 
+        // Resume the first action and enqueue a fresh post-reset transition whose action
+        // signals deterministically once the queue drains (no fixed-duration sleep).
+        var postResetActionRan = false
+        let previousHandler = machine.actionHandler
+        machine.actionHandler = { action in
+            if case .logTransition(_, .starting, _) = action {
+                postResetActionRan = true
+            }
+            await previousHandler?(action)
+        }
         firstActionContinuation?.resume()
-        for _ in 0..<25 { try await Task.sleep(nanoseconds: 2_000_000) }
-        XCTAssertEqual(executedActions.count, 1, "reset() must cancel queued actionChain tasks")
+        machine.send(.startRequested(mode: .usb))
+        let drainDeadline = Date().addingTimeInterval(2)
+        while !postResetActionRan && Date() < drainDeadline {
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+        XCTAssertTrue(postResetActionRan, "post-reset action should execute once the machine resets")
+        XCTAssertFalse(
+            executedActions.contains(where: {
+                if case .cleanupResources = $0 { return true }
+                return false
+            }),
+            "reset() must cancel queued pre-reset .errorOccurred actions"
+        )
     }
 
     func testTunnelProcessTerminatorCommandLineIsAsyncAndUsesBoundedProcessRunner() async throws {
@@ -802,6 +823,31 @@ final class Audit14TunnelRuntimeTests: XCTestCase {
             chain.contains(".receive(on: RunLoop.main)"),
             "TunneldManager and TunnelStateMachine are both @MainActor; drop 1-tick RunLoop.main lag"
         )
+        guard let syncStart = source.range(of: "private func syncStateWithStateMachine(_ newState: TunnelState)"),
+              let syncEnd = source.range(of: "static let shared = TunneldManager()", range: syncStart.lowerBound..<source.endIndex) else {
+            return XCTFail("Could not locate syncStateWithStateMachine in TunneldManager.swift")
+        }
+        let syncBody = String(source[syncStart.lowerBound..<syncEnd.lowerBound])
+        guard let stateAssign = syncBody.range(of: "state = newState"),
+              let tunnelInfoAssign = syncBody.range(of: "tunnelInfo = stateMachine.currentContext.tunnelInfo") else {
+            return XCTFail("Expected state and tunnelInfo assignments in syncStateWithStateMachine")
+        }
+        XCTAssertLessThan(
+            tunnelInfoAssign.lowerBound,
+            stateAssign.lowerBound,
+            "syncStateWithStateMachine must copy metadata before publishing state = newState"
+        )
+
+        let machine = TunnelStateMachine()
+        machine.send(.startRequested(mode: .wifi))
+        if case .success(_, let actions) = machine.send(.errorOccurred("start failed")) {
+            XCTAssertTrue(
+                actions.contains(.stopHealthMonitor),
+                "Failed start must stop any prior health monitor left after reset()"
+            )
+        } else {
+            XCTFail("Expected .starting -> .errorOccurred transition to succeed")
+        }
     }
 
     func testQuitWithoutClearingFailureSurfacesAlertInsteadOfSilentRefusal() {

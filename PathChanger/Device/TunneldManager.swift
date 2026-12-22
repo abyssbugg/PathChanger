@@ -374,13 +374,11 @@ enum TunnelProcessTerminator {
         guard isAlive() else { return .notRunning }
 
         func identityHolds() async -> Bool {
-            if let expectedStartTime, ProcessStartTime.of(pid: pid) != expectedStartTime {
-                return false
-            }
+            if let expectedStartTime, ProcessStartTime.of(pid: pid) != expectedStartTime { return false }
             if let requiredCommandPattern,
-               await commandLine(of: pid)?.contains(requiredCommandPattern) != true {
-                return false
-            }
+               await commandLine(of: pid)?.contains(requiredCommandPattern) != true { return false }
+            // Re-verify start time after async /bin/ps in case the PID exited and was reused (PR #31 review).
+            if let expectedStartTime, ProcessStartTime.of(pid: pid) != expectedStartTime { return false }
             return true
         }
 
@@ -785,14 +783,14 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
     }
 
     /// Synchronize published state with state machine.
-    /// Accepts `newState` directly from `$state` (which fires on `willSet`) so no
-    /// `.receive(on: RunLoop.main)` hop is needed between `@MainActor` objects (BL-017).
+    /// Copies metadata before assigning `state` so synchronous `$state` subscribers observe
+    /// consistent `lastError`/`statusMessage`/`activeMode`/`tunnelInfo` (BL-017 / PR #31).
     private func syncStateWithStateMachine(_ newState: TunnelState) {
-        state = newState
         lastError = stateMachine.lastError
         statusMessage = stateMachine.statusMessage
         activeMode = stateMachine.currentContext.activeMode
         tunnelInfo = stateMachine.currentContext.tunnelInfo
+        state = newState
     }
 
     // Singleton for app-wide access
