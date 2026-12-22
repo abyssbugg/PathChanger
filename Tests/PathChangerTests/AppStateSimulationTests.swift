@@ -2677,15 +2677,15 @@ final class AppStateSimulationTests: XCTestCase {
     }
 
     func testTheTunnelMatchesHeldSessionsAgainstTheDevicesAppStateKnows() {
-        let state = AppState(startBackgroundServices: false, wireSharedServiceCallbacks: true, locationInjector: ScriptedLocationInjector())
-        addTeardownBlock { @MainActor in TunneldManager.shared.candidateDeviceIDs = { [] } }
-        let listed = Device(id: "00008130-0011223344556677", displayName: "Listed", connectionType: .wifi)
-        let paired = Device(id: "00000000-0000000000000007", displayName: "Paired iOS Device", connectionType: .wifi)
-        state.device.availableDevices = [listed]
-        state.device.selectedDevice = listed
-        state.device.deviceManager.recordKnownPairingRecordDevicesForTesting([paired])
-
-        XCTAssertEqual(TunneldManager.shared.candidateDeviceIDs(), [listed.id, paired.id])
+        AppState.preservingSharedServiceCallbacks {
+            let state = AppState(startBackgroundServices: false, wireSharedServiceCallbacks: true, locationInjector: ScriptedLocationInjector())
+            let listed = Device(id: "00008130-0011223344556677", displayName: "Listed", connectionType: .wifi)
+            let paired = Device(id: "00000000-0000000000000007", displayName: "Paired iOS Device", connectionType: .wifi)
+            state.device.availableDevices = [listed]
+            state.device.selectedDevice = listed
+            state.device.deviceManager.recordKnownPairingRecordDevicesForTesting([paired])
+            XCTAssertEqual(TunneldManager.shared.candidateDeviceIDs(), [listed.id, paired.id])
+        }
     }
 
     private func assertTunnelUntouched(_ tunnel: FakeReconnectTunnel, file: StaticString = #filePath, line: UInt = #line) {

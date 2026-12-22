@@ -534,18 +534,26 @@ final class Audit18ForgetPauseAndSingletonGuardTests: XCTestCase {
         let session = LocationSessionIdentity(
             stableDeviceID: udid, transport: .wifi, endpointClass: .direct, generation: 1
         )
-        state.selectedDevice = phone
+        state.selectDevice(phone)
         state.locationSessionCoordinator.connectionReady(session)
+        XCTAssertEqual(state.connectionStatus, .connected)
         XCTAssertEqual(state.locationSessionCoordinator.state.connection, .ready(identity: session))
 
         state.forgetSelectedDevice()
 
         XCTAssertNil(state.selectedDevice, "Forget must clear selectedDevice")
+        XCTAssertEqual(state.connectionStatus, .disconnected, "Forget must reset connectionStatus to .disconnected")
         XCTAssertEqual(
             state.locationSessionCoordinator.state.connection,
             .unavailable,
             "Forget must clear stale .ready connection state from locationSessionCoordinator"
         )
+
+        // A subsequent discovery update must not auto-reselect the forgotten device until the user picks one.
+        state.device.deviceManager.devices = [phone]
+        XCTAssertNil(state.selectedDevice, "Discovery must not auto-reselect an explicitly forgotten device")
+        XCTAssertEqual(state.connectionStatus, .disconnected)
+        XCTAssertEqual(state.locationSessionCoordinator.state.connection, .unavailable)
 
         let repoRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
@@ -559,6 +567,40 @@ final class Audit18ForgetPauseAndSingletonGuardTests: XCTestCase {
             sheet.contains("appState.forgetSelectedDevice()"),
             "Settings Forget button must call appState.forgetSelectedDevice() instead of only nil-ing selectedDevice"
         )
+        XCTAssertTrue(
+            sheet.contains("appState.isLocationApplicationInFlight"),
+            "Settings Forget button must stay disabled while a location application is in flight"
+        )
+    }
+
+    func testForgetSelectedDeviceRefusesToDropInFlightApplicationAndPreservesReceipt() throws {
+        let fake = FakeLocationInjector()
+        let state = AppState(startBackgroundServices: false, locationInjector: fake)
+        let phone = Device(
+            id: udid, displayName: "Test iPhone", connectionType: .wifi,
+            productType: "iPhone17,1", productVersion: "18.2", deviceName: "Test iPhone"
+        )
+        let session = LocationSessionIdentity(
+            stableDeviceID: udid, transport: .wifi, endpointClass: .direct, generation: 1
+        )
+        state.selectedDevice = phone
+        state.locationSessionCoordinator.connectionReady(session)
+        let coord = LocationCoordinate(latitude: 37.3349, longitude: -122.0090)
+        state.locationSessionCoordinator.select(coord, mode: .teleport)
+        let req = try state.locationSessionCoordinator.beginApplication()
+        XCTAssertTrue(state.isLocationApplicationInFlight)
+
+        state.forgetSelectedDevice()
+
+        XCTAssertEqual(state.selectedDevice?.id, udid, "Forget must not clear selectedDevice while an application is in flight")
+        XCTAssertEqual(state.locationSessionCoordinator.state.connection, .ready(identity: session))
+        let receipt = LocationInjectionReceipt.accepted(
+            request: req, endpointClass: .direct,
+            session: LocationBridgeSession(sessionID: UUID(), generation: 1),
+            outcome: .applied, completedAt: Date(timeIntervalSince1970: 1_789_000_000)
+        )
+        XCTAssertNil(state.locationSessionCoordinator.accept(receipt), "In-flight applied receipt must still be accepted after blocked Forget")
+        XCTAssertEqual(state.locationSessionCoordinator.state.lastAcknowledgedReceipt, receipt)
     }
 
     func testPauseSimulationMenuIsDisabledForStaticHeldTeleportAndEnabledOnlyDuringActiveMovement() async throws {

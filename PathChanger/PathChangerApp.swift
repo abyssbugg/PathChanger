@@ -971,7 +971,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
 
     init(
         startBackgroundServices: Bool = true,
-        wireSharedServiceCallbacks: Bool? = nil,
+        wireSharedServiceCallbacks: Bool = false,
         locationInjector: (any LocationInjecting)? = nil,
         managedLocationSessionSource: (any ManagedLocationSessionSource)? = nil,
         deviceManager: DeviceManager? = nil,
@@ -4238,22 +4238,28 @@ extension AppState {
         locationPresentation.isMovementActive && !locationPresentation.isMovementPaused
     }
 
+    var isLocationApplicationInFlight: Bool {
+        if case .applying = locationSessionCoordinator.state.application { return true }
+        return !pendingApplications.isEmpty || !applicationTasks.isEmpty
+    }
+
     func forgetSelectedDevice() {
+        guard !isLocationApplicationInFlight, !requiresLocationQuitDecision else { return }
         deviceSelectionTask?.cancel()
         deviceSelectionTask = nil
         deviceSelectionID = nil
         deviceSelectionTarget = nil
-        selectedDevice = nil
+        device.forgetSelection()
         locationSessionCoordinator.connectionUnavailable()
     }
 
     /// Only the background-owning app (or a test opting in) wires global singleton callbacks (BL-021 / AUDIT-18).
     private func wireSharedServiceCallbacksIfRequested(
-        _ explicit: Bool?,
+        _ explicit: Bool,
         effectiveBackgroundServices: Bool,
         ddiDeviceManager: DeviceManager
     ) {
-        let wireShared = explicit ?? effectiveBackgroundServices
+        let wireShared = effectiveBackgroundServices || explicit
         if (managedLocationSessionSource as AnyObject) !== PersistentLocationBridge.shared || wireShared {
             managedLocationSessionSource.onReplacedHelperLocationEnded = { [weak self] text in
                 self?.replacedHelperLocationEnded(text)

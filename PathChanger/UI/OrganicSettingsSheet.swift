@@ -160,7 +160,7 @@ struct OrganicSettingsSheet: View {
                     tunnelStarting: tunneldManager.isStarting,
                     waitingForDevice: tunneldManager.isWaitingForDevice,
                     autoReconnecting: appState.isTunnelAutoReconnecting,
-                    locationHeld: appState.requiresLocationQuitDecision
+                    locationHeld: appState.requiresLocationQuitDecision || appState.isLocationApplicationInFlight
                 )
                 Button("Forget") { appState.forgetSelectedDevice() }
                     .buttonStyle(OrganicOutlineButtonStyle(tone: .accent))
