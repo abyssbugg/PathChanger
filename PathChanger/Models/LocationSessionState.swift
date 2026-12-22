@@ -367,33 +367,25 @@ enum LocationQuitDialogText {
 }
 
 /// Captures session generations before an async Stop-close / Retry-Disconnect await so a
-/// late completion never clobbers a newer connection, Move, or Clear (BL-012 / AUDIT-10).
+/// late completion never clobbers a newer connection, Move, Clear, or intervening loss,
+/// while a pre-Stop in-flight apply receipt arriving before close finishes still allows
+/// the confirmed Stop close to end the location (BL-012 / AUDIT-10).
 struct StopCloseSnapshot: Equatable, Sendable {
     let operationGeneration: UInt64
     let supersedeGeneration: UInt64
     let selectedDeviceID: String?
     let readySession: LocationSessionIdentity?
-    let receiptRequestID: UUID?
 
     func isStillCurrent(
         operationGeneration: UInt64,
         supersedeGeneration: UInt64,
         selectedDeviceID: String?,
-        readySession: LocationSessionIdentity?,
-        receiptRequestID: UUID?
+        readySession: LocationSessionIdentity?
     ) -> Bool {
-        guard operationGeneration == self.operationGeneration,
-              supersedeGeneration == self.supersedeGeneration,
-              selectedDeviceID == self.selectedDeviceID else {
-            return false
-        }
-        if let readySession, readySession != self.readySession {
-            return false
-        }
-        if let receiptRequestID, receiptRequestID != self.receiptRequestID {
-            return false
-        }
-        return true
+        operationGeneration == self.operationGeneration
+            && supersedeGeneration == self.supersedeGeneration
+            && selectedDeviceID == self.selectedDeviceID
+            && readySession == self.readySession
     }
 }
 
@@ -432,5 +424,57 @@ struct LocationMarker: Equatable {
         if let applied { return LocationMarker(coordinate: applied, style: .spoofed) }
         if let uncertain { return LocationMarker(coordinate: uncertain, style: .uncertain) }
         return (stagedStart ?? desired).map { LocationMarker(coordinate: $0, style: .staged) }
+    }
+}
+
+/// A Clear that keeps Move blocked: one still running, or one PathChanger could not confirm.
+enum LocationClearBlock: Equatable {
+    case clearInProgress
+    case clearUnresolved
+}
+
+extension LocationStatusPresentation {
+    /// One formatter for every build: creating one cost more than the rest of the build
+    /// (a live sample, 2026-11-03). ISO8601DateFormatter is thread-safe.
+    static let acknowledgedTimeFormatter = ISO8601DateFormatter()
+
+    static let statusFallbacks: [String: String] = [
+        "location.status.connection.unavailable": "Unavailable",
+        "location.status.connection.ready.usb": "Ready over USB",
+        "location.status.connection.ready.wifi": "Ready over Wi-Fi",
+        "location.status.connection.ready.unknown": "Ready · transport unknown",
+        "location.status.connection.reconnecting": "Reconnecting",
+        "location.status.connection.failed": "Lost",
+        "location.status.application.idle": "Idle",
+        "location.status.application.applying": "Applying",
+        "location.status.application.active.spoofing": "Active / Held",
+        "location.status.application.active.uncertain": "Uncertain",
+        "location.status.application.uncertain": "Uncertain",
+        "location.status.application.lost": "Lost",
+        "location.status.application.clearing": "Clearing",
+        "location.status.application.failed": "Failed",
+        "location.status.movement.idle": "Idle",
+        "location.status.movement.moving": "Moving",
+        "location.status.movement.paused": "Paused",
+        "location.status.movement.completed": "Completed"
+    ]
+
+    static func localizedStatus(_ key: String, comment: String) -> String {
+        let localized = NSLocalizedString(key, comment: comment)
+        return localized == key ? (statusFallbacks[key] ?? key) : localized
+    }
+
+    static func isBusy(_ phase: LocationApplicationPhase) -> Bool {
+        if case .applying = phase { return true }; if case .clearing = phase { return true }; return false
+    }
+
+    static func transportName(_ value: LocationTransport) -> String { value == .usb ? "USB" : "Wi-Fi" }
+
+    static func measuredTransportName(_ value: MeasuredTransport) -> String {
+        switch value {
+        case .usb: return "USB"
+        case .network: return "Wi-Fi"
+        case .unknown: return "unknown"
+        }
     }
 }
