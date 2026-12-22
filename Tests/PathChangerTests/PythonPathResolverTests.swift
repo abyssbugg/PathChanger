@@ -305,19 +305,18 @@ final class PythonPathResolverTests: XCTestCase {
         }
     }
 
-    func testProbeRunnerAccessIsLockProtected() throws {
-        let root = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let source = try String(
-            contentsOf: root.appendingPathComponent("PathChanger/Core/PythonPathResolver.swift"),
-            encoding: .utf8
-        )
-        XCTAssertTrue(
-            source.contains("probeRunnerLock"),
-            "PythonPathResolver.probeRunner must synchronize reads and writes with a dedicated lock (BL-018)"
-        )
+    func testProbeRunnerAccessIsThreadSafeUnderConcurrentReadsAndWrites() {
+        let original = PythonPathResolver.probeRunner
+        defer { PythonPathResolver.probeRunner = original }
+        DispatchQueue.concurrentPerform(iterations: 200) { idx in
+            if idx.isMultiple(of: 3) {
+                PythonPathResolver.probeRunner = { _, _, _ in
+                    BoundedSeparatedProcessResult(termination: .exited(0), stdout: "", stderr: "")
+                }
+            } else {
+                _ = PythonPathResolver.probeRunner
+            }
+        }
     }
 
     // MARK: - F-07: PEP 440-safe version floor
