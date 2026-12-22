@@ -706,6 +706,7 @@ class DeviceManager: ObservableObject {
             category: .device
         )
 
+        guard !Task.isCancelled else { return }
         commitDiscoverySnapshot(
             discoveredDevices,
             scanSucceeded: usbAttempt.succeeded,
@@ -1165,6 +1166,9 @@ class DeviceManager: ObservableObject {
                     results.append(pair)
                 }
                 return results
+            }
+            if Task.isCancelled {
+                return DiscoveryAttempt(devices: [], errorMessage: "usbmux discovery cancelled")
             }
             let devices = enrichedByIndex.sorted(by: { $0.0 < $1.0 }).map(\.1)
 

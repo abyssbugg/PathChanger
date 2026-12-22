@@ -1227,6 +1227,7 @@ final class ManagedLocationHelperController {
         }
 
         try ManagedRuntimeChangeGate.refuseIfChanging("Location helper launch") // again: the awaits above can span a rebuild's start
+        try Task.checkCancellation()
         let process = Process()
         process.executableURL = URL(fileURLWithPath: pythonPath)
         process.arguments = [
@@ -2132,7 +2133,7 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
     private var requestGate = PersistentBridgeRequestGate()
     private let requestSerializer = PersistentBridgeRequestSerializer()
     private var currentSession: LocationSessionIdentity?
-    private var inFlightStart: InFlightStart?
+    private var inFlightStart: InFlightBridgeStart?
     private var processGeneration: UInt64 = 0
     private var helperController: ManagedLocationHelperController?
     private var helperConnection: ManagedLocationHelperConnection?
@@ -2234,29 +2235,44 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
 #endif
         while let existing = inFlightStart {
             if existing.replacingOtherBuild || !replacingHelperFromAnotherBuild {
-                try await existing.task.value
-                return
+                do {
+                    try await existing.wait()
+                    return
+                } catch is CancellationError where !Task.isCancelled {
+                    continue
+                }
             }
-            _ = try? await existing.task.value
+            _ = try? await existing.wait()
             try Task.checkCancellation()
             if isRunning { return }
         }
+        try Task.checkCancellation()
         guard !isRunning else {
             Logger.debug("[PersistentBridge] Already running", category: .device)
             return
         }
-        let startID = UUID()
+        let entry = InFlightBridgeStart(replacingOtherBuild: replacingHelperFromAnotherBuild)
+        let startID = entry.id
         let task = Task<Void, Error> { @MainActor [weak self] in
+            var outcome: Result<Void, Error> = .failure(PersistentBridgeError.processNotRunning)
             defer {
                 if self?.inFlightStart?.id == startID { self?.inFlightStart = nil }
+                entry.finish(outcome)
             }
             guard let self else { throw PersistentBridgeError.processNotRunning }
-            try await ManagedRuntimeChangeGate.holdingRuntime("Location helper launch") {
-                try await self.performStart(replacingHelperFromAnotherBuild: replacingHelperFromAnotherBuild)
+            do {
+                try await ManagedRuntimeChangeGate.holdingRuntime("Location helper launch") {
+                    try await self.performStart(replacingHelperFromAnotherBuild: replacingHelperFromAnotherBuild)
+                }
+                outcome = .success(())
+            } catch {
+                outcome = .failure(error)
+                throw error
             }
         }
-        inFlightStart = InFlightStart(id: startID, replacingOtherBuild: replacingHelperFromAnotherBuild, task: task)
-        try await task.value
+        entry.attach(task)
+        inFlightStart = entry
+        try await entry.wait()
     }
 
     /// A launch failed after this app stopped `stopped` (another build's or an orphaned
@@ -3394,31 +3410,6 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
 }
 
 extension PersistentLocationBridge {
-    private struct InFlightStart {
-        let id: UUID
-        let replacingOtherBuild: Bool
-        let task: Task<Void, Error>
-    }
-
-    /// Resolve the helper script path: bundle first, optional DEBUG workspace CWD fallback,
-    /// then executable-relative Resources. Release builds never fall back to CWD (BL-022 / AUDIT-19).
-    nonisolated static func resolveBridgeScriptPath(
-        bundlePath: String?,
-        workspacePath: String,
-        executablePath: String?,
-        allowWorkspaceFallback: Bool,
-        fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
-    ) -> String? {
-        if let bundlePath, fileExists(bundlePath) { return bundlePath }
-        if allowWorkspaceFallback, fileExists(workspacePath) { return workspacePath }
-        if let executablePath {
-            let execDir = (executablePath as NSString).deletingLastPathComponent
-            let relativePath = (execDir as NSString).appendingPathComponent("../Resources/scripts/location_bridge.py")
-            if fileExists(relativePath) { return relativePath }
-        }
-        return nil
-    }
-
     private func performStart(replacingHelperFromAnotherBuild: Bool) async throws {
         guard PythonPathResolver.isAvailable else { throw PersistentBridgeError.pythonNotFound }
         let controller = try resolveHelperController()
@@ -3448,6 +3439,7 @@ extension PersistentLocationBridge {
         } catch {
             helperConnection = nil
             isRunning = false
+            if error is CancellationError { throw error }
             lastError = error
             Logger.error("[PersistentBridge] Managed helper unavailable: \(error.localizedDescription)", category: .device)
             if case let ManagedLocationHelperController.ControllerError.helperInUseByAnotherPathChanger(owner) = error {

@@ -96,6 +96,33 @@ protocol TunnelEndpointProbing {
     func isReachable(host: String, port: Int, timeoutSeconds: Double) async -> Bool
 }
 
+/// Narrow connection seam confined to `NWConnectionEndpointProber.probeQueue` so unit tests
+/// can deterministically test cancellation of a pending probe without depending on external routing.
+protocol EndpointProbeConnection: AnyObject {
+    var onStateUpdate: ((NWConnection.State) -> Void)? { get set }
+    func start(on queue: DispatchQueue)
+    func cancel()
+}
+
+private final class LiveEndpointProbeConnection: EndpointProbeConnection {
+    private let connection: NWConnection
+
+    init(host: String, port: NWEndpoint.Port) {
+        self.connection = NWConnection(
+            to: NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: port),
+            using: .tcp
+        )
+    }
+
+    var onStateUpdate: ((NWConnection.State) -> Void)? {
+        get { connection.stateUpdateHandler }
+        set { connection.stateUpdateHandler = newValue }
+    }
+
+    func start(on queue: DispatchQueue) { connection.start(queue: queue) }
+    func cancel() { connection.cancel() }
+}
+
 /// TCP reachability probe built on Network.framework.
 ///
 /// Opens a connection to the endpoint and lets the TCP handshake be the probe — no
@@ -104,15 +131,24 @@ protocol TunnelEndpointProbing {
 /// so the continuation is resumed exactly once.
 struct NWConnectionEndpointProber: TunnelEndpointProbing {
     private static let probeQueue = DispatchQueue(label: "com.pathchanger.tunnelhealth.endpointprobe")
+    private let makeConnection: @Sendable (String, NWEndpoint.Port) -> any EndpointProbeConnection
+
+    init(
+        makeConnection: @escaping @Sendable (String, NWEndpoint.Port) -> any EndpointProbeConnection = { host, port in
+            LiveEndpointProbeConnection(host: host, port: port)
+        }
+    ) {
+        self.makeConnection = makeConnection
+    }
 
     private final class ProbeGate: @unchecked Sendable {
-        private let connection: NWConnection
+        private let connection: any EndpointProbeConnection
         private var continuation: CheckedContinuation<Bool, Never>?
         private var finished = false
         private var cancelledBeforeStart = false
         private var timeoutItem: DispatchWorkItem?
 
-        init(connection: NWConnection) { self.connection = connection }
+        init(connection: any EndpointProbeConnection) { self.connection = connection }
 
         func attach(_ continuation: CheckedContinuation<Bool, Never>, timeoutSeconds: Double) {
             if cancelledBeforeStart || finished {
@@ -122,7 +158,7 @@ struct NWConnectionEndpointProber: TunnelEndpointProbing {
                 return
             }
             self.continuation = continuation
-            connection.stateUpdateHandler = { [weak self] state in
+            connection.onStateUpdate = { [weak self] state in
                 switch state {
                 case .ready:
                     self?.complete(true)
@@ -137,7 +173,7 @@ struct NWConnectionEndpointProber: TunnelEndpointProbing {
             let item = DispatchWorkItem { [weak self] in self?.complete(false) }
             timeoutItem = item
             NWConnectionEndpointProber.probeQueue.asyncAfter(deadline: .now() + timeoutSeconds, execute: item)
-            connection.start(queue: NWConnectionEndpointProber.probeQueue)
+            connection.start(on: NWConnectionEndpointProber.probeQueue)
         }
 
         func cancel() {
@@ -150,7 +186,7 @@ struct NWConnectionEndpointProber: TunnelEndpointProbing {
             finished = true
             timeoutItem?.cancel()
             timeoutItem = nil
-            connection.stateUpdateHandler = nil
+            connection.onStateUpdate = nil
             connection.cancel()
             continuation?.resume(returning: reachable)
             continuation = nil
@@ -166,10 +202,7 @@ struct NWConnectionEndpointProber: TunnelEndpointProbing {
             return false
         }
 
-        let connection = NWConnection(
-            to: NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: nwPort),
-            using: .tcp
-        )
+        let connection = makeConnection(host, nwPort)
         let gate = ProbeGate(connection: connection)
 
         return await withTaskCancellationHandler {
@@ -279,6 +312,7 @@ class TunnelHealthMonitor: ObservableObject {
         // Perform ping by checking tunnel info availability
         let startTime = Date()
         let pingSuccessful = await checkTunnelConnectivity()
+        guard !Task.isCancelled else { return }
         let latencyMs = Date().timeIntervalSince(startTime) * 1000
 
         // Record metrics
@@ -337,18 +371,20 @@ class TunnelHealthMonitor: ObservableObject {
             port: tunnelInfo.rsdPort,
             timeoutSeconds: endpointProbeTimeout
         )
+        recordEndpointProbeOutcome(reachable: reachable, tunnelInfo: tunnelInfo)
+        return reachable
+    }
 
+    private func recordEndpointProbeOutcome(reachable: Bool, tunnelInfo: TunnelInfo) {
         if reachable {
             lastSuccessfulEndpointProbeAt = ContinuousClock.now
-        } else {
+        } else if !Task.isCancelled {
             lastSuccessfulEndpointProbeAt = nil
             Logger.debug(
                 "Tunnel endpoint \(tunnelInfo.rsdAddress):\(tunnelInfo.rsdPort) unreachable — reporting unhealthy despite a live process",
                 category: .device
             )
         }
-
-        return reachable
     }
 
     private func evaluateHealthStatus(latencyMs: Double, pingSuccess: Bool) {

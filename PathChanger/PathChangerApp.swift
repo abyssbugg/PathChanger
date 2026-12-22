@@ -1336,7 +1336,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
         }
 
         // Final fallback: a previously prepared device UDID from Wi‑Fi bootstrap.
-        if let preparedUDID = AppPreferences.store.string(forKey: "lastPreparedDeviceUDID"),
+        if let preparedUDID = deviceManager.settings.string(forKey: "lastPreparedDeviceUDID"),
            ArgumentSanitizer.isValidDeviceUDID(preparedUDID) {
             return preparedUDID
         }
