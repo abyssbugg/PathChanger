@@ -420,7 +420,7 @@ struct ManagedLocationHelperClient: Sendable {
                         } else if count < 0, errno == EINTR {
                             continue
                         } else {
-                            throw ClientError.writeFailed(errno)
+                            throw ClientError.failure(.writeFailed(errno), cancelled: socketBox.isCancelled)
                         }
                     }
                 }
@@ -442,7 +442,7 @@ struct ManagedLocationHelperClient: Sendable {
                     } else if errno == EINTR {
                         continue
                     } else {
-                        throw ClientError.readFailed(errno)
+                        throw ClientError.failure(.readFailed(errno), cancelled: socketBox.isCancelled)
                     }
                 }
                 guard !socketBox.isCancelled else { throw CancellationError() }
@@ -2331,22 +2331,6 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
         return ended
     }
 
-    /// P0-4: runs the post-acknowledgement refresh and durable confirmation. Once the
-    /// provider acknowledged, a failure here must not read as a command that never ran.
-    static func confirmingAfterAcknowledgement(
-        _ acknowledgement: LocationProviderAcknowledgement,
-        _ confirm: () async throws -> Void
-    ) async throws -> LocationProviderAcknowledgement {
-        do {
-            try await confirm()
-        } catch {
-            // Every failure here, a cancellation too, comes after the provider applied
-            // the command: the acknowledgement travels with it (audit #12, R-14).
-            throw PersistentBridgeError.acknowledgedButUnconfirmed(acknowledgement, error.localizedDescription)
-        }
-        return acknowledgement
-    }
-
     func refreshAdoptedHelperSessions() async throws {
         guard isRunning, let helperController else {
             Logger.error("[PersistentBridge] Cannot refresh helper sessions: the helper is not running", category: .device)
@@ -3405,6 +3389,8 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
             Logger.error("[PersistentBridge] \(request.cmd) could not be encoded: \(error.localizedDescription)", category: .device)
             lastError = error
             throw PersistentBridgeError.invalidResponse(error.localizedDescription)
+        } catch is CancellationError {
+            return try await handleCancellation(request)
         } catch {
             Self.logCommandFailure(request.cmd, error.localizedDescription)
             invalidateManagedHelperState(after: error, failedOn: helperConnection)
@@ -3412,15 +3398,17 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
         }
     }
 
-    /// A failed command's line, with UDID-shaped tokens redacted. set_location failures
-    /// are repeat-suppressed: the joystick retries at its update rate.
-    private static func logCommandFailure(_ command: String, _ text: String) {
-        let line = "[PersistentBridge] \(command) failed: " + LogRedaction.redactingDeviceIdentifiers(text)
-        if command == "set_location" {
-            Logger.error(line, category: .device, repeatKey: "PersistentBridge.set_location")
-        } else {
-            Logger.error(line, category: .device)
+    /// AUDIT-03, BL-003, BL-005: the caller cancelled (Stop, a mode change, a newer joystick point).
+    /// The helper is healthy: keep it. A set_location it already applied reports that result.
+    private func handleCancellation(_ request: BridgeRequest) async throws -> BridgeResponse {
+        if request.cmd == "set_location", let deviceID = request.udid, let controller = helperController,
+           let response = await CancelledCommandReconciliation.recordedResponse(
+               deviceID: deviceID, requestID: request.request_id, generation: request.session_generation,
+               readRecord: { try? await controller.refreshConnection().record }) {
+            return response
         }
+        Logger.info("[PersistentBridge] \(request.cmd) cancelled by its caller; the helper is kept", category: .device)
+        throw CancellationError()
     }
 
     private func reconcileTimedOutCommand(
@@ -3432,37 +3420,29 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
             throw PersistentBridgeError.timeout
         }
 
-        var lastReconciliationError: Error?
-        for attempt in 0..<3 {
-            if attempt > 0 {
-                try? await Task.sleep(nanoseconds: 500_000_000)
+        let outcome = await TimedOutCommandReconciliation.reconcile(read: {
+            let connection = try await controller.refreshConnection()
+            if let adoptedHelperID = self.adoptedHelperID,
+               adoptedHelperID != connection.record.helperID {
+                throw ManagedLocationHelperController.ControllerError.helperIdentityMismatch
             }
-            do {
-                let connection = try await controller.refreshConnection()
-                if let adoptedHelperID,
-                   adoptedHelperID != connection.record.helperID {
-                    throw ManagedLocationHelperController.ControllerError.helperIdentityMismatch
-                }
-                helperConnection = connection
-                adoptedHelperID = connection.record.helperID
-                adoptedHelperSessions = connection.record.activeSessions
-                if let result = connection.record.recentResults?.last(where: {
-                    $0.matches(
-                        deviceID: deviceID,
-                        requestID: request.request_id,
-                        generation: request.session_generation
-                    )
-                }) {
-                    lastError = nil
-                    return try result.wireResponse()
-                }
-            } catch {
-                lastReconciliationError = error
-            }
+            self.helperConnection = connection
+            self.adoptedHelperID = connection.record.helperID
+            self.adoptedHelperSessions = connection.record.activeSessions
+            guard let result = connection.record.recordedResult(
+                deviceID: deviceID, requestID: request.request_id, generation: request.session_generation
+            ) else { return nil }
+            self.lastError = nil
+            return try result.wireResponse()
+        })
+        switch outcome {
+        case .recorded(let response):
+            return response
+        case .cancelled:
+            return try await handleCancellation(request)
+        case .failed(let error):
+            invalidateManagedHelperState(after: error, failedOn: sentOn)
+            throw PersistentBridgeError.timeout
         }
-
-        let error = lastReconciliationError ?? PersistentBridgeError.timeout
-        invalidateManagedHelperState(after: error, failedOn: sentOn)
-        throw PersistentBridgeError.timeout
     }
 }
