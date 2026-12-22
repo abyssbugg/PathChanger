@@ -266,19 +266,32 @@ actor FileLogger {
         let logFiles = files.filter { $0.pathExtension == "log" }
         guard !logFiles.isEmpty else { return nil }
 
-        // F-09: unique staging directory and unique archive name — the old code
-        // wrote every export to the predictable $TMPDIR/PathChanger-Logs.zip.
-        let exportDir = fileManager.temporaryDirectory
-            .appendingPathComponent("PathChanger-Logs-\(UUID().uuidString)", isDirectory: true)
-        try? fileManager.createDirectory(at: exportDir, withIntermediateDirectories: true)
+        // F-09 / BL-018: unique 0700 export root prevents any TOCTOU window in $TMPDIR
+        // while ditto builds the zip, and both staging files and the archive are 0600.
+        let exportRoot = fileManager.temporaryDirectory
+            .appendingPathComponent("PathChanger-LogExport-\(UUID().uuidString)", isDirectory: true)
+        let exportDir = exportRoot.appendingPathComponent("PathChanger-Logs", isDirectory: true)
+        do {
+            try fileManager.createDirectory(
+                at: exportDir,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+            try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: exportRoot.path)
+            try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: exportDir.path)
+        } catch {
+            try? fileManager.removeItem(at: exportRoot)
+            return nil
+        }
 
-        // Copy log files
+        // Copy log files with owner-only permissions
         for file in logFiles {
             let dest = exportDir.appendingPathComponent(file.lastPathComponent)
             try? fileManager.copyItem(at: file, to: dest)
+            try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: dest.path)
         }
 
-        let archiveURL = fileManager.temporaryDirectory
+        let archiveURL = exportRoot
             .appendingPathComponent("PathChanger-Logs-\(UUID().uuidString).zip")
 
         // F-09: BoundedProcessRunner supplies the deadline, output cap, hardened
@@ -288,11 +301,17 @@ actor FileLogger {
             arguments: ["-c", "-k", "--keepParent", exportDir.path, archiveURL.path]
         )
 
-        // Cleanup temp directory
+        // Cleanup staging directory
         try? fileManager.removeItem(at: exportDir)
 
         guard result.succeeded, fileManager.fileExists(atPath: archiveURL.path) else {
-            try? fileManager.removeItem(at: archiveURL)
+            try? fileManager.removeItem(at: exportRoot)
+            return nil
+        }
+        do {
+            try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: archiveURL.path)
+        } catch {
+            try? fileManager.removeItem(at: exportRoot)
             return nil
         }
         return archiveURL
@@ -555,6 +574,13 @@ enum LogRedaction {
         pattern: "\\(\\s*-?\\d{1,3}\\.\\d+\\s*,\\s*-?\\d{1,3}\\.\\d+\\s*\\)"
     )
 
+    // Bare decimal coordinate pairs ("35.6762, 139.6503", "-33.8688,151.2093") — BL-018.
+    // Bounds latitude (-90..90) and longitude (-180..180) with >=2 fractional digits and
+    // numeric boundaries so version strings (11.49.1, 17.4) and ratios survive.
+    private static let bareCoordinatePairPattern = try! NSRegularExpression(
+        pattern: "(?<![\\d.])(?:-?(?:90\\.0{2,}|[0-8]?\\d\\.\\d{2,}))\\s*,\\s*(?:-?(?:180\\.0{2,}|(?:1[0-7]\\d|[0-9]?\\d)\\.\\d{2,}))(?![\\d.])"
+    )
+
     /// Replace every match of `pattern` in `text` with `replacement`, copying
     /// unmatched spans verbatim. `keepGroup1` re-emits capture group 1 (the
     /// key/prefix) before the replacement so "latitude: 35.6" becomes
@@ -599,6 +625,7 @@ enum LogRedaction {
         result = replacing(ipv4Pattern, in: result, replacement: redactedMarker)
         result = replacing(homePathPattern, in: result, replacement: "/\(redactedMarker)", keepGroup1: true)
         result = replacing(coordinatePairPattern, in: result, replacement: redactedMarker)
+        result = replacing(bareCoordinatePairPattern, in: result, replacement: redactedMarker)
         result = replacing(coordinatePattern, in: result, replacement: redactedMarker, keepGroup1: true)
         // UDIDs last: they keep their 8-character prefix per the existing contract.
         result = redactingDeviceIdentifiers(result)
@@ -620,11 +647,12 @@ enum Logger {
     private static let performance = OSLog(subsystem: subsystem, category: "performance")
     private static let network = OSLog(subsystem: subsystem, category: "network")
 
-    /// Current session ID for correlation
+    /// Current session ID for correlation (lock-protected across concurrent callers — BL-018).
+    private static let sessionIdLock = NSLock()
     private static var _sessionId: String = UUID().uuidString
     static var sessionId: String {
-        get { _sessionId }
-        set { _sessionId = newValue }
+        get { sessionIdLock.withLock { _sessionId } }
+        set { sessionIdLock.withLock { _sessionId = newValue } }
     }
 
     // MARK: - Log Levels with Metadata
@@ -824,9 +852,23 @@ enum Logger {
         )
     }
 
+    /// Single bounded FIFO consumer for file logging (BL-018): replaces per-line unstructured
+    /// `Task` spawning with one long-lived consumer and a 512-entry newest-wins buffer.
+    private static let fileLogQueue: AsyncStream<LogEntry>.Continuation = {
+        let (stream, continuation) = AsyncStream<LogEntry>.makeStream(
+            bufferingPolicy: .bufferingNewest(512)
+        )
+        Task.detached(priority: .utility) {
+            for await entry in stream {
+                await FileLogger.shared.write(entry)
+            }
+        }
+        return continuation
+    }()
+
     private static func writeToFile(level: String, category: String, message: String, metadata: LogMetadata) {
-        // F-09: skip the actor hop entirely when file logging is disabled —
-        // previously every log line spawned an unstructured Task that returned at once.
+        // F-09 / BL-018: skip enqueueing entirely when file logging is disabled; when enabled,
+        // yield synchronously into the single bounded consumer stream instead of spawning a Task per line.
         guard FileLogger.shared.isEnabledSnapshot else { return }
         let entry = LogEntry(
             timestamp: Date(),
@@ -835,9 +877,7 @@ enum Logger {
             message: message,
             metadata: metadata
         )
-        Task {
-            await FileLogger.shared.write(entry)
-        }
+        _ = fileLogQueue.yield(entry)
     }
 
     // MARK: - Categories

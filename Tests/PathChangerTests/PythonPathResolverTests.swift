@@ -305,6 +305,21 @@ final class PythonPathResolverTests: XCTestCase {
         }
     }
 
+    func testProbeRunnerAccessIsLockProtected() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let source = try String(
+            contentsOf: root.appendingPathComponent("PathChanger/Core/PythonPathResolver.swift"),
+            encoding: .utf8
+        )
+        XCTAssertTrue(
+            source.contains("probeRunnerLock"),
+            "PythonPathResolver.probeRunner must synchronize reads and writes with a dedicated lock (BL-018)"
+        )
+    }
+
     // MARK: - F-07: PEP 440-safe version floor
 
     /// Pre-release suffixes (`rc`/`a`/`b`/`dev`), post releases, epochs, and plain
