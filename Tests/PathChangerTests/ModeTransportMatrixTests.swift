@@ -365,7 +365,7 @@ final class Audit10AsyncGenerationGuardTests: XCTestCase {
         var pendingStopTask: Task<Bool, Never>?
         var retryEntered: (() -> Void)?
         var retryContinuation: CheckedContinuation<StopDisconnectStatus?, Never>?
-        var stopDisconnectOutcome: StopDisconnectStatus? = .closeSentNotConfirmed(deviceIds: [])
+        var stopDisconnectOutcome: StopDisconnectStatus? = .failed([])
 
         func stopTunnelForQuit() async -> TunnelQuitStopResult { .stopped }
         func retainTunnelForPreservedLocation() {}
@@ -530,7 +530,7 @@ final class Audit10AsyncGenerationGuardTests: XCTestCase {
         XCTAssertTrue(state.locationSessionCoordinator.state.application.isActive)
 
         // Late Retry Disconnect returns confirmed close.
-        quitController.retryContinuation?.resume(returning: .confirmed(deviceIds: [deviceID]))
+        quitController.retryContinuation?.resume(returning: .confirmed([deviceID]))
         await retry.value
 
         XCTAssertTrue(state.locationSessionCoordinator.state.application.isActive,
@@ -546,12 +546,12 @@ final class Audit10AsyncGenerationGuardTests: XCTestCase {
             stableDeviceID: deviceID, transport: .wifi, endpointClass: .direct, generation: 1
         )
         state.locationSessionCoordinator.connectionReady(session)
-        state.activeMode = .multiSpot
-        state.multiSpotWaypoints = [
-            RouteWaypoint(coordinate: pointA, name: "A"),
-            RouteWaypoint(coordinate: pointB, name: "B")
-        ]
-        state.targetLocation = pointA
+        state.activeMode = .route
+        for stop in [pointA, pointB] { state.stageLocation(stop, for: .route) }
+        state.setStopTravelSettings(
+            StopTravelSettings(arrival: .jump, jumpTiming: .fixed, holdSeconds: 2, progression: .automatic, repeatMode: .oneWay),
+            for: .route
+        )
 
         let run = Task { await state.startSimulation() }
         await fake.waitUntilApplicationPending()
