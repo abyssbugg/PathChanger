@@ -2,16 +2,20 @@
 """Store Apple notarytool credentials into a keychain profile without passing the password on argv.
 
 Reads APPLE_APP_SPECIFIC_PASSWORD from the environment and feeds it to
-`xcrun notarytool store-credentials` over a private PTY (echo disabled) so the
-credential never appears in process listings (`ps`) or CI logs.
+`xcrun notarytool store-credentials` over a private controlling PTY (new session
+via `os.setsid()` + `TIOCSCTTY`, echo disabled) so macOS `getpass(3)` reads from
+our PTY rather than any parent `/dev/tty`, and the credential never appears in
+process listings (`ps`) or CI logs.
 """
 
 from __future__ import annotations
 
 import argparse
 import errno
+import fcntl
 import os
 import pty
+import re
 import select
 import subprocess
 import sys
@@ -19,6 +23,7 @@ import termios
 import time
 
 ENV_VAR = "APPLE_APP_SPECIFIC_PASSWORD"
+PROMPT_RE = re.compile(r"password[^:\r\n]*:\s*$", re.IGNORECASE)
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -40,8 +45,26 @@ def _disable_pty_echo(fd: int) -> None:
     termios.tcsetattr(fd, termios.TCSANOW, attrs)
 
 
-def _sanitized_output(text: str, secret: str) -> str:
-    return text.replace(secret, "[REDACTED]") if secret else text
+def _attach_controlling_tty() -> None:
+    os.setsid()
+    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+
+def _flush_sanitized(pending: str, secret: str, final: bool = False) -> str:
+    """Emit output while redacting `secret` even if split across chunk boundaries."""
+    sanitized = pending.replace(secret, "[REDACTED]") if secret else pending
+    if final or not secret:
+        if sanitized:
+            sys.stdout.write(sanitized)
+            sys.stdout.flush()
+        return ""
+    keep = max(len(secret) - 1, 0)
+    if len(sanitized) > keep:
+        emit = sanitized[:-keep] if keep else sanitized
+        sys.stdout.write(emit)
+        sys.stdout.flush()
+        return sanitized[-keep:] if keep else ""
+    return sanitized
 
 
 def run_store_credentials(args: argparse.Namespace) -> int:
@@ -71,6 +94,7 @@ def run_store_credentials(args: argparse.Namespace) -> int:
             stdout=slave_fd,
             stderr=slave_fd,
             env=child_env,
+            preexec_fn=_attach_controlling_tty,
             close_fds=True,
         )
     except Exception:
@@ -82,12 +106,11 @@ def run_store_credentials(args: argparse.Namespace) -> int:
     deadline = time.monotonic() + args.timeout
     sent_password = False
     collected = ""
+    out_buffer = ""
     try:
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                proc.kill()
-                proc.wait(timeout=5)
                 print("ERROR: timed out waiting for notarytool store-credentials", file=sys.stderr)
                 return 124
             ready, _, _ = select.select([master_fd], [], [], min(0.5, remaining))
@@ -103,16 +126,22 @@ def run_store_credentials(args: argparse.Namespace) -> int:
                     break
                 text = chunk.decode("utf-8", errors="replace")
                 collected += text
-                sys.stdout.write(_sanitized_output(text, password))
-                sys.stdout.flush()
-                if not sent_password and "password" in collected.lower() and ":" in collected:
+                out_buffer = _flush_sanitized(out_buffer + text, password, final=False)
+                if not sent_password and PROMPT_RE.search(collected):
                     os.write(master_fd, (password + "\n").encode("utf-8"))
                     sent_password = True
             elif proc.poll() is not None:
                 break
         return proc.wait(timeout=5)
     finally:
+        _flush_sanitized(out_buffer, password, final=True)
         os.close(master_fd)
+        if proc.poll() is None:
+            proc.kill()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
 
 
 def main(argv: list[str] | None = None) -> int:
