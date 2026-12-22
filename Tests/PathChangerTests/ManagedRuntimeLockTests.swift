@@ -642,7 +642,7 @@ final class RuntimeRebuildGuardRound4Tests: XCTestCase {
         XCTAssertEqual(attempts, 1, "a runtime-change refusal must abort the burst on attempt 1")
         let sleeps = await sleeper.delays
         XCTAssertTrue(sleeps.isEmpty, "must not sleep between retry attempts after a runtime-change refusal")
-        XCTAssertNotEqual(result, .recoveryExhausted, "must not be reported as an exhausted burst")
+        XCTAssertEqual(result, .runtimeChanging, "must report runtimeChanging rather than an exhausted burst")
     }
 
     func testMidBurstRuntimeRebuildInAutomaticReconnectSpendsNoBudgetAndRetriesAfterRebuild() async throws {

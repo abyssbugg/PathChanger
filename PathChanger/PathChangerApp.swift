@@ -985,6 +985,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
     private var joystickDeliveryID: UUID?
     private let automaticRecoveryEnabled: Bool
     private var locationRecoveryTask: Task<Void, Never>?
+    private var lastLocationRecoveryResult: LocationSessionTransitionError?
     private var bridgeEventTask: Task<Void, Never>?
     private var persistentBridgeEventTask: Task<Void, Never>?
     private var tunnelReconnectTask: Task<Void, Never>?
@@ -1828,10 +1829,12 @@ class AppState: ObservableObject, LocationTerminationHandling {
     /// as unconfirmed, never as an ended connection (review 2026-11-02-163337 issue 2).
     private func endUnheldLocationSession(_ session: LocationSessionIdentity) async -> UnheldClearOutcome {
         let deviceID = session.stableDeviceID
+        var startError: Error?
         if !managedLocationSessionSource.isHelperRunning {
             do {
                 try await managedLocationSessionSource.start()
             } catch {
+                startError = error
                 Logger.error(
                     "[Clear] No session on this Mac; starting or adopting the location helper failed: " +
                     LogRedaction.redactingDeviceIdentifiers(error.localizedDescription),
@@ -1840,6 +1843,10 @@ class AppState: ObservableObject, LocationTerminationHandling {
             }
         }
         guard managedLocationSessionSource.isHelperRunning else {
+            if let refusal = startError as? ManagedRuntimeChangeError,
+               managedLocationSessionSource.hasRecordedHeldSessions {
+                return .failed(refusal.message, status: "Unable to clear location. " + refusal.message)
+            }
             if managedLocationSessionSource.hasRecordedHeldSessions {
                 Logger.error(
                     "[Clear] No session on this Mac and the location helper, whose record lists a held session, " +
@@ -3590,6 +3597,11 @@ class AppState: ObservableObject, LocationTerminationHandling {
             Logger.info("[Recovery] Not started: Stop latch active", category: .session)
             return
         }
+        guard !ManagedRuntimeChangeGate.isChanging else {
+            Logger.info("[Recovery] Deferred: managed runtime change in progress", category: .session)
+            return
+        }
+        lastLocationRecoveryResult = nil
         let strategy = strategy ?? ReconnectionStrategy.default
         // The same Developer Disk Image gate as every Move (`applyPlannedLocation`): a
         // phone that rebooted while away has none mounted, and the reapply would then be
@@ -3618,6 +3630,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
                 prepareSession: prepareSession
             )
             self.locationRecoveryTask = nil
+            self.lastLocationRecoveryResult = result
             self.reportLocationRecoveryResult(result)
         }
     }
@@ -3632,6 +3645,12 @@ class AppState: ObservableObject, LocationTerminationHandling {
             // the location. Clear or Reapply location is the user's explicit next step.
             cancelAutomaticReconnect(reason: "previous connection close unconfirmed")
             lastError = Self.transportCloseUnconfirmedText
+            return
+        }
+        if result == .runtimeChanging {
+            armAutomaticReconnectIfEligible(afterFailedBurst: false)
+            statusMessage = isAwaitingAutomaticReconnect
+                ? Self.automaticReconnectWaitingText : ManagedRuntimeChangeGate.refusalMessage
             return
         }
         if result == .recoveryExhausted {
@@ -4040,32 +4059,19 @@ class AppState: ObservableObject, LocationTerminationHandling {
         }
         var failedBursts = initialFailures
         var lastBurstEnded = initialBurstEnd
+        var skipNextWake = false
+        var retriedWithoutRuntimeChange = false
         while !Task.isCancelled {
             if automaticReconnectBudgetExhausted() { return }
-            let wake = await automaticReconnectWaiter.wait(
-                timeout: cappedToAutomaticReconnectBudget(
-                    AutoReconnectSchedule.fallbackDelay(afterFailedBursts: failedBursts)
-                ),
-                sleeper: automaticReconnect.sleeper
-            )
-            guard wake != .cancelled, !Task.isCancelled else { return }
-            // P0-4: a wait the budget cut short ends here, before any spacing wait.
-            if automaticReconnectBudgetExhausted() { return }
-            // The spacing between bursts holds unless the tunnel is live again, the
-            // strongest sign the phone is back (other signals stay pending meanwhile).
-            if wake != .tunnelLive, let lastBurstEnded {
-                let earliest = lastBurstEnded.addingTimeInterval(
-                    AutoReconnectSchedule.spacing(afterFailedBursts: failedBursts)
-                )
-                let remaining = earliest.timeIntervalSince(automaticReconnect.now())
-                if remaining > 0 {
-                    let spacingEnd = await automaticReconnectWaiter.wait(
-                        timeout: cappedToAutomaticReconnectBudget(remaining),
-                        sleeper: automaticReconnect.sleeper,
-                        endingOn: [.tunnelLive]
-                    )
-                    guard spacingEnd != .cancelled else { return }
-                }
+            let wake: AutoReconnectWaiter.Wake
+            if skipNextWake {
+                skipNextWake = false
+                wake = .reachable
+            } else {
+                guard let next = await waitForAutomaticReconnectWake(
+                    failedBursts: failedBursts, lastBurstEnded: lastBurstEnded
+                ) else { return }
+                wake = next
             }
             guard await ManagedRuntimeChangeGate.waitUntilUnchanged(sleeper: automaticReconnect.sleeper, budgetEnded: automaticReconnectBudgetExhausted, cappedToBudget: cappedToAutomaticReconnectBudget) else { return }
             if automaticReconnectBudgetExhausted() { return }
@@ -4084,33 +4090,19 @@ class AppState: ObservableObject, LocationTerminationHandling {
                 return
             }
 
-            Logger.info(
-                "[AutoReconnect] \(wake.logText); reconnecting (burst \(failedBursts + 1))",
-                category: .session
-            )
-            automaticReconnectWaiter.discardPendingSignal()
-            automaticReconnectBudget?.recordBurst()
-            if locationRecoveryTask == nil {
-                startLocationRecovery(strategy: automaticReconnect.burstStrategy, establishSession: establishRecoverySession)
-            }
-            guard let burst = locationRecoveryTask else {
-                Logger.info("[AutoReconnect] Stopped waiting: no burst could start", category: .session)
+            switch await runOneAutomaticReconnectBurst(wake: wake, failedBursts: failedBursts) {
+            case .reconnected, .stopped:
                 return
+            case .deferredByRuntimeChange:
+                let canSkip = ManagedRuntimeChangeGate.isChanging || !retriedWithoutRuntimeChange
+                retriedWithoutRuntimeChange = !ManagedRuntimeChangeGate.isChanging
+                skipNextWake = canSkip
+            case .failed:
+                retriedWithoutRuntimeChange = false
+                automaticReconnectBudget?.recordBurst()
+                lastBurstEnded = automaticReconnect.now()
+                failedBursts += 1
             }
-            await withTaskCancellationHandler {
-                await burst.value
-            } onCancel: {
-                burst.cancel()
-            }
-            guard !Task.isCancelled else { return }
-            if locationSessionCoordinator.state.application.isActive {
-                Logger.info("[AutoReconnect] Reconnected; the held location is applied again", category: .session)
-                statusMessage = L10n.text("status.reconnected", "Reconnected — the location is applied again")
-                automaticReconnectBudget = nil
-                return
-            }
-            lastBurstEnded = automaticReconnect.now()
-            failedBursts += 1
         }
     }
 
@@ -4245,6 +4237,47 @@ extension AppState {
         case .clearUnresolved: return "the last Clear is unconfirmed"
         case nil: return "the selected device is not ready"
         }
+    }
+
+    private enum AutomaticReconnectBurstOutcome { case reconnected, failed, deferredByRuntimeChange, stopped }
+
+    private func waitForAutomaticReconnectWake(failedBursts: Int, lastBurstEnded: Date?) async -> AutoReconnectWaiter.Wake? {
+        let timeout = cappedToAutomaticReconnectBudget(AutoReconnectSchedule.fallbackDelay(afterFailedBursts: failedBursts))
+        let wake = await automaticReconnectWaiter.wait(timeout: timeout, sleeper: automaticReconnect.sleeper)
+        guard wake != .cancelled, !Task.isCancelled, !automaticReconnectBudgetExhausted() else { return nil }
+        if wake != .tunnelLive, let lastBurstEnded {
+            let earliest = lastBurstEnded.addingTimeInterval(AutoReconnectSchedule.spacing(afterFailedBursts: failedBursts))
+            let remaining = earliest.timeIntervalSince(automaticReconnect.now())
+            if remaining > 0 {
+                let end = await automaticReconnectWaiter.wait(
+                    timeout: cappedToAutomaticReconnectBudget(remaining), sleeper: automaticReconnect.sleeper, endingOn: [.tunnelLive]
+                )
+                guard end != .cancelled else { return nil }
+            }
+        }
+        return wake
+    }
+
+    private func runOneAutomaticReconnectBurst(wake: AutoReconnectWaiter.Wake, failedBursts: Int) async -> AutomaticReconnectBurstOutcome {
+        Logger.info("[AutoReconnect] \(wake.logText); reconnecting (burst \(failedBursts + 1))", category: .session)
+        automaticReconnectWaiter.discardPendingSignal()
+        if locationRecoveryTask == nil {
+            startLocationRecovery(strategy: automaticReconnect.burstStrategy, establishSession: establishRecoverySession)
+        }
+        guard let burst = locationRecoveryTask else {
+            if ManagedRuntimeChangeGate.isChanging { return .deferredByRuntimeChange }
+            Logger.info("[AutoReconnect] Stopped waiting: no burst could start", category: .session)
+            return .stopped
+        }
+        await withTaskCancellationHandler { await burst.value } onCancel: { burst.cancel() }
+        guard !Task.isCancelled else { return .stopped }
+        if locationSessionCoordinator.state.application.isActive {
+            Logger.info("[AutoReconnect] Reconnected; the held location is applied again", category: .session)
+            statusMessage = L10n.text("status.reconnected", "Reconnected — the location is applied again")
+            automaticReconnectBudget = nil
+            return .reconnected
+        }
+        return lastLocationRecoveryResult == .runtimeChanging ? .deferredByRuntimeChange : .failed
     }
 }
 

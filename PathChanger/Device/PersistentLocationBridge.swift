@@ -2250,6 +2250,7 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
         guard !isStarting else {
             throw PersistentBridgeError.requestInProgress
         }
+        try ManagedRuntimeChangeGate.refuseIfChanging("Location helper launch")
         isStarting = true
         defer { isStarting = false }
 
@@ -2304,6 +2305,7 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
             if inheritSessionsEndedByAFailedLaunch(controller.takeReplacedHelperRecordAwaitingLaunch()) {
                 throw reportEndedLocation(launchFailure: error)
             }
+            if let refusal = error as? ManagedRuntimeChangeError { throw refusal }
             throw PersistentBridgeError.processStartFailed(error.localizedDescription)
         }
     }
@@ -2868,6 +2870,7 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
             if case let ManagedLocationHelperController.ControllerError.helperInUseByAnotherPathChanger(owner) = error {
                 throw PersistentBridgeError.helperInUseByAnotherPathChanger(owner)
             }
+            if let refusal = error as? ManagedRuntimeChangeError { throw refusal }
             throw PersistentBridgeError.processStartFailed(error.localizedDescription)
         }
     }
