@@ -249,6 +249,87 @@ def check_store_notary_credentials_helper() -> None:
         )
         report(failed.returncode == 7, "store-notary-credentials.py propagates child exit code", f"got {failed.returncode}")
 
+        # Real macOS getpass(3) test (/dev/tty + TCSAFLUSH): emit a pre-prompt timestamped line
+        # containing the word "password" before invoking libc.getpass(), while running inside a
+        # parent that itself has a controlling TTY.
+        getpass_log = tmp_path / "getpass-received.txt"
+        fake_getpass = tmp_path / "fake-getpass-notarytool.py"
+        fake_getpass.write_text(
+            "import ctypes, sys, time\n"
+            "from pathlib import Path\n"
+            "sys.stdout.write('12:00:00 Switching prompts to app-specific ' + 'password' + ' credentials.\\n')\n"
+            "sys.stdout.flush()\n"
+            "time.sleep(0.15)\n"
+            "libc = ctypes.CDLL(None)\n"
+            "libc.getpass.argtypes = [ctypes.c_char_p]\n"
+            "libc.getpass.restype = ctypes.c_char_p\n"
+            "prompt = ('App-specific ' + 'password' + ' for release@example.com: ').encode('utf-8')\n"
+            "entered = libc.getpass(prompt).decode('utf-8')\n"
+            f"Path({str(getpass_log)!r}).write_text(entered, encoding='utf-8')\n"
+            "sys.stdout.write('Credentials saved.\\n')\n"
+            "sys.stdout.flush()\n",
+            encoding="utf-8",
+        )
+        # Run store-notary-credentials.py under a controlling PTY so /dev/tty exists in the parent.
+        parent_runner = tmp_path / "run-with-ctty.py"
+        parent_runner.write_text(
+            "import fcntl, os, pty, select, subprocess, sys, termios\n"
+            "m, s = pty.openpty()\n"
+            "def attach():\n"
+            "    os.setsid()\n"
+            "    fcntl.ioctl(0, termios.TIOCSCTTY, 0)\n"
+            "p = subprocess.Popen(sys.argv[1:], stdin=s, stdout=s, stderr=s, preexec_fn=attach, close_fds=True)\n"
+            "os.close(s)\n"
+            "out = bytearray()\n"
+            "while True:\n"
+            "    r, _, _ = select.select([m], [], [], 0.2)\n"
+            "    if r:\n"
+            "        try:\n"
+            "            c = os.read(m, 4096)\n"
+            "        except OSError:\n"
+            "            break\n"
+            "        if not c:\n"
+            "            break\n"
+            "        out.extend(c)\n"
+            "    elif p.poll() is not None:\n"
+            "        break\n"
+            "os.close(m)\n"
+            "sys.stdout.write(out.decode('utf-8', errors='replace'))\n"
+            "raise SystemExit(p.wait())\n",
+            encoding="utf-8",
+        )
+        gp_proc = subprocess.run(
+            [
+                sys.executable, str(parent_runner),
+                sys.executable, str(helper),
+                "--timeout", "3",
+                "--profile", "pathchanger-notary",
+                "--apple-id", "release@example.com",
+                "--team-id", "TEAM123456",
+                "--keychain", str(tmp_path / "signing.keychain-db"),
+                "--command", sys.executable,
+                "--command-arg", str(fake_getpass),
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        report(
+            gp_proc.returncode == 0,
+            "store-notary-credentials.py succeeds with macOS getpass(3) (/dev/tty + pre-prompt log line)",
+            f"rc={gp_proc.returncode} out={gp_proc.stdout.strip()!r} err={gp_proc.stderr.strip()!r}",
+        )
+        gp_received = getpass_log.read_text(encoding="utf-8") if getpass_log.exists() else ""
+        report(
+            gp_received == test_value,
+            "store-notary-credentials.py delivers credential to getpass(3) without TCSAFLUSH wipe",
+        )
+        report(
+            test_value not in gp_proc.stdout and test_value not in gp_proc.stderr,
+            "store-notary-credentials.py never leaks credential to parent TTY under getpass(3)",
+        )
+
 
 def main() -> int:
     for section in (check_build_app_bundle, check_release_workflows, check_store_notary_credentials_helper):
