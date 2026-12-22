@@ -219,6 +219,40 @@ final class PersistentBridgeLifecycleTests: XCTestCase {
         await tearDown(helper)
     }
 
+    /// AUDIT-03: cancelling a command while the helper is working on it is the caller's
+    /// cancel, not a helper failure: CancellationError passes through unchanged and the
+    /// healthy helper stays adopted for the next command.
+    func testCancellingACommandInFlightRethrowsCancellationAndKeepsTheHelper() async throws {
+        let helper = try makeFakeHelper("inflight-cancel")
+        do {
+            try await helper.bridge.start()
+            let helperID = try XCTUnwrap(helper.bridge.adoptedHelperID)
+            helper.touch("hold-next-command")
+            let inFlight = Task { @MainActor () -> Result<Bool, Error> in
+                do { return .success(try await helper.bridge.ping()) } catch { return .failure(error) }
+            }
+            let held = await helper.waitFor("holding")
+            XCTAssertTrue(held, "the helper holds the command")
+            inFlight.cancel()
+            guard case .failure(let error) = await inFlight.value else {
+                return XCTFail("a command cancelled in flight must not report success")
+            }
+            XCTAssertTrue(error is CancellationError, "cancellation passes through unchanged, got \(error)")
+            XCTAssertTrue(helper.bridge.isRunning, "a cancel does not invalidate the helper")
+            XCTAssertEqual(helper.bridge.adoptedHelperID, helperID)
+
+            let sentBefore = helper.commands().count
+            let pinged = try await helper.bridge.ping()
+            XCTAssertTrue(pinged, "the next command goes through the same helper")
+            XCTAssertEqual(helper.commands().count, sentBefore + 1)
+            XCTAssertEqual(helper.bridge.adoptedHelperID, helperID, "no new helper was launched")
+        } catch {
+            await tearDown(helper)
+            throw error
+        }
+        await tearDown(helper)
+    }
+
     func testTheHelperDyingUnderACommandFailsItOnceAndTheNextStartLaunchesANewHelper() async throws {
         let helper = try makeFakeHelper("helper-death")
         do {
@@ -487,6 +521,159 @@ final class DeadBridgeMachineryTests: XCTestCase {
         let app = try productionLines("PathChanger/PathChangerApp.swift")
         XCTAssertFalse(hits([#"func clearLocation\(reconcilingConnection"#], in: app).isEmpty,
                        "the live AppState Clear is missing")
+    }
+}
+
+/// PR 12 review (BL-003, BL-005): cancellation versus helper failure, and what a
+/// cancelled set_location the helper already applied reports.
+final class CancelledHelperCommandTests: XCTestCase {
+    private typealias ClientError = ManagedLocationHelperClient.ClientError
+    private let deviceID = "00008130-0011223344556677"
+
+    func testAReadOrWriteFailingAfterTheCallerCancelledIsACancellation() {
+        XCTAssertTrue(ClientError.failure(.readFailed(EBADF), cancelled: true) is CancellationError)
+        XCTAssertTrue(ClientError.failure(.writeFailed(EPIPE), cancelled: true) is CancellationError)
+        guard case .readFailed(EBADF)? = ClientError.failure(.readFailed(EBADF), cancelled: false) as? ClientError else {
+            return XCTFail("an uncancelled read failure stays a helper failure")
+        }
+    }
+
+    private func record(withResultFor requestID: UUID, generation: UInt64) throws -> ManagedLocationHelperRecord {
+        let json: [String: Any] = [
+            "protocol_version": 1, "helper_id": UUID().uuidString, "pid": 4242,
+            "socket_path": "/x/s", "python_path": "/x/p", "python_sha256": "a", "bridge_path": "/x/b",
+            "bridge_sha256": "b", "token_sha256": "c", "active_sessions": [],
+            "recent_results": [[
+                "cmd": "set_location",
+                "device_id_sha256": ManagedLocationHelperSession.deviceIDHash(deviceID),
+                "request_id": requestID.uuidString, "session_generation": generation,
+                "success": true, "physical_transport": "network", "requested_transport": "wifi",
+                "actual_channel": "usbmuxDirect", "endpoint_class": "direct",
+                "coordinate": ["latitude": 35.0, "longitude": 139.0], "completed_at": 1.0
+            ]]
+        ]
+        let data = try JSONSerialization.data(withJSONObject: json)
+        return try JSONDecoder().decode(ManagedLocationHelperRecord.self, from: data)
+    }
+
+    func testACancelledSetLocationReportsWhatTheHelperRecorded() async throws {
+        let requestID = UUID()
+        let journal = try record(withResultFor: requestID, generation: 7)
+        let reads = ReadCounter()
+        let lookup = Task {
+            withUnsafeCurrentTask { $0?.cancel() }  // the caller is cancelled (Stop)
+            return await CancelledCommandReconciliation.recordedResponse(
+                deviceID: deviceID, requestID: requestID, generation: 7,
+                // A read in the cancelled caller's task fails, as the real socket read does.
+                readRecord: { Task.isCancelled ? nil : (await reads.next() < 2 ? nil : journal) },
+                sleep: { _ in }
+            )
+        }
+        let response = await lookup.value
+        XCTAssertEqual(response?.success, true, "the helper applied it; the app must say so")
+        XCTAssertEqual(response?.request_id, requestID)
+        let count = await reads.count
+        XCTAssertEqual(count, 3, "read until the helper's record shows the result")
+    }
+
+    func testNothingRecordedInTimeLeavesTheCancellation() async {
+        let reads = ReadCounter()
+        let response = await CancelledCommandReconciliation.recordedResponse(
+            deviceID: deviceID, requestID: UUID(), generation: 7,
+            readRecord: { _ = await reads.next(); return nil },
+            sleep: { _ in }
+        )
+        XCTAssertNil(response)
+        let count = await reads.count
+        XCTAssertEqual(count, CancelledCommandReconciliation.attempts, "bounded")
+    }
+
+    /// PR 12 review round 2 (cubic 4977131377, CodeRabbit 4977159560): a read can stall for the
+    /// helper client's ping timeout (5 s), and ten of them held the command slot for about 50 s.
+    /// One deadline bounds the whole reconciliation, a stalled read included.
+    func testAStalledRecordReadIsCutByOneDeadlineForTheWholeReconciliation() async {
+        let reads = ReadCounter()
+        let start = ProcessInfo.processInfo.systemUptime
+        let response = await CancelledCommandReconciliation.recordedResponse(
+            deviceID: deviceID, requestID: UUID(), generation: 7,
+            readRecord: {
+                _ = await reads.next()
+                try? await Task.sleep(nanoseconds: 2_000_000_000)  // the helper accepts but does not answer
+                return nil
+            },
+            sleep: { _ in }
+        )
+        let elapsed = ProcessInfo.processInfo.systemUptime - start
+        XCTAssertNil(response)
+        XCTAssertLessThan(elapsed, 3, "the reconciliation is bounded as a whole, not per read")
+    }
+
+    /// PR 12 review round 2 (CodeRabbit 4977159574): a cancelled set_location the helper recorded
+    /// returns to its cancelled caller, and the refresh's ping in that task was cancelled at once,
+    /// discarding the healthy helper. The confirmation runs outside the caller's cancellation.
+    func testTheConfirmationDoesNotInheritTheCallersCancellation() async throws {
+        let acknowledgement = try XCTUnwrap(LocationProviderAcknowledgement(
+            requestID: UUID(), sessionGeneration: 7, physicalTransport: .wifi,
+            channel: .nativeRSD, endpointClass: .remoteServiceDiscovery
+        ))
+        let confirmation = Task { @MainActor () -> Result<LocationProviderAcknowledgement, Error> in
+            withUnsafeCurrentTask { $0?.cancel() }  // the caller is cancelled (Stop)
+            do {
+                return .success(try await PersistentLocationBridge.confirmingAfterAcknowledgement(acknowledgement) {
+                    // The refresh's ping fails at once in a cancelled task, as the real socket does.
+                    try Task.checkCancellation()
+                })
+            } catch {
+                return .failure(error)
+            }
+        }
+        guard case .success(let returned) = await confirmation.value else {
+            return XCTFail("the confirmation saw the caller's cancellation")
+        }
+        XCTAssertEqual(returned, acknowledgement)
+    }
+
+    /// PR 12 review round 3 (CodeRabbit 4979642646): a Stop while the last record read of a
+    /// timed-out command finishes normally, without the result, is the cancellation. It must
+    /// not fall through to the failure that discards the healthy helper.
+    func testAStopDuringTheLastRecordReadOfATimedOutCommandIsTheCancellation() async {
+        let reads = ReadCounter()
+        let outcome = await Task { @MainActor in
+            await TimedOutCommandReconciliation.reconcile(read: {
+                if await reads.next() == TimedOutCommandReconciliation.attempts - 1 {
+                    withUnsafeCurrentTask { $0?.cancel() }  // Stop; the read itself returns normally
+                }
+                return nil
+            }, sleep: { _ in })
+        }.value
+        guard case .cancelled = outcome else {
+            return XCTFail("a Stop during the last read must keep the helper, got \(outcome)")
+        }
+        let count = await reads.count
+        XCTAssertEqual(count, TimedOutCommandReconciliation.attempts)
+    }
+
+    func testATimedOutCommandWithNothingRecordedAndNoStopStillFails() async {
+        let reads = ReadCounter()
+        let outcome = await Task { @MainActor in
+            await TimedOutCommandReconciliation.reconcile(read: {
+                _ = await reads.next()
+                return nil
+            }, sleep: { _ in })
+        }.value
+        guard case .failed = outcome else {
+            return XCTFail("nothing recorded and no Stop is a failed reconciliation, got \(outcome)")
+        }
+        let count = await reads.count
+        XCTAssertEqual(count, TimedOutCommandReconciliation.attempts, "bounded")
+    }
+}
+
+private actor ReadCounter {
+    private(set) var count = 0
+    func next() -> Int {
+        defer { count += 1 }
+        return count
     }
 }
 

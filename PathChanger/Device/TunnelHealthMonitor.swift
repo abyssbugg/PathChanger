@@ -167,7 +167,7 @@ class TunnelHealthMonitor: ObservableObject {
     /// TCP handshake; re-probing it on every 2 s check is needless descriptor churn
     /// across long sessions. Successes are cadence-bounded; failures keep probing every
     /// check so a dead endpoint still crosses the failure threshold at full speed.
-    private var lastSuccessfulEndpointProbeAt: Date?
+    private var lastSuccessfulEndpointProbeAt: ContinuousClock.Instant? // AUDIT-12: monotonic
     private let endpointProbeSuccessInterval: TimeInterval = 5.0
 
     /// Endpoint prober used by the health check when tunnel info carries a usable RSD
@@ -290,7 +290,7 @@ class TunnelHealthMonitor: ObservableObject {
         }
 
         if let lastSuccess = lastSuccessfulEndpointProbeAt,
-           Date().timeIntervalSince(lastSuccess) < endpointProbeSuccessInterval {
+           lastSuccess.duration(to: .now) < .seconds(endpointProbeSuccessInterval) {
             return true
         }
 
@@ -301,7 +301,7 @@ class TunnelHealthMonitor: ObservableObject {
         )
 
         if reachable {
-            lastSuccessfulEndpointProbeAt = Date()
+            lastSuccessfulEndpointProbeAt = ContinuousClock.now
         } else {
             lastSuccessfulEndpointProbeAt = nil
             Logger.debug(
