@@ -340,3 +340,304 @@ final class EngineUnwindBeforeMoveTests: XCTestCase {
         await state.stopSimulation()
     }
 }
+
+/// BL-012 / AUDIT-10: stale async completions (tunnel Stop close, Retry Disconnect,
+/// rapid device selection) never clobber newer sessions, disengageJoystick never corrupts
+/// non-joystick movement, and both disengage and session loss cancel in-flight joystickStartTask.
+@MainActor
+final class Audit10AsyncGenerationGuardTests: XCTestCase {
+    private let deviceID = "00008130-0011223344556677"
+    private let otherDeviceID = "00008130-1111111111111111"
+    private let pointA = LocationCoordinate(latitude: 35.6762, longitude: 139.6503)
+    private let pointB = LocationCoordinate(latitude: 35.6895, longitude: 139.6917)
+
+    private var phoneA: Device {
+        Device(id: deviceID, displayName: "iPhone A", connectionType: .wifi,
+               productType: "iPhone17,1", productVersion: "18.2", deviceName: "iPhone A")
+    }
+
+    private var phoneB: Device {
+        Device(id: otherDeviceID, displayName: "iPhone B", connectionType: .wifi,
+               productType: "iPhone17,1", productVersion: "18.2", deviceName: "iPhone B")
+    }
+
+    private final class SuspendedStopQuitController: TunnelQuitControlling {
+        var pendingStopTask: Task<Bool, Never>?
+        var retryEntered: (() -> Void)?
+        var retryContinuation: CheckedContinuation<StopDisconnectStatus?, Never>?
+        var stopDisconnectOutcome: StopDisconnectStatus? = .closeSentNotConfirmed(deviceIds: [])
+
+        func stopTunnelForQuit() async -> TunnelQuitStopResult { .stopped }
+        func retainTunnelForPreservedLocation() {}
+        func pendingHelperStop(for deviceId: String) -> Task<Bool, Never>? { pendingStopTask }
+        func resumeLocationCommands(for deviceId: String) {}
+        func retryStopDisconnectForHeldLocation() async -> StopDisconnectStatus? {
+            await withCheckedContinuation { continuation in
+                retryContinuation = continuation
+                retryEntered?()
+            }
+        }
+    }
+
+    private final class CancellableProbeSessionSource: ManagedLocationSessionSource {
+        let adoptedHelperID: UUID? = UUID()
+        let adoptedHelperSessions: [ManagedLocationHelperSession]
+        var hasRecordedHeldSessions: Bool { true }
+        var isHelperRunning: Bool { true }
+        var probeEntered: ((String) -> Void)?
+        var cancelledDevices: Set<String> = []
+        private var continuations: [String: CheckedContinuation<HelperConnectionStatus, Never>] = [:]
+
+        init(deviceID: String) {
+            adoptedHelperSessions = [ManagedLocationHelperSession(
+                deviceIDSHA256: ManagedLocationHelperSession.deviceIDHash(deviceID),
+                requestID: UUID().uuidString,
+                sessionGeneration: 1,
+                physicalTransport: "Network",
+                actualChannel: "networkLockdown",
+                endpointClass: "direct",
+                coordinate: ManagedLocationHelperCoordinate(latitude: 35.6762, longitude: 139.6503),
+                acknowledgedAt: 1_789_000_000
+            )]
+        }
+
+        func deviceConnectionStatus(_ deviceId: String, transport: LocationTransport) async -> HelperConnectionStatus {
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    continuations[deviceId] = continuation
+                    probeEntered?(deviceId)
+                }
+            } onCancel: {
+                Task { @MainActor [weak self] in
+                    self?.cancelledDevices.insert(deviceId)
+                    self?.continuations.removeValue(forKey: deviceId)?.resume(returning: .notConnected("cancelled"))
+                }
+            }
+        }
+
+        func finishProbe(for deviceId: String, status: HelperConnectionStatus = .notConnected("done")) {
+            continuations.removeValue(forKey: deviceId)?.resume(returning: status)
+        }
+
+        func start() async throws {}
+        func refreshAdoptedHelperSessions() async throws {}
+        func shutdownHelper() async throws {}
+        func clearLocationOverDeviceConnection(_ deviceId: String, transport: LocationTransport, sessionGeneration: UInt64?) async throws {}
+        func disconnectDevice(_ deviceId: String, transport: LocationTransport) async -> Bool { true }
+    }
+
+    private func waitFor(_ condition: @MainActor () async -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(5)
+        while !(await condition()) {
+            guard Date() < deadline else { XCTFail("timed out"); throw CancellationError() }
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+    }
+
+    private func makeState(
+        injector: FakeLocationInjector,
+        quitController: (any TunnelQuitControlling)? = nil,
+        managedSource: (any ManagedLocationSessionSource)? = nil
+    ) -> AppState {
+        let state = AppState(
+            startBackgroundServices: false,
+            locationInjector: injector,
+            managedLocationSessionSource: managedSource,
+            tunnelQuitController: quitController,
+            routeDelay: { _ in }
+        )
+        state.selectedDevice = phoneA
+        state.isTunneldRunning = true
+        return state
+    }
+
+    private func seedHeldSession(_ state: AppState, generation: UInt64 = 1) throws -> LocationSessionIdentity {
+        let session = LocationSessionIdentity(
+            stableDeviceID: deviceID, transport: .wifi, endpointClass: .direct, generation: generation
+        )
+        state.locationSessionCoordinator.select(pointA, mode: .teleport)
+        state.locationSessionCoordinator.connectionReady(session)
+        let req = try state.locationSessionCoordinator.beginApplication()
+        XCTAssertNil(state.locationSessionCoordinator.accept(LocationInjectionReceipt.accepted(
+            request: req, endpointClass: .direct,
+            session: LocationBridgeSession(sessionID: UUID(), generation: generation),
+            outcome: .applied, completedAt: Date(timeIntervalSince1970: 1_789_000_000)
+        )))
+        state.simulation.currentLocation = pointA
+        return session
+    }
+
+    func testLateTunnelStopCloseDoesNotClobberNewerSession() async throws {
+        let fake = FakeLocationInjector()
+        let quitController = SuspendedStopQuitController()
+        var resumeStopClose: CheckedContinuation<Bool, Never>?
+        quitController.pendingStopTask = Task<Bool, Never> {
+            await withCheckedContinuation { resumeStopClose = $0 }
+        }
+        let state = makeState(injector: fake, quitController: quitController)
+        _ = try seedHeldSession(state, generation: 1)
+
+        // User stops tunnel; helper close confirmation is still suspended.
+        state.device.onLocationSessionLoss?(.tunnelStoppedByUser)
+        try await waitFor { resumeStopClose != nil }
+
+        // User explicitly reconnects & applies a new location before the old close completes.
+        let newerSession = LocationSessionIdentity(
+            stableDeviceID: deviceID, transport: .wifi, endpointClass: .direct, generation: 2
+        )
+        state.locationSessionCoordinator.connectionReady(newerSession)
+        state.activeMode = .teleport
+        state.stageLocation(pointB, for: .teleport)
+        let move = Task { await state.startSimulation() }
+        await fake.waitUntilApplicationPending()
+        await fake.releaseNextApplication(session: newerSession)
+        await move.value
+        XCTAssertTrue(state.locationSessionCoordinator.state.application.isActive)
+        XCTAssertEqual(state.currentLocation, pointB)
+
+        // Now the old Stop's close confirmation arrives late.
+        resumeStopClose?.resume(returning: true)
+        for _ in 0..<20 { try? await Task.sleep(nanoseconds: 2_000_000) }
+
+        XCTAssertTrue(state.locationSessionCoordinator.state.application.isActive,
+                      "late Stop close confirmation clobbered the newer active session")
+        XCTAssertEqual(state.currentLocation, pointB,
+                       "late Stop close confirmation cleared the newer location")
+    }
+
+    func testLateRetryStopDisconnectDoesNotClobberNewerSession() async throws {
+        let fake = FakeLocationInjector()
+        let quitController = SuspendedStopQuitController()
+        var entered = false
+        quitController.retryEntered = { entered = true }
+        let state = makeState(injector: fake, quitController: quitController)
+        _ = try seedHeldSession(state, generation: 1)
+
+        let retry = Task { await state.retryStopDisconnect() }
+        try await waitFor { entered }
+
+        // User applies a fresh location while retryStopDisconnect is in flight.
+        let newerSession = LocationSessionIdentity(
+            stableDeviceID: deviceID, transport: .wifi, endpointClass: .direct, generation: 2
+        )
+        state.locationSessionCoordinator.connectionReady(newerSession)
+        state.activeMode = .teleport
+        state.stageLocation(pointB, for: .teleport)
+        let move = Task { await state.startSimulation() }
+        await fake.waitUntilApplicationPending()
+        await fake.releaseNextApplication(session: newerSession)
+        await move.value
+        XCTAssertTrue(state.locationSessionCoordinator.state.application.isActive)
+
+        // Late Retry Disconnect returns confirmed close.
+        quitController.retryContinuation?.resume(returning: .confirmed(deviceIds: [deviceID]))
+        await retry.value
+
+        XCTAssertTrue(state.locationSessionCoordinator.state.application.isActive,
+                      "late retryStopDisconnect completion clobbered the newer active session")
+        XCTAssertEqual(state.currentLocation, pointB,
+                       "late retryStopDisconnect completion cleared the newer location")
+    }
+
+    func testDisengageJoystickDoesNotClobberActiveMultiSpotRoute() async throws {
+        let fake = FakeLocationInjector()
+        let state = makeState(injector: fake)
+        let session = LocationSessionIdentity(
+            stableDeviceID: deviceID, transport: .wifi, endpointClass: .direct, generation: 1
+        )
+        state.locationSessionCoordinator.connectionReady(session)
+        state.activeMode = .multiSpot
+        state.multiSpotWaypoints = [
+            RouteWaypoint(coordinate: pointA, name: "A"),
+            RouteWaypoint(coordinate: pointB, name: "B")
+        ]
+        state.targetLocation = pointA
+
+        let run = Task { await state.startSimulation() }
+        await fake.waitUntilApplicationPending()
+        await fake.releaseNextApplication(session: session)
+        await fake.waitUntilApplicationPending()
+        XCTAssertEqual(state.locationSessionCoordinator.state.movement, .moving(.multiSpot))
+        XCTAssertTrue(state.isSimulating)
+
+        // Stray disengageJoystick while Multi-Spot owns movement must not stop or cancel the route.
+        state.disengageJoystick()
+        XCTAssertTrue(state.isSimulating, "disengageJoystick must not clear isSimulating during a Multi-Spot route")
+        XCTAssertEqual(state.locationSessionCoordinator.state.movement, .moving(.multiSpot),
+                       "disengageJoystick must not mark a Multi-Spot route completed")
+        if case .applying = state.locationSessionCoordinator.state.application {
+            // Expected: route's in-flight step stayed intact.
+        } else {
+            XCTFail("disengageJoystick cancelled the Multi-Spot route's pending application")
+        }
+
+        await state.stopSimulation()
+        await fake.releaseNextApplication(session: session)
+        await run.value
+    }
+
+    func testDisengageAndSessionLossCancelInFlightJoystickStartTask() async throws {
+        // Case 1: disengageJoystick cancels an in-flight joystickStartTask.
+        let fake1 = FakeLocationInjector()
+        let cancelledFlag1 = ReconnectTestFlag()
+        await fake1.setApplicationCancellationObserver {
+            Task { @MainActor in cancelledFlag1.value = true }
+        }
+        let state1 = makeState(injector: fake1)
+        let session1 = LocationSessionIdentity(
+            stableDeviceID: deviceID, transport: .wifi, endpointClass: .direct, generation: 1
+        )
+        state1.locationSessionCoordinator.connectionReady(session1)
+        state1.activeMode = .joystick
+        state1.targetLocation = pointA
+        state1.updateJoystickDirection(CGPoint(x: 0, y: 1))
+        await fake1.waitUntilApplicationPending()
+        state1.disengageJoystick()
+        try await waitFor { cancelledFlag1.value }
+        await fake1.cancelNextApplication()
+
+        // Case 2: handleLocationSessionLoss cancels an in-flight joystickStartTask.
+        let fake2 = FakeLocationInjector()
+        let cancelledFlag2 = ReconnectTestFlag()
+        await fake2.setApplicationCancellationObserver {
+            Task { @MainActor in cancelledFlag2.value = true }
+        }
+        let state2 = makeState(injector: fake2)
+        let session2 = LocationSessionIdentity(
+            stableDeviceID: deviceID, transport: .wifi, endpointClass: .direct, generation: 1
+        )
+        state2.locationSessionCoordinator.connectionReady(session2)
+        state2.activeMode = .joystick
+        state2.targetLocation = pointA
+        state2.updateJoystickDirection(CGPoint(x: 0, y: 1))
+        await fake2.waitUntilApplicationPending()
+        state2.device.onLocationSessionLoss?(.tunnelHealthLost)
+        try await waitFor { cancelledFlag2.value }
+        await fake2.cancelNextApplication()
+    }
+
+    func testRapidDeviceSelectionCancelsPriorSelectionTask() async throws {
+        let fake = FakeLocationInjector()
+        let source = CancellableProbeSessionSource(deviceID: deviceID)
+        var probedA = false
+        source.probeEntered = { id in
+            if id == self.deviceID { probedA = true }
+        }
+        let state = makeState(injector: fake, managedSource: source)
+        state.device.availableDevices = [phoneA, phoneB]
+
+        state.device.selectDevice(phoneA)
+        try await waitFor { probedA }
+
+        // Rapidly switch to phoneB before phoneA's restore probe finishes.
+        state.device.selectDevice(phoneB)
+        try await waitFor { source.cancelledDevices.contains(self.deviceID) }
+        source.finishProbe(for: otherDeviceID)
+        try await waitFor {
+            if case .ready(let identity) = state.locationSessionCoordinator.state.connection {
+                return identity.stableDeviceID == self.otherDeviceID
+            }
+            return false
+        }
+    }
+}
