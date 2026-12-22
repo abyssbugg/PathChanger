@@ -724,4 +724,134 @@ final class GPXParserSafetyTests: XCTestCase {
         XCTAssertEqual(GPXParser.maximumTextLength, 65_536)
         XCTAssertEqual(GPXParser.maximumElementDepth, 256)
     }
+
+    func testParseFileURLPreservesMetadataNameAndFallsBackToFilenameWhenAbsent() throws {
+        let withName = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <gpx version="1.1">
+          <metadata><name>Shibuya Morning Run</name></metadata>
+          <trk><trkseg><trkpt lat="35.65" lon="139.70"></trkpt><trkpt lat="35.66" lon="139.71"></trkpt></trkseg></trk>
+        </gpx>
+        """
+        let namedURL = try temporaryGPXFile(withName)
+        defer { try? FileManager.default.removeItem(at: namedURL) }
+        XCTAssertEqual(try GPXParser().parse(fileURL: namedURL).name, "Shibuya Morning Run")
+
+        let unnamedURL = try temporaryGPXFile(gpxTrack([("35.65", "139.70"), ("35.66", "139.71")]))
+        defer { try? FileManager.default.removeItem(at: unnamedURL) }
+        XCTAssertEqual(
+            try GPXParser().parse(fileURL: unnamedURL).name,
+            unnamedURL.deletingPathExtension().lastPathComponent
+        )
+    }
+
+    func testGPXFileTotalDistanceMatchesGeoSingleSourceOfTruth() throws {
+        let gpx = try GPXParser().parse(string: gpxTrack([("35.6762", "139.6503"), ("35.6862", "139.6603")]))
+        XCTAssertEqual(gpx.totalDistance, Geo.totalDistance(of: gpx.allCoordinates), accuracy: 1e-9)
+    }
+
+    func testGPXWriterOmitsNonFiniteAndOutOfBoundsCoordinatesAndElevations() throws {
+        let valid = LocationCoordinate(latitude: 35.6762, longitude: 139.6503)
+        let badCoords = [
+            valid,
+            LocationCoordinate(latitude: .nan, longitude: 139.6503),
+            LocationCoordinate(latitude: .infinity, longitude: 139.6503),
+            LocationCoordinate(latitude: 95.0, longitude: 139.6503)
+        ]
+        let xml = GPXWriter.createGPX(from: badCoords, name: "Filtered")
+        let parsed = try GPXParser().parse(string: xml)
+        XCTAssertEqual(parsed.allCoordinates, [valid])
+
+        let gpxFile = GPXFile(
+            name: "Mixed",
+            waypoints: [
+                GPXWaypoint(coordinate: valid, name: "OK", elevation: .nan),
+                GPXWaypoint(coordinate: LocationCoordinate(latitude: 120, longitude: 0), name: "Bad")
+            ],
+            tracks: [GPXTrack(segments: [GPXTrackSegment(points: [
+                GPXTrackPoint(coordinate: valid, elevation: .infinity),
+                GPXTrackPoint(coordinate: LocationCoordinate(latitude: .nan, longitude: 0))
+            ])])],
+            routes: [GPXRoute(points: [
+                GPXRoutePoint(coordinate: valid),
+                GPXRoutePoint(coordinate: LocationCoordinate(latitude: 0, longitude: -200))
+            ])]
+        )
+        let fileXML = GPXWriter.createGPX(from: gpxFile)
+        XCTAssertFalse(fileXML.contains("nan"))
+        XCTAssertFalse(fileXML.contains("inf"))
+        let reparsed = try GPXParser().parse(string: fileXML)
+        XCTAssertEqual(reparsed.waypoints.count, 1)
+        XCTAssertNil(reparsed.waypoints.first?.elevation)
+        XCTAssertEqual(reparsed.allCoordinates, [valid, valid])
+    }
+
+    @MainActor
+    func testAppSettingsClampsInMemoryOnInitAndAssignment() {
+        let suiteName = "com.pathchanger.tests.bl019.appsettings"
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            return XCTFail("Failed to allocate throwaway UserDefaults suite")
+        }
+        defaults.removePersistentDomain(forName: suiteName)
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            let plist = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Library/Preferences/\(suiteName).plist")
+            try? FileManager.default.removeItem(at: plist)
+        }
+
+        defaults.set(999.0, forKey: "commandTimeout")
+        defaults.set(999, forKey: "rateLimitCapacity")
+        defaults.set(999.0, forKey: "rateLimitRefillRate")
+
+        let settings = AppSettings(defaults: defaults)
+        XCTAssertEqual(settings.commandTimeout, AppConstants.Timeout.commandTimeoutMax)
+        XCTAssertEqual(settings.rateLimitCapacity, AppConstants.RateLimiting.maxCapacity)
+        XCTAssertEqual(settings.rateLimitRefillRate, AppConstants.RateLimiting.maxRefillRate)
+
+        settings.commandTimeout = -50
+        XCTAssertEqual(settings.commandTimeout, AppConstants.Timeout.commandTimeoutMin)
+        settings.commandTimeout = .nan
+        XCTAssertEqual(settings.commandTimeout, AppConstants.Timeout.defaultCommandTimeout)
+
+        settings.rateLimitCapacity = -10
+        XCTAssertEqual(settings.rateLimitCapacity, AppConstants.RateLimiting.minCapacity)
+        settings.rateLimitRefillRate = .infinity
+        XCTAssertEqual(settings.rateLimitRefillRate, AppConstants.RateLimiting.tokenRefillRate)
+    }
+
+    @MainActor
+    func testLocationFavoritesRejectsAndFiltersInvalidCoordinates() throws {
+        let suiteName = "com.pathchanger.tests.bl019.favorites"
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            return XCTFail("Failed to allocate throwaway UserDefaults suite")
+        }
+        defaults.removePersistentDomain(forName: suiteName)
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            let plist = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Library/Preferences/\(suiteName).plist")
+            try? FileManager.default.removeItem(at: plist)
+        }
+
+        let valid = LocationCoordinate(latitude: 35.6762, longitude: 139.6503)
+        let invalid = LocationCoordinate(latitude: 99.0, longitude: 139.6503)
+        let stored = [FavoriteLocation(name: "Good", coordinate: valid), FavoriteLocation(name: "Bad", coordinate: invalid)]
+        defaults.set(try JSONEncoder().encode(stored), forKey: "PathChanger.Favorites")
+
+        let manager = LocationFavoritesManager(defaults: defaults)
+        XCTAssertEqual(manager.favorites.map(\.name), ["Good"], "loadFavorites must drop invalid persisted coordinates")
+
+        manager.addFavorite(name: "Invalid", coordinate: invalid)
+        manager.recordRecent(name: "Invalid", coordinate: invalid)
+        XCTAssertEqual(manager.favorites.count, 1)
+        XCTAssertTrue(manager.recents.isEmpty)
+
+        let badImport = try JSONEncoder().encode([
+            FavoriteLocation(name: "ValidNew", coordinate: LocationCoordinate(latitude: 37.33, longitude: -122.01)),
+            FavoriteLocation(name: "Corrupt", coordinate: LocationCoordinate(latitude: -95.0, longitude: 0))
+        ])
+        XCTAssertThrowsError(try manager.importFavorites(from: badImport), "importFavorites must reject invalid coordinates atomically")
+        XCTAssertEqual(manager.favorites.count, 1, "failed import must not partially mutate favorites")
+    }
 }

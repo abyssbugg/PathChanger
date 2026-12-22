@@ -28,13 +28,17 @@ class AppSettings: ObservableObject {
         }
     }
 
-    private let defaults = AppPreferences.store
+    private let defaults: UserDefaults
 
-    // MARK: - Timeout Settings (SEC-02 Fix)
+    // MARK: - Timeout Settings (SEC-02 / BL-019 Fix)
 
     @Published var commandTimeout: Double {
         didSet {
-            let clamped = min(max(commandTimeout, AppConstants.Timeout.commandTimeoutMin), AppConstants.Timeout.commandTimeoutMax)
+            let clamped = Self.clampCommandTimeout(commandTimeout)
+            if commandTimeout != clamped {
+                commandTimeout = clamped
+                return
+            }
             defaults.set(clamped, forKey: "commandTimeout")
         }
     }
@@ -43,30 +47,59 @@ class AppSettings: ObservableObject {
 
     @Published var rateLimitCapacity: Int {
         didSet {
-            let clamped = min(max(rateLimitCapacity, AppConstants.RateLimiting.minCapacity), AppConstants.RateLimiting.maxCapacity)
+            let clamped = Self.clampRateLimitCapacity(rateLimitCapacity)
+            if rateLimitCapacity != clamped {
+                rateLimitCapacity = clamped
+                return
+            }
             defaults.set(clamped, forKey: "rateLimitCapacity")
         }
     }
 
     @Published var rateLimitRefillRate: Double {
         didSet {
-            let clamped = min(max(rateLimitRefillRate, AppConstants.RateLimiting.minRefillRate), AppConstants.RateLimiting.maxRefillRate)
+            let clamped = Self.clampRateLimitRefillRate(rateLimitRefillRate)
+            if rateLimitRefillRate != clamped {
+                rateLimitRefillRate = clamped
+                return
+            }
             defaults.set(clamped, forKey: "rateLimitRefillRate")
         }
     }
 
     // MARK: - Initialization
 
-    private init() {
+    init(defaults: UserDefaults = AppPreferences.store) {
+        self.defaults = defaults
         Self.removeLegacyLocationSemantics(from: defaults)
         let savedCommandTimeout = defaults.double(forKey: "commandTimeout")
-        self.commandTimeout = savedCommandTimeout > 0 ? savedCommandTimeout : AppConstants.Timeout.defaultCommandTimeout
+        self.commandTimeout = savedCommandTimeout > 0
+            ? Self.clampCommandTimeout(savedCommandTimeout)
+            : AppConstants.Timeout.defaultCommandTimeout
 
         let savedRateLimitCapacity = defaults.integer(forKey: "rateLimitCapacity")
-        self.rateLimitCapacity = savedRateLimitCapacity > 0 ? savedRateLimitCapacity : AppConstants.RateLimiting.tokenBucketCapacity
+        self.rateLimitCapacity = savedRateLimitCapacity > 0
+            ? Self.clampRateLimitCapacity(savedRateLimitCapacity)
+            : AppConstants.RateLimiting.tokenBucketCapacity
 
         let savedRateLimitRefillRate = defaults.double(forKey: "rateLimitRefillRate")
-        self.rateLimitRefillRate = savedRateLimitRefillRate > 0 ? savedRateLimitRefillRate : AppConstants.RateLimiting.tokenRefillRate
+        self.rateLimitRefillRate = savedRateLimitRefillRate > 0
+            ? Self.clampRateLimitRefillRate(savedRateLimitRefillRate)
+            : AppConstants.RateLimiting.tokenRefillRate
+    }
+
+    private static func clampCommandTimeout(_ value: Double) -> Double {
+        guard value.isFinite else { return AppConstants.Timeout.defaultCommandTimeout }
+        return min(max(value, AppConstants.Timeout.commandTimeoutMin), AppConstants.Timeout.commandTimeoutMax)
+    }
+
+    private static func clampRateLimitCapacity(_ value: Int) -> Int {
+        min(max(value, AppConstants.RateLimiting.minCapacity), AppConstants.RateLimiting.maxCapacity)
+    }
+
+    private static func clampRateLimitRefillRate(_ value: Double) -> Double {
+        guard value.isFinite else { return AppConstants.RateLimiting.tokenRefillRate }
+        return min(max(value, AppConstants.RateLimiting.minRefillRate), AppConstants.RateLimiting.maxRefillRate)
     }
 
     // MARK: - Reset to Defaults

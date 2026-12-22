@@ -54,6 +54,7 @@ class LocationFavoritesManager: ObservableObject {
     }
 
     func recordRecent(name: String, coordinate: LocationCoordinate) {
+        guard coordinate.isValid else { return }
         recents.removeAll { $0.coordinate == coordinate }
         recents.insert(FavoriteLocation(name: name, coordinate: coordinate), at: 0)
         if recents.count > maxRecents {
@@ -66,6 +67,7 @@ class LocationFavoritesManager: ObservableObject {
 
     /// Add a new favorite location
     func addFavorite(name: String, coordinate: LocationCoordinate) {
+        guard coordinate.isValid else { return }
         guard favorites.count < maxFavorites else {
             Logger.debug("Maximum favorites limit reached (\(maxFavorites))", category: .general)
             return
@@ -85,6 +87,7 @@ class LocationFavoritesManager: ObservableObject {
 
     /// Saved places stay after unstarring, matching the mock Places list.
     func rememberPlace(name: String, coordinate: LocationCoordinate) {
+        guard coordinate.isValid else { return }
         if places.contains(where: { $0.coordinate == coordinate }) { return }
         places.insert(FavoriteLocation(name: name, coordinate: coordinate), at: 0)
         if places.count > maxFavorites {
@@ -178,7 +181,8 @@ class LocationFavoritesManager: ObservableObject {
         guard let data = defaults.data(forKey: storageKey) else { return }
 
         do {
-            favorites = try JSONDecoder().decode([FavoriteLocation].self, from: data)
+            let decoded = try JSONDecoder().decode([FavoriteLocation].self, from: data)
+            favorites = decoded.filter(\.coordinate.isValid)
         } catch {
             Logger.error("Failed to load favorites: \(error.localizedDescription)", category: .general)
         }
@@ -196,7 +200,8 @@ class LocationFavoritesManager: ObservableObject {
     @discardableResult
     private func loadPlaces() -> Bool {
         guard let data = defaults.data(forKey: placesKey) else { return false }
-        places = (try? JSONDecoder().decode([FavoriteLocation].self, from: data)) ?? []
+        let decoded = (try? JSONDecoder().decode([FavoriteLocation].self, from: data)) ?? []
+        places = decoded.filter(\.coordinate.isValid)
         return true
     }
 
@@ -208,7 +213,8 @@ class LocationFavoritesManager: ObservableObject {
 
     private func loadRecents() {
         guard let data = defaults.data(forKey: recentsKey) else { return }
-        recents = (try? JSONDecoder().decode([FavoriteLocation].self, from: data)) ?? []
+        let decoded = (try? JSONDecoder().decode([FavoriteLocation].self, from: data)) ?? []
+        recents = decoded.filter(\.coordinate.isValid)
     }
 
     private func saveRecents() {
@@ -222,9 +228,12 @@ class LocationFavoritesManager: ObservableObject {
         try? JSONEncoder().encode(favorites)
     }
 
-    /// Import favorites from JSON
+    /// Import favorites from JSON (atomic: refuses any entry with invalid coordinates — BL-019).
     func importFavorites(from data: Data) throws {
         let imported = try JSONDecoder().decode([FavoriteLocation].self, from: data)
+        for location in imported {
+            try location.coordinate.validated()
+        }
 
         // Merge with existing, avoiding duplicates
         for location in imported {
