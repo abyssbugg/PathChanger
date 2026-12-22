@@ -472,11 +472,7 @@ struct DiagnosticsSheet: View {
                 .buttonStyle(.plain)
                 .keyboardShortcut(.escape)
                 .disabled(isAnyInstallActive)
-                .help(
-                    isAnyInstallActive
-                        ? "Wait for the managed runtime rebuild to finish before closing Diagnostics"
-                        : L10n.Accessibility.closeDiagnostics
-                )
+                .help(L10n.Accessibility.closeDiagnostics)
                 .accessibilityLabel(L10n.Accessibility.closeDiagnostics)
             }
             .padding(.horizontal)
