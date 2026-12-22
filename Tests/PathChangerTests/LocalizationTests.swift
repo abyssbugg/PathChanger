@@ -619,21 +619,14 @@ final class Audit18ForgetPauseAndSingletonGuardTests: XCTestCase {
         )
     }
 
-    func testAppStateWithoutBackgroundServicesDoesNotOverwriteGlobalSingletonClosures() {
-        let previousProvider = PersistentLocationBridge.shared.connectTransportProvider
+    func testAppStateWithoutBackgroundServicesDoesNotOverwriteGlobalTunnelClosures() {
         let previousReplaced = TunneldManager.shared.onHelperConnectionReplaced
         let previousCandidates = TunneldManager.shared.candidateDeviceIDs
         defer {
-            PersistentLocationBridge.shared.connectTransportProvider = previousProvider
             TunneldManager.shared.onHelperConnectionReplaced = previousReplaced
             TunneldManager.shared.candidateDeviceIDs = previousCandidates
         }
 
-        var sentinelCalled = false
-        PersistentLocationBridge.shared.connectTransportProvider = { _ in
-            sentinelCalled = true
-            return .usb
-        }
         var replacedCalled = false
         TunneldManager.shared.onHelperConnectionReplaced = { _ in
             replacedCalled = true
@@ -641,17 +634,12 @@ final class Audit18ForgetPauseAndSingletonGuardTests: XCTestCase {
         TunneldManager.shared.candidateDeviceIDs = { ["sentinel-udid"] }
 
         _ = AppState(startBackgroundServices: false, locationInjector: FakeLocationInjector())
+        _ = AppState(startBackgroundServices: false, locationInjector: ScriptedLocationInjector())
 
-        let probeDevice = Device(
-            id: udid, displayName: "Probe", connectionType: .usb,
-            productType: "iPhone17,1", productVersion: "18.2", deviceName: "Probe"
-        )
-        _ = PersistentLocationBridge.shared.connectTransportProvider?(probeDevice)
         TunneldManager.shared.onHelperConnectionReplaced?(udid)
         let candidates = TunneldManager.shared.candidateDeviceIDs()
 
-        XCTAssertTrue(sentinelCalled, "AppState(startBackgroundServices: false) must not overwrite PersistentLocationBridge.shared.connectTransportProvider")
-        XCTAssertTrue(replacedCalled, "AppState(startBackgroundServices: false) must not overwrite TunneldManager.shared.onHelperConnectionReplaced")
-        XCTAssertEqual(candidates, ["sentinel-udid"], "AppState(startBackgroundServices: false) must not overwrite TunneldManager.shared.candidateDeviceIDs")
+        XCTAssertTrue(replacedCalled, "Non-background AppState must not overwrite TunneldManager.shared.onHelperConnectionReplaced")
+        XCTAssertEqual(candidates, ["sentinel-udid"], "Non-background AppState must not overwrite TunneldManager.shared.candidateDeviceIDs")
     }
 }

@@ -1049,7 +1049,7 @@ final class HelperConnectTransportTests: XCTestCase {
         // The bridge has no DeviceManager; the composition root wires the hint in.
         let deviceManager = TransportScriptedDeviceManager()
         let usbRow = Device(id: id, displayName: "iPhone", connectionType: .usb)
-        withExtendedLifetime(AppState(startBackgroundServices: false, deviceManager: deviceManager)) {
+        withExtendedLifetime(AppState(startBackgroundServices: false, wireSharedServiceCallbacks: true, deviceManager: deviceManager)) {
             XCTAssertEqual(PersistentLocationBridge.shared.connectTransport(for: usbRow), .wifi,
                            "Wi-Fi mode: not the row's .usb")
             deviceManager.connectionMode = .usb

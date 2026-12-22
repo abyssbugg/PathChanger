@@ -971,6 +971,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
 
     init(
         startBackgroundServices: Bool = true,
+        wireSharedServiceCallbacks: Bool? = nil,
         locationInjector: (any LocationInjecting)? = nil,
         managedLocationSessionSource: (any ManagedLocationSessionSource)? = nil,
         deviceManager: DeviceManager? = nil,
@@ -1169,8 +1170,12 @@ class AppState: ObservableObject, LocationTerminationHandling {
         self.firstRunGuidance = firstRunGuidance
         self.showOnboarding = firstRunGuidance.presentsOnboarding
 
+        wireSharedServiceCallbacksIfRequested(
+            wireSharedServiceCallbacks,
+            effectiveBackgroundServices: effectiveBackgroundServices,
+            ddiDeviceManager: resolvedDDIDeviceManager
+        )
         guard effectiveBackgroundServices || usesScriptedInjector else { return }
-        if effectiveBackgroundServices { wireSharedServiceCallbacks(ddiDeviceManager: resolvedDDIDeviceManager) }
 
         if !usesScriptedInjector {
             bridgeEventTask = Task { [weak self, locationBridge] in
@@ -4246,8 +4251,13 @@ extension AppState {
         locationSessionCoordinator.connectionUnavailable()
     }
 
-    /// Only the background-owning app wires global singleton callbacks (BL-021 / AUDIT-18).
-    private func wireSharedServiceCallbacks(ddiDeviceManager: DeviceManager) {
+    /// Only the background-owning app (or a test opting in) wires global singleton callbacks (BL-021 / AUDIT-18).
+    private func wireSharedServiceCallbacksIfRequested(
+        _ explicit: Bool?,
+        effectiveBackgroundServices: Bool,
+        ddiDeviceManager: DeviceManager
+    ) {
+        guard explicit ?? effectiveBackgroundServices else { return }
         PersistentLocationBridge.shared.connectTransportProvider = { [weak ddiDeviceManager] device in
             ddiDeviceManager?.helperConnectTransport(for: device.id)
         }

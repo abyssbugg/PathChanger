@@ -6510,3 +6510,21 @@ final class MeasuredTransportRecordTests: XCTestCase {
             .acknowledgement(physicalTransport: .wifi).measuredTransport, .unknown)
     }
 }
+
+@MainActor
+final class AppStateSharedBridgeIsolationTests: XCTestCase {
+    func testAppStateWithoutBackgroundServicesDoesNotOverwriteSharedBridgeTransportProvider() {
+        let previous = PersistentLocationBridge.shared.connectTransportProvider
+        defer { PersistentLocationBridge.shared.connectTransportProvider = previous }
+        var sentinelCalled = false
+        PersistentLocationBridge.shared.connectTransportProvider = { _ in
+            sentinelCalled = true
+            return .usb
+        }
+        _ = AppState(startBackgroundServices: false, locationInjector: FakeLocationInjector())
+        _ = AppState(startBackgroundServices: false, locationInjector: ScriptedLocationInjector())
+        let probe = Device(id: "00008130-0011223344556677", displayName: "Probe", connectionType: .usb)
+        XCTAssertEqual(PersistentLocationBridge.shared.connectTransportProvider?(probe), .usb)
+        XCTAssertTrue(sentinelCalled, "Non-background AppState must not overwrite PersistentLocationBridge.shared.connectTransportProvider")
+    }
+}

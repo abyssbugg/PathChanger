@@ -2677,7 +2677,7 @@ final class AppStateSimulationTests: XCTestCase {
     }
 
     func testTheTunnelMatchesHeldSessionsAgainstTheDevicesAppStateKnows() {
-        let state = AppState(startBackgroundServices: false, locationInjector: ScriptedLocationInjector())
+        let state = AppState(startBackgroundServices: false, wireSharedServiceCallbacks: true, locationInjector: ScriptedLocationInjector())
         addTeardownBlock { @MainActor in TunneldManager.shared.candidateDeviceIDs = { [] } }
         let listed = Device(id: "00008130-0011223344556677", displayName: "Listed", connectionType: .wifi)
         let paired = Device(id: "00000000-0000000000000007", displayName: "Paired iOS Device", connectionType: .wifi)
