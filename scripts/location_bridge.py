@@ -2113,7 +2113,8 @@ async def _execute_validated_socket_command(
     and serializes itself on ``_ddi_mount_locks``), so device mutations and helper.json
     updates cannot interleave with another client's command for the same device.
     """
-    _retry_unrecorded_location_result(record_path, request, helper_id=helper_id)
+    if request.get("cmd") not in _COMMANDS_OUTSIDE_COMMAND_LOCK:
+        _retry_unrecorded_location_result(record_path, request, helper_id=helper_id)
     response = await process_command(connection, request)
     if isinstance(request.get("request_id"), str):
         response["request_id"] = request["request_id"]
@@ -2153,7 +2154,8 @@ async def _execute_validated_socket_command(
                 _unrecorded_location_results.pop(key, None)
             else:
                 # A failure was recorded; the earlier success still owns the device.
-                _retry_unrecorded_location_result(record_path, request, helper_id=helper_id)
+                if request.get("cmd") not in _COMMANDS_OUTSIDE_COMMAND_LOCK:
+        _retry_unrecorded_location_result(record_path, request, helper_id=helper_id)
     return response
 
 
