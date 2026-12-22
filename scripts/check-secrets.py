@@ -4,12 +4,13 @@
 Replaces the inline CircleCI grep that previously passed `--exclude-dir=Tests`, so
 committed credentials inside `Tests/` cannot evade scanning. Only explicitly
 enumerated synthetic test fixtures under `Tests/` are allowlisted; no allowlist
-entry ever applies outside `Tests/`. Never prints matched secret values.
+entry ever applies outside `Tests/`. Never prints matched secret values or absolute
+host paths.
 
 Exit codes:
   0  Clean (no unallowlisted potential secrets found)
   1  One or more unallowlisted potential secrets found
-  2  I/O, decoding, or CLI error
+  2  I/O, traversal, or CLI error (fail-closed)
 """
 
 from __future__ import annotations
@@ -61,12 +62,47 @@ def is_allowlisted_test_fixture(rel_posix: str, kind: str, value: str) -> bool:
     return (rel_posix, kind, value) in ALLOWLISTED_TEST_FIXTURES
 
 
+def _relative_label(raw_path: str | None, root_resolved: Path) -> str:
+    if not raw_path:
+        return "<root>"
+    try:
+        return Path(raw_path).resolve().relative_to(root_resolved).as_posix()
+    except ValueError:
+        return Path(raw_path).name or "<root>"
+
+
+def _scan_file(file_path: Path, rel_posix: str) -> tuple[list[tuple[str, int]], str | None]:
+    try:
+        content = file_path.read_text(encoding="utf-8", errors="surrogateescape")
+    except OSError as exc:
+        return [], f"{rel_posix}: {type(exc).__name__}"
+    hits: list[tuple[str, int]] = []
+    for lineno, line in enumerate(content.splitlines(), start=1):
+        for match in SECRET_RE.finditer(line):
+            kind, value = match.group(1), match.group(3)
+            if not is_allowlisted_test_fixture(rel_posix, kind, value):
+                hits.append((rel_posix, lineno))
+                break
+    return hits, None
+
+
 def scan_repository(root: Path) -> tuple[list[tuple[str, int]], list[str]]:
     hits: list[tuple[str, int]] = []
     errors: list[str] = []
-    root_resolved = root.resolve()
+    try:
+        root_resolved = root.resolve()
+    except OSError as exc:
+        return [], [f"--root: {type(exc).__name__}"]
+    if not root_resolved.is_dir():
+        return [], ["--root: NotADirectoryError"]
 
-    for dirpath, dirnames, filenames in os.walk(root_resolved, followlinks=False):
+    def _on_walk_error(exc: OSError) -> None:
+        label = _relative_label(getattr(exc, "filename", None), root_resolved)
+        errors.append(f"{label}: {type(exc).__name__}")
+
+    for dirpath, dirnames, filenames in os.walk(
+        root_resolved, followlinks=False, onerror=_on_walk_error
+    ):
         dirnames[:] = sorted(d for d in dirnames if d not in EXCLUDED_DIRS)
         current_dir = Path(dirpath)
         for name in sorted(filenames):
@@ -74,17 +110,10 @@ def scan_repository(root: Path) -> tuple[list[tuple[str, int]], list[str]]:
             if file_path.suffix not in INCLUDED_SUFFIXES or file_path.is_symlink():
                 continue
             rel_posix = file_path.relative_to(root_resolved).as_posix()
-            try:
-                content = file_path.read_text(encoding="utf-8", errors="surrogateescape")
-            except OSError as exc:
-                errors.append(f"{rel_posix}: {exc}")
-                continue
-            for lineno, line in enumerate(content.splitlines(), start=1):
-                for match in SECRET_RE.finditer(line):
-                    kind, value = match.group(1), match.group(3)
-                    if not is_allowlisted_test_fixture(rel_posix, kind, value):
-                        hits.append((rel_posix, lineno))
-                        break
+            file_hits, file_error = _scan_file(file_path, rel_posix)
+            hits.extend(file_hits)
+            if file_error is not None:
+                errors.append(file_error)
     return hits, errors
 
 
