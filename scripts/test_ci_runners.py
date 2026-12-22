@@ -105,8 +105,42 @@ def a1_checks() -> None:
                f"CircleCI runs the required {name} job")
 
 
+def tool_pin_checks() -> None:
+    """BL-033: CI tool installs are version- and checksum-pinned, never floating."""
+    bump = (ROOT / ".github/workflows/pymobiledevice3-bump.yml").read_text(encoding="utf-8")
+    uv_lock_path = ROOT / "scripts/requirements-uv.lock"
+    report(uv_lock_path.exists(), "scripts/requirements-uv.lock exists for uv hash pinning")
+    if uv_lock_path.exists():
+        uv_lock = uv_lock_path.read_text(encoding="utf-8")
+        report("uv==0.13.10" in uv_lock and "--hash=sha256:" in uv_lock,
+               "scripts/requirements-uv.lock pins uv==0.13.10 with SHA-256 hashes")
+        report("2a9ff188b442419c7aadebc445fcc1f287b25f99af50fa6d563b90cc0047b7cf" in uv_lock,
+               "scripts/requirements-uv.lock includes the macOS arm64 wheel SHA-256")
+    uv_line = next((l for l in bump.splitlines() if "pip install" in l and "requirements-uv.lock" in l), "")
+    report(
+        bool(uv_line)
+        and "--require-hashes" in uv_line
+        and "--only-binary :all:" in uv_line
+        and "--isolated" in uv_line,
+        "pymobiledevice3-bump.yml installs uv with --isolated --require-hashes --only-binary :all:",
+        uv_line,
+    )
+    report(re.search(r"pip install[^\n]*\buv==", bump) is None,
+           "pymobiledevice3-bump.yml never runs an unhashed pip install uv==")
+
+    cci = (ROOT / ".circleci/config.yml").read_text(encoding="utf-8")
+    lint_job = re.search(r"(?ms)^  lint:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|^workflows:|\Z)", cci)
+    lint_text = lint_job.group(1) if lint_job else ""
+    report("brew install swiftlint" not in lint_text,
+           "CircleCI lint job does not run unpinned brew install swiftlint")
+    report('SWIFTLINT_VERSION="0.65.1"' in lint_text and "portable_swiftlint.zip" in lint_text,
+           "CircleCI lint job downloads pinned portable_swiftlint.zip 0.65.1")
+    report("shasum -a 256 -c -" in lint_text and "SWIFTLINT_SHA256=" in lint_text,
+           "CircleCI lint job verifies the SwiftLint archive SHA-256 before extracting")
+
+
 def main() -> int:
-    for section in (self_tests, repository_checks, a1_checks):
+    for section in (self_tests, repository_checks, a1_checks, tool_pin_checks):
         try:
             section()
         except Exception as error:  # a crash is a failure, never a skip

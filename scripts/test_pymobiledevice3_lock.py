@@ -383,7 +383,12 @@ def bump_checks():
     report("gh pr create" in text, "bump opens a pull request for review")
     report("permissions:\n  contents: write\n  pull-requests: write\n" in text and "write-all" not in text,
            "bump asks only for contents and pull-request write")
-    report("uv==0.13.10" in text, "bump uses the same uv as the committed lock")
+    uv_lock_path = ROOT / "scripts/requirements-uv.lock"
+    uv_lock = uv_lock_path.read_text(encoding="utf-8") if uv_lock_path.exists() else ""
+    uv_install = next((l for l in text.splitlines() if "pip install" in l and "-r scripts/requirements-uv.lock" in l), "")
+    report("uv==0.13.10" in uv_lock and "--hash=sha256:" in uv_lock and
+           all(flag in uv_install for flag in ("--isolated", "--require-hashes", "--only-binary :all:")),
+           "bump uses the same uv as the committed lock, hash-checked, wheels only", uv_install.strip())
     compile_line = next((l for l in text.splitlines() if "uv pip compile" in l), "")
     report(all(flag in compile_line for flag in ("--universal", "--generate-hashes", "--python-version 3.13",
                                                    '--exclude-newer "$cutoff"')),
