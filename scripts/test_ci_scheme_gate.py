@@ -50,7 +50,8 @@ def scheme_gate_checks(workflow: str, scheme: str, project: str) -> None:
     command = build.group(0) if build else ""
     report(bool(command), "the job runs xcodebuild test")
     for part in ("-project PathChanger.xcodeproj", "-scheme PathChanger", "-configuration ReleaseTesting",
-                 "-destination 'platform=macOS,arch=arm64'", "CODE_SIGN_IDENTITY=-"):
+                 "-destination 'platform=macOS,arch=arm64'", "-test-timeouts-enabled YES",
+                 "-default-test-execution-time-allowance 120", "CODE_SIGN_IDENTITY=-"):
         report(part in command, f"xcodebuild test uses {part}", command[:200])
     configurations = re.findall(r"-configuration\s+(\S+)", job)
     report(configurations == ["ReleaseTesting"], "ReleaseTesting is the only configuration in the job", str(configurations))

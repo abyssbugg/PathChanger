@@ -675,11 +675,9 @@ final class TunnelStateMachineTests: XCTestCase {
 
     // MARK: - Thread Safety Tests (MainActor)
 
-    func testMainActorIsolation() {
-        // This test verifies that the state machine properly isolates on MainActor
-        // The fact that this compiles and runs without data races is the test
-
-        Task { @MainActor in
+    func testMainActorIsolation() async {
+        // Awaits execution on MainActor so assertions run deterministically before the test ends (BL-035).
+        await MainActor.run {
             let machine = TunnelStateMachine()
             machine.send(.startRequested(mode: .usb))
             XCTAssertEqual(machine.currentState, .starting)
