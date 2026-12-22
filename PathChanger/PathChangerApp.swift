@@ -340,7 +340,7 @@ struct PathChangerApp: App {
                     appState.pauseSimulation()
                 }
                 .appShortcut(.pauseSimulation)
-                .disabled(!appState.isSimulating || !appState.acceptsWindowShortcuts)
+                .disabled(!appState.canPauseSimulation || !appState.acceptsWindowShortcuts)
 
                 Button("Stop Simulation") {
                     Task { await appState.stopSimulation() }
@@ -1135,11 +1135,6 @@ class AppState: ObservableObject, LocationTerminationHandling {
         self.ddiPreparer = ddiPreparerFactory.map { factory in
             factory(resolvedDDIDeviceManager)
         }
-        // The helper connect hint follows the connection mode; the bridge has no
-        // DeviceManager of its own (review 2026-11-01 v3).
-        PersistentLocationBridge.shared.connectTransportProvider = { [weak resolvedDDIDeviceManager] device in
-            resolvedDDIDeviceManager?.helperConnectTransport(for: device.id)
-        }
         self.route = RouteStateManager(
             routeLibrary: RouteLibraryManager(),
             settingsDefaults: stopTravelSettingsDefaults
@@ -1326,27 +1321,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
         self.showOnboarding = firstRunGuidance.presentsOnboarding
 
         guard effectiveBackgroundServices || usesScriptedInjector else { return }
-
-        // Start replaced a stalled helper connection: a location held on it ended.
-        TunneldManager.shared.onHelperConnectionReplaced = { [weak self] deviceId in
-            self?.helperConnectionReplaced(deviceId: deviceId)
-        }
-
-        // A held helper connection is live evidence the phone is there, so discovery
-        // keeps its row through a successful poll that saw nothing else.
-        device.deviceManager.heldConnectionDeviceIdProvider = {
-            TunneldManager.shared.heldConnectionDeviceId
-        }
-
-        // Stop and Retry Disconnect match a held session's hash against the devices known here.
-        TunneldManager.shared.candidateDeviceIDs = { [weak self] in
-            guard let self else { return [] }
-            return Self.tunnelCandidateDeviceIDs(
-                listed: device.availableDevices.map(\.id),
-                selected: device.selectedDevice?.id,
-                pairingRecords: device.deviceManager.knownPairingRecordDeviceIDs
-            )
-        }
+        if effectiveBackgroundServices { wireSharedServiceCallbacks(ddiDeviceManager: resolvedDDIDeviceManager) }
 
         if !usesScriptedInjector {
             bridgeEventTask = Task { [weak self, locationBridge] in
@@ -4278,6 +4253,34 @@ extension AppState {
             return .reconnected
         }
         return lastLocationRecoveryResult == .runtimeChanging ? .deferredByRuntimeChange : .failed
+    }
+
+    var canPauseSimulation: Bool {
+        locationPresentation.isMovementActive && !locationPresentation.isMovementPaused
+    }
+
+    func forgetSelectedDevice() {
+        selectedDevice = nil
+        locationSessionCoordinator.connectionUnavailable()
+    }
+
+    /// Only the background-owning app wires global singleton callbacks (BL-021 / AUDIT-18).
+    private func wireSharedServiceCallbacks(ddiDeviceManager: DeviceManager) {
+        PersistentLocationBridge.shared.connectTransportProvider = { [weak ddiDeviceManager] device in
+            ddiDeviceManager?.helperConnectTransport(for: device.id)
+        }
+        TunneldManager.shared.onHelperConnectionReplaced = { [weak self] deviceId in
+            self?.helperConnectionReplaced(deviceId: deviceId)
+        }
+        device.deviceManager.heldConnectionDeviceIdProvider = { TunneldManager.shared.heldConnectionDeviceId }
+        TunneldManager.shared.candidateDeviceIDs = { [weak self] in
+            guard let self else { return [] }
+            return Self.tunnelCandidateDeviceIDs(
+                listed: device.availableDevices.map(\.id),
+                selected: device.selectedDevice?.id,
+                pairingRecords: device.deviceManager.knownPairingRecordDeviceIDs
+            )
+        }
     }
 }
 

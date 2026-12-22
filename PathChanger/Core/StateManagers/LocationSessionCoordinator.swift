@@ -878,4 +878,15 @@ extension LocationSessionCoordinator {
     }
     return nil
   }
+
+  /// Clear any ready/recoverable connection state when the user explicitly forgets
+  /// the selected device (BL-021 / AUDIT-18 item 4).
+  func connectionUnavailable() {
+    currentReadySession = nil
+    previousSession = nil
+    pendingRequest = nil
+    reconnectingRecoveryID = nil
+    state.connection = .unavailable
+    locationEpoch &+= 1
+  }
 }

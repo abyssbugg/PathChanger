@@ -162,7 +162,7 @@ struct OrganicSettingsSheet: View {
                     autoReconnecting: appState.isTunnelAutoReconnecting,
                     locationHeld: appState.requiresLocationQuitDecision
                 )
-                Button("Forget") { appState.selectedDevice = nil }
+                Button("Forget") { appState.forgetSelectedDevice() }
                     .buttonStyle(OrganicOutlineButtonStyle(tone: .accent))
                     .disabled(appState.selectedDevice == nil || forgetBlocked != nil)
                     .help(forgetBlocked ?? "Remove this iPhone from the selection")
