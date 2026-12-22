@@ -835,3 +835,44 @@ extension TunnelStateMachine {
     }
 }
 #endif
+
+// MARK: - Quit teardown (moved from PathChangerApp.swift)
+
+enum TunnelQuitStopResult: Equatable, Sendable {
+    case stopped
+    case failed(String)
+}
+
+/// Tunnel teardown used by the quit flow. `TunneldManager.shared` is the only
+/// production conformer; tests substitute a fake.
+@MainActor
+protocol TunnelQuitControlling: AnyObject {
+    /// Stops the tunnel and returns only after its process has exited.
+    func stopTunnelForQuit() async -> TunnelQuitStopResult
+    /// Keeps the tunnel running past app exit for a preserved location session.
+    func retainTunnelForPreservedLocation()
+    /// The close Stop Tunnel started for `deviceId`; true once the helper confirmed it.
+    func pendingHelperStop(for deviceId: String) -> Task<Bool, Never>?
+    /// An explicit user action (Reconnect, or a Move while Stop's latch is not set) lifts a previous Stop's block.
+    func resumeLocationCommands(for deviceId: String)
+    /// G5 H6/D5: one user Retry Disconnect for Stop's held connection; the outcome after it, or nil
+    /// when this controller has no Stop outcome to retry. Never clears Stop's latch.
+    func retryStopDisconnectForHeldLocation() async -> StopDisconnectStatus?
+    /// D6: what Stop's (or the last Retry's) disconnect established; nil when this controller has none.
+    var stopDisconnectOutcome: StopDisconnectStatus? { get }
+}
+
+extension TunnelQuitControlling {
+    func retryStopDisconnectForHeldLocation() async -> StopDisconnectStatus? { nil }
+    var stopDisconnectOutcome: StopDisconnectStatus? { nil }
+}
+
+extension TunneldManager {
+    var isStopDisconnectUnconfirmed: Bool { stopDisconnect?.isUnconfirmed ?? false }
+    var stopDisconnectOutcome: StopDisconnectStatus? { stopDisconnect }
+
+    func retryStopDisconnectForHeldLocation() async -> StopDisconnectStatus? {
+        await retryStopDisconnect()
+        return stopDisconnect
+    }
+}

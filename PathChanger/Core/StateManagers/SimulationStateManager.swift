@@ -29,7 +29,12 @@ final class SimulationStateManager: ObservableObject {
     @Published var isSimulating: Bool = false
     @Published var isPaused: Bool = false
     @Published var simulationSpeed: SimulationSpeed = .walking
-    @Published var activeMode: AppMode = .teleport
+    @Published var activeMode: AppMode = .teleport {
+        didSet { if activeMode != oldValue { modeChangeEpoch &+= 1 } }
+    }
+    /// Every mode change, so a wait sees a round trip (Teleport, another mode, Teleport) that
+    /// ends in the same mode (PR 12 review round 2).
+    private(set) var modeChangeEpoch = 0
 
     @Published var currentLocation: LocationCoordinate?
     @Published var targetLocation: LocationCoordinate?
