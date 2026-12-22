@@ -260,7 +260,7 @@ struct PathChangerApp: App {
                     appState.pauseSimulation()
                 }
                 .appShortcut(.pauseSimulation)
-                .disabled(!appState.isSimulating || !appState.acceptsWindowShortcuts)
+                .disabled(!appState.canPauseSimulation || !appState.acceptsWindowShortcuts)
 
                 Button("Stop Simulation") {
                     Task { await appState.stopSimulation() }
@@ -971,6 +971,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
 
     init(
         startBackgroundServices: Bool = true,
+        wireSharedServiceCallbacks: Bool = false,
         locationInjector: (any LocationInjecting)? = nil,
         managedLocationSessionSource: (any ManagedLocationSessionSource)? = nil,
         deviceManager: DeviceManager? = nil,
@@ -1026,11 +1027,6 @@ class AppState: ObservableObject, LocationTerminationHandling {
         let resolvedDDIDeviceManager = device.deviceManager
         self.ddiPreparer = ddiPreparerFactory.map { factory in
             factory(resolvedDDIDeviceManager)
-        }
-        // The helper connect hint follows the connection mode; the bridge has no
-        // DeviceManager of its own (review 2026-11-01 v3).
-        PersistentLocationBridge.shared.connectTransportProvider = { [weak resolvedDDIDeviceManager] device in
-            resolvedDDIDeviceManager?.helperConnectTransport(for: device.id)
         }
         self.route = RouteStateManager(
             routeLibrary: RouteLibraryManager(),
@@ -1139,10 +1135,6 @@ class AppState: ObservableObject, LocationTerminationHandling {
             self.tunnelBecameLive()
         }
 
-        self.managedLocationSessionSource.onReplacedHelperLocationEnded = { [weak self] text in
-            self?.replacedHelperLocationEnded(text)
-        }
-
         device.onLocationSessionLoss = { [weak self] event in
             self?.handleLocationSessionLoss(event)
         }
@@ -1174,28 +1166,12 @@ class AppState: ObservableObject, LocationTerminationHandling {
         self.firstRunGuidance = firstRunGuidance
         self.showOnboarding = firstRunGuidance.presentsOnboarding
 
+        wireSharedServiceCallbacksIfRequested(
+            wireSharedServiceCallbacks,
+            effectiveBackgroundServices: effectiveBackgroundServices,
+            ddiDeviceManager: resolvedDDIDeviceManager
+        )
         guard effectiveBackgroundServices || usesScriptedInjector else { return }
-
-        // Start replaced a stalled helper connection: a location held on it ended.
-        TunneldManager.shared.onHelperConnectionReplaced = { [weak self] deviceId in
-            self?.helperConnectionReplaced(deviceId: deviceId)
-        }
-
-        // A held helper connection is live evidence the phone is there, so discovery
-        // keeps its row through a successful poll that saw nothing else.
-        device.deviceManager.heldConnectionDeviceIdProvider = {
-            TunneldManager.shared.heldConnectionDeviceId
-        }
-
-        // Stop and Retry Disconnect match a held session's hash against the devices known here.
-        TunneldManager.shared.candidateDeviceIDs = { [weak self] in
-            guard let self else { return [] }
-            return Self.tunnelCandidateDeviceIDs(
-                listed: device.availableDevices.map(\.id),
-                selected: device.selectedDevice?.id,
-                pairingRecords: device.deviceManager.knownPairingRecordDeviceIDs
-            )
-        }
 
         if !usesScriptedInjector {
             bridgeEventTask = Task { [weak self, locationBridge] in
@@ -4256,5 +4232,54 @@ extension AppState {
             return .reconnected
         }
         return lastLocationRecoveryResult == .runtimeChanging ? .deferredByRuntimeChange : .failed
+    }
+
+    var canPauseSimulation: Bool {
+        locationPresentation.isMovementActive && !locationPresentation.isMovementPaused
+    }
+
+    var isLocationApplicationInFlight: Bool {
+        if case .applying = locationSessionCoordinator.state.application { return true }
+        return !pendingApplications.isEmpty || !applicationTasks.isEmpty
+    }
+
+    func forgetSelectedDevice() {
+        guard !isLocationApplicationInFlight, !requiresLocationQuitDecision else { return }
+        deviceSelectionTask?.cancel()
+        deviceSelectionTask = nil
+        deviceSelectionID = nil
+        deviceSelectionTarget = nil
+        device.forgetSelection()
+        locationSessionCoordinator.connectionUnavailable()
+    }
+
+    /// Only the background-owning app (or a test opting in) wires global singleton callbacks (BL-021 / AUDIT-18).
+    private func wireSharedServiceCallbacksIfRequested(
+        _ explicit: Bool,
+        effectiveBackgroundServices: Bool,
+        ddiDeviceManager: DeviceManager
+    ) {
+        let wireShared = effectiveBackgroundServices || explicit
+        if (managedLocationSessionSource as AnyObject) !== PersistentLocationBridge.shared || wireShared {
+            managedLocationSessionSource.onReplacedHelperLocationEnded = { [weak self] text in
+                self?.replacedHelperLocationEnded(text)
+            }
+        }
+        guard wireShared else { return }
+        PersistentLocationBridge.shared.connectTransportProvider = { [weak ddiDeviceManager] device in
+            ddiDeviceManager?.helperConnectTransport(for: device.id)
+        }
+        TunneldManager.shared.onHelperConnectionReplaced = { [weak self] deviceId in
+            self?.helperConnectionReplaced(deviceId: deviceId)
+        }
+        device.deviceManager.heldConnectionDeviceIdProvider = { TunneldManager.shared.heldConnectionDeviceId }
+        TunneldManager.shared.candidateDeviceIDs = { [weak self] in
+            guard let self else { return [] }
+            return Self.tunnelCandidateDeviceIDs(
+                listed: device.availableDevices.map(\.id),
+                selected: device.selectedDevice?.id,
+                pairingRecords: device.deviceManager.knownPairingRecordDeviceIDs
+            )
+        }
     }
 }

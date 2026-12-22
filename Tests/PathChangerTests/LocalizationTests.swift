@@ -516,3 +516,185 @@ final class SettingsFocusAndAccessibilityTests: XCTestCase {
                       "OrganicSettingsSheet must keep Escape dismissal")
     }
 }
+
+/// BL-021 / AUDIT-18 (items 4–5): Forget clears coordinator `.ready` state, Pause menu
+/// is gated on active movement rather than static held Teleport, and non-background /
+/// test `AppState` instances do not overwrite global singleton closures.
+@MainActor
+final class Audit18ForgetPauseAndSingletonGuardTests: XCTestCase {
+    private let udid = "00008130-0011223344556677"
+
+    func testForgetSelectedDeviceClearsReadyCoordinatorState() async throws {
+        let fake = FakeLocationInjector()
+        let state = AppState(startBackgroundServices: false, locationInjector: fake)
+        let phone = Device(
+            id: udid, displayName: "Test iPhone", connectionType: .wifi,
+            productType: "iPhone17,1", productVersion: "18.2", deviceName: "Test iPhone"
+        )
+        let session = LocationSessionIdentity(
+            stableDeviceID: udid, transport: .wifi, endpointClass: .direct, generation: 1
+        )
+        state.selectDevice(phone)
+        state.locationSessionCoordinator.connectionReady(session)
+        XCTAssertEqual(state.connectionStatus, .connected)
+        XCTAssertEqual(state.locationSessionCoordinator.state.connection, .ready(identity: session))
+
+        state.forgetSelectedDevice()
+
+        XCTAssertNil(state.selectedDevice, "Forget must clear selectedDevice")
+        XCTAssertEqual(state.connectionStatus, .disconnected, "Forget must reset connectionStatus to .disconnected")
+        XCTAssertEqual(
+            state.locationSessionCoordinator.state.connection,
+            .unavailable,
+            "Forget must clear stale .ready connection state from locationSessionCoordinator"
+        )
+
+        // A subsequent discovery update must not auto-reselect the forgotten device until the user picks one.
+        state.device.deviceManager.devices = [phone]
+        XCTAssertNil(state.selectedDevice, "Discovery must not auto-reselect an explicitly forgotten device")
+        XCTAssertEqual(state.connectionStatus, .disconnected)
+        XCTAssertEqual(state.locationSessionCoordinator.state.connection, .unavailable)
+
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let sheet = try String(
+            contentsOf: repoRoot.appendingPathComponent("PathChanger/UI/OrganicSettingsSheet.swift"),
+            encoding: .utf8
+        )
+        guard let forgetStart = sheet.range(of: "let forgetBlocked = ForgetDeviceAvailability.disabledReason("),
+              let forgetEnd = sheet.range(of: ".help(forgetBlocked", range: forgetStart.upperBound..<sheet.endIndex) else {
+            return XCTFail("Could not locate Forget button block in OrganicSettingsSheet.swift")
+        }
+        let forgetBlock = String(sheet[forgetStart.lowerBound..<forgetEnd.upperBound])
+        XCTAssertTrue(
+            forgetBlock.contains("applicationInFlight: appState.isLocationApplicationInFlight"),
+            "Forget availability check must pass appState.isLocationApplicationInFlight"
+        )
+        XCTAssertTrue(
+            forgetBlock.contains("Button(\"Forget\") { appState.forgetSelectedDevice() }"),
+            "Settings Forget button must call appState.forgetSelectedDevice() instead of only nil-ing selectedDevice"
+        )
+        XCTAssertTrue(
+            forgetBlock.contains(".disabled(appState.selectedDevice == nil || forgetBlocked != nil)"),
+            "Settings Forget button must be disabled whenever forgetBlocked is non-nil"
+        )
+        XCTAssertEqual(
+            ForgetDeviceAvailability.disabledReason(applicationInFlight: true, locationHeld: false, tunnelBusy: false),
+            "Wait for the location update to finish before forgetting this iPhone"
+        )
+    }
+
+    func testForgetSelectedDeviceRefusesToDropInFlightApplicationAndPreservesReceipt() throws {
+        let fake = FakeLocationInjector()
+        let state = AppState(startBackgroundServices: false, locationInjector: fake)
+        let phone = Device(
+            id: udid, displayName: "Test iPhone", connectionType: .wifi,
+            productType: "iPhone17,1", productVersion: "18.2", deviceName: "Test iPhone"
+        )
+        let session = LocationSessionIdentity(
+            stableDeviceID: udid, transport: .wifi, endpointClass: .direct, generation: 1
+        )
+        state.selectedDevice = phone
+        state.locationSessionCoordinator.connectionReady(session)
+        let coord = LocationCoordinate(latitude: 37.3349, longitude: -122.0090)
+        state.locationSessionCoordinator.select(coord, mode: .teleport)
+        let req = try state.locationSessionCoordinator.beginApplication()
+        XCTAssertTrue(state.isLocationApplicationInFlight)
+
+        state.forgetSelectedDevice()
+
+        XCTAssertEqual(state.selectedDevice?.id, udid, "Forget must not clear selectedDevice while an application is in flight")
+        XCTAssertEqual(state.locationSessionCoordinator.state.connection, .ready(identity: session))
+        let receipt = LocationInjectionReceipt.accepted(
+            request: req, endpointClass: .direct,
+            session: LocationBridgeSession(sessionID: UUID(), generation: 1),
+            outcome: .applied, completedAt: Date(timeIntervalSince1970: 1_789_000_000)
+        )
+        XCTAssertNil(state.locationSessionCoordinator.accept(receipt), "In-flight applied receipt must still be accepted after blocked Forget")
+        XCTAssertEqual(state.locationSessionCoordinator.state.lastAcknowledgedReceipt, receipt)
+    }
+
+    func testPauseSimulationMenuIsDisabledForStaticHeldTeleportAndEnabledOnlyDuringActiveMovement() async throws {
+        let fake = FakeLocationInjector()
+        let state = AppState(startBackgroundServices: false, locationInjector: fake)
+        let session = LocationSessionIdentity(
+            stableDeviceID: udid, transport: .wifi, endpointClass: .direct, generation: 1
+        )
+        let spot = LocationCoordinate(latitude: 35.6762, longitude: 139.6503)
+        state.selectedDevice = Device(
+            id: udid, displayName: "Test iPhone", connectionType: .wifi,
+            productType: "iPhone17,1", productVersion: "18.2", deviceName: "Test iPhone"
+        )
+        state.isTunneldRunning = true
+        state.locationSessionCoordinator.connectionReady(session)
+        state.locationSessionCoordinator.select(spot, mode: .teleport)
+        let req = try state.locationSessionCoordinator.beginApplication()
+        XCTAssertNil(state.locationSessionCoordinator.accept(LocationInjectionReceipt.accepted(
+            request: req, endpointClass: .direct,
+            session: LocationBridgeSession(sessionID: UUID(), generation: 1),
+            outcome: .applied, completedAt: Date(timeIntervalSince1970: 1_789_000_000)
+        )))
+        state.isSimulating = true
+
+        XCTAssertFalse(
+            state.canPauseSimulation,
+            "Pause menu must stay disabled when a static Teleport is held with idle movement"
+        )
+
+        state.locationSessionCoordinator.beginMovement(.multiSpot)
+        XCTAssertTrue(
+            state.canPauseSimulation,
+            "Pause menu must be enabled while movement is actively running"
+        )
+
+        state.locationSessionCoordinator.pauseMovement()
+        XCTAssertFalse(
+            state.canPauseSimulation,
+            "Pause menu must stay disabled once movement is already paused"
+        )
+
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let appSource = try String(
+            contentsOf: repoRoot.appendingPathComponent("PathChanger/PathChangerApp.swift"),
+            encoding: .utf8
+        )
+        guard let pauseStart = appSource.range(of: "Button(\"Pause Simulation\")"),
+              let stopStart = appSource.range(of: "Button(\"Stop Simulation\")", range: pauseStart.upperBound..<appSource.endIndex) else {
+            return XCTFail("Could not locate Pause Simulation menu item in PathChangerApp.swift")
+        }
+        let pauseBlock = String(appSource[pauseStart.lowerBound..<stopStart.lowerBound])
+        XCTAssertTrue(
+            pauseBlock.contains("!appState.canPauseSimulation"),
+            "Pause Simulation menu item must gate on appState.canPauseSimulation rather than isSimulating"
+        )
+    }
+
+    func testAppStateWithoutBackgroundServicesDoesNotOverwriteGlobalTunnelClosures() {
+        let previousReplaced = TunneldManager.shared.onHelperConnectionReplaced
+        let previousCandidates = TunneldManager.shared.candidateDeviceIDs
+        defer {
+            TunneldManager.shared.onHelperConnectionReplaced = previousReplaced
+            TunneldManager.shared.candidateDeviceIDs = previousCandidates
+        }
+
+        var replacedCalled = false
+        TunneldManager.shared.onHelperConnectionReplaced = { _ in
+            replacedCalled = true
+        }
+        TunneldManager.shared.candidateDeviceIDs = { ["sentinel-udid"] }
+
+        _ = AppState(startBackgroundServices: false, locationInjector: FakeLocationInjector())
+        _ = AppState(startBackgroundServices: false, locationInjector: ScriptedLocationInjector())
+
+        TunneldManager.shared.onHelperConnectionReplaced?(udid)
+        let candidates = TunneldManager.shared.candidateDeviceIDs()
+
+        XCTAssertTrue(replacedCalled, "Non-background AppState must not overwrite TunneldManager.shared.onHelperConnectionReplaced")
+        XCTAssertEqual(candidates, ["sentinel-udid"], "Non-background AppState must not overwrite TunneldManager.shared.candidateDeviceIDs")
+    }
+}

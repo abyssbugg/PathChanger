@@ -16,10 +16,25 @@ enum ForgetDeviceAvailability {
         tunnelRunning: Bool, tunnelStarting: Bool, waitingForDevice: Bool,
         autoReconnecting: Bool, locationHeld: Bool
     ) -> String? {
+        disabledReason(
+            applicationInFlight: false,
+            locationHeld: locationHeld,
+            tunnelBusy: tunnelRunning || tunnelStarting || waitingForDevice || autoReconnecting
+        )
+    }
+
+    static func disabledReason(
+        applicationInFlight: Bool,
+        locationHeld: Bool,
+        tunnelBusy: Bool
+    ) -> String? {
+        if applicationInFlight {
+            return "Wait for the location update to finish before forgetting this iPhone"
+        }
         if locationHeld {
             return "Clear the held location before forgetting this iPhone"
         }
-        if tunnelRunning || tunnelStarting || waitingForDevice || autoReconnecting {
+        if tunnelBusy {
             return "Stop the tunnel before forgetting this iPhone"
         }
         return nil
@@ -156,13 +171,12 @@ struct OrganicSettingsSheet: View {
         ) {
             row("iPhone", OrganicDeviceChromeText.settingsSummary(appState.selectedDevice)) {
                 let forgetBlocked = ForgetDeviceAvailability.disabledReason(
-                    tunnelRunning: tunneldManager.isRunning,
-                    tunnelStarting: tunneldManager.isStarting,
-                    waitingForDevice: tunneldManager.isWaitingForDevice,
-                    autoReconnecting: appState.isTunnelAutoReconnecting,
-                    locationHeld: appState.requiresLocationQuitDecision
+                    applicationInFlight: appState.isLocationApplicationInFlight,
+                    locationHeld: appState.requiresLocationQuitDecision,
+                    tunnelBusy: tunneldManager.isRunning || tunneldManager.isStarting
+                        || tunneldManager.isWaitingForDevice || appState.isTunnelAutoReconnecting
                 )
-                Button("Forget") { appState.selectedDevice = nil }
+                Button("Forget") { appState.forgetSelectedDevice() }
                     .buttonStyle(OrganicOutlineButtonStyle(tone: .accent))
                     .disabled(appState.selectedDevice == nil || forgetBlocked != nil)
                     .help(forgetBlocked ?? "Remove this iPhone from the selection")

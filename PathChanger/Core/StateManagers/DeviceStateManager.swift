@@ -55,7 +55,10 @@ final class DeviceStateManager: ObservableObject {
 
     @Published var selectedDevice: Device? {
         didSet {
-            if let selectedDevice { lastSelectedDevice = selectedDevice }
+            if let selectedDevice {
+                lastSelectedDevice = selectedDevice
+                isAutoSelectionSuppressedByForget = false
+            }
         }
     }
     /// The last device record selected, kept after discovery deselects a phone that left
@@ -113,6 +116,7 @@ final class DeviceStateManager: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
     private var isResolvingRecoverySession = false
     private var lastObservedTunnelState: TunnelState?
+    private var isAutoSelectionSuppressedByForget = false
 
     // MARK: Computed
 
@@ -206,7 +210,7 @@ final class DeviceStateManager: ObservableObject {
             self.selectedDevice = nil
             connectionStatus = .disconnected
             onLocationSessionLoss?(.selectedDeviceLost(stableDeviceID: selectedDevice.id))
-        } else if let first = availableDevices.first {
+        } else if !isAutoSelectionSuppressedByForget, let first = availableDevices.first {
             selectedDevice = first
             onDeviceSelected?(first)
         }
@@ -496,7 +500,34 @@ final class DeviceStateManager: ObservableObject {
             onLocationSessionLoss?(.selectedDeviceLost(stableDeviceID: stableDeviceID))
         }
     }
+    /// Explicitly forget the current selection: reset connection status and suppress
+    /// automatic re-selection on subsequent discovery polls until the user picks a device.
+    func forgetSelection() {
+        isAutoSelectionSuppressedByForget = true
+        selectedDevice = nil
+        connectionStatus = .disconnected
+    }
 }
+
+#if DEBUG
+extension AppState {
+    /// Captures and restores the process-wide singleton callbacks touched by
+    /// `wireSharedServiceCallbacks: true` so global-wiring tests leave no cross-test state.
+    static func preservingSharedServiceCallbacks(_ body: () -> Void) {
+        let previousTransport = PersistentLocationBridge.shared.connectTransportProvider
+        let previousReplaced = PersistentLocationBridge.shared.onReplacedHelperLocationEnded
+        let previousHelperReplaced = TunneldManager.shared.onHelperConnectionReplaced
+        let previousCandidates = TunneldManager.shared.candidateDeviceIDs
+        defer {
+            PersistentLocationBridge.shared.connectTransportProvider = previousTransport
+            PersistentLocationBridge.shared.onReplacedHelperLocationEnded = previousReplaced
+            TunneldManager.shared.onHelperConnectionReplaced = previousHelperReplaced
+            TunneldManager.shared.candidateDeviceIDs = previousCandidates
+        }
+        body()
+    }
+}
+#endif
 
 // MARK: - Connection Status (moved from PathChangerApp.swift)
 
