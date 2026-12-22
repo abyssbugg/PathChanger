@@ -820,4 +820,35 @@ final class DiagnosticsAndOnboardingAudit17Tests: XCTestCase {
         )
         XCTAssertEqual(viewModel.dependenciesPrimaryButtonTitle, L10n.text("onboarding.next", "Next"))
     }
+
+    /// PR #24 handoff (PR #18 review threads 4972063129 & 4972079486): DiagnosticsRuntimeRebuilder
+    /// must delegate to `DependencyValidator.rebuildRuntimeFromTestedLock(onProgress:)` so every
+    /// rebuild shares one single-flight state with Install, suppresses `validateAll()`, and engages
+    /// `ManagedRuntimeChangeGate`, whose refusal text must be localized in en and ja.
+    @MainActor
+    func testDiagnosticsRebuildHandoffWiringAndRefusalLocalization() {
+        let view = Self.source("PathChanger/UI/DiagnosticsView.swift")
+        XCTAssertTrue(
+            view.contains("validator.rebuildRuntimeFromTestedLock("),
+            "DiagnosticsRuntimeRebuilder must call validator.rebuildRuntimeFromTestedLock(onProgress:)"
+        )
+        XCTAssertFalse(
+            view.contains("DependencyValidator.stagedManagedRuntimeRebuild("),
+            "DiagnosticsView must not bypass DependencyValidator by calling stagedManagedRuntimeRebuild directly"
+        )
+        XCTAssertFalse(
+            view.contains("validator.validationStatus != .installing"),
+            "DiagnosticsRuntimeRebuilder must rely on validator.rebuildRuntimeFromTestedLock single-flight instead of its own validationStatus guard"
+        )
+
+        let validatorSource = Self.source("PathChanger/Core/DependencyValidator.swift")
+        XCTAssertTrue(
+            validatorSource.contains(#"L10n.text("runtime.rebuild.refusal""#),
+            "ManagedRuntimeChangeGate.refusalMessage must be localized via L10n.text"
+        )
+        let en = Self.source("PathChanger/Resources/en.lproj/Localizable.strings")
+        let ja = Self.source("PathChanger/Resources/ja.lproj/Localizable.strings")
+        XCTAssertTrue(en.contains(#""runtime.rebuild.refusal" ="#), "en Localizable.strings missing runtime.rebuild.refusal")
+        XCTAssertTrue(ja.contains(#""runtime.rebuild.refusal" ="#), "ja Localizable.strings missing runtime.rebuild.refusal")
+    }
 }
