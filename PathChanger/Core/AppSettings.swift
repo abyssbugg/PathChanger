@@ -32,37 +32,34 @@ class AppSettings: ObservableObject {
 
     // MARK: - Timeout Settings (SEC-02 / BL-019 Fix)
 
-    @Published var commandTimeout: Double {
-        didSet {
-            let clamped = Self.clampCommandTimeout(commandTimeout)
-            if commandTimeout != clamped {
-                commandTimeout = clamped
-                return
-            }
+    @Published private var _commandTimeout: Double
+    var commandTimeout: Double {
+        get { _commandTimeout }
+        set {
+            let clamped = Self.clampCommandTimeout(newValue)
+            _commandTimeout = clamped
             defaults.set(clamped, forKey: "commandTimeout")
         }
     }
 
     // MARK: - Rate Limiting Settings
 
-    @Published var rateLimitCapacity: Int {
-        didSet {
-            let clamped = Self.clampRateLimitCapacity(rateLimitCapacity)
-            if rateLimitCapacity != clamped {
-                rateLimitCapacity = clamped
-                return
-            }
+    @Published private var _rateLimitCapacity: Int
+    var rateLimitCapacity: Int {
+        get { _rateLimitCapacity }
+        set {
+            let clamped = Self.clampRateLimitCapacity(newValue)
+            _rateLimitCapacity = clamped
             defaults.set(clamped, forKey: "rateLimitCapacity")
         }
     }
 
-    @Published var rateLimitRefillRate: Double {
-        didSet {
-            let clamped = Self.clampRateLimitRefillRate(rateLimitRefillRate)
-            if rateLimitRefillRate != clamped {
-                rateLimitRefillRate = clamped
-                return
-            }
+    @Published private var _rateLimitRefillRate: Double
+    var rateLimitRefillRate: Double {
+        get { _rateLimitRefillRate }
+        set {
+            let clamped = Self.clampRateLimitRefillRate(newValue)
+            _rateLimitRefillRate = clamped
             defaults.set(clamped, forKey: "rateLimitRefillRate")
         }
     }
@@ -72,20 +69,39 @@ class AppSettings: ObservableObject {
     init(defaults: UserDefaults = AppPreferences.store) {
         self.defaults = defaults
         Self.removeLegacyLocationSemantics(from: defaults)
-        let savedCommandTimeout = defaults.double(forKey: "commandTimeout")
-        self.commandTimeout = savedCommandTimeout > 0
-            ? Self.clampCommandTimeout(savedCommandTimeout)
-            : AppConstants.Timeout.defaultCommandTimeout
 
-        let savedRateLimitCapacity = defaults.integer(forKey: "rateLimitCapacity")
-        self.rateLimitCapacity = savedRateLimitCapacity > 0
-            ? Self.clampRateLimitCapacity(savedRateLimitCapacity)
-            : AppConstants.RateLimiting.tokenBucketCapacity
+        if defaults.object(forKey: "commandTimeout") != nil {
+            let saved = defaults.double(forKey: "commandTimeout")
+            let clamped = Self.clampCommandTimeout(saved)
+            self._commandTimeout = clamped
+            if saved != clamped {
+                defaults.set(clamped, forKey: "commandTimeout")
+            }
+        } else {
+            self._commandTimeout = AppConstants.Timeout.defaultCommandTimeout
+        }
 
-        let savedRateLimitRefillRate = defaults.double(forKey: "rateLimitRefillRate")
-        self.rateLimitRefillRate = savedRateLimitRefillRate > 0
-            ? Self.clampRateLimitRefillRate(savedRateLimitRefillRate)
-            : AppConstants.RateLimiting.tokenRefillRate
+        if defaults.object(forKey: "rateLimitCapacity") != nil {
+            let saved = defaults.integer(forKey: "rateLimitCapacity")
+            let clamped = Self.clampRateLimitCapacity(saved)
+            self._rateLimitCapacity = clamped
+            if saved != clamped {
+                defaults.set(clamped, forKey: "rateLimitCapacity")
+            }
+        } else {
+            self._rateLimitCapacity = AppConstants.RateLimiting.tokenBucketCapacity
+        }
+
+        if defaults.object(forKey: "rateLimitRefillRate") != nil {
+            let saved = defaults.double(forKey: "rateLimitRefillRate")
+            let clamped = Self.clampRateLimitRefillRate(saved)
+            self._rateLimitRefillRate = clamped
+            if saved != clamped {
+                defaults.set(clamped, forKey: "rateLimitRefillRate")
+            }
+        } else {
+            self._rateLimitRefillRate = AppConstants.RateLimiting.tokenRefillRate
+        }
     }
 
     private static func clampCommandTimeout(_ value: Double) -> Double {

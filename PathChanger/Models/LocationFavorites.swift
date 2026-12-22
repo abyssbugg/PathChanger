@@ -17,6 +17,10 @@ struct FavoriteLocation: Identifiable, Codable, Equatable {
     var lastUsed: Date?
     var usageCount: Int
 
+    enum CodingKeys: String, CodingKey {
+        case id, name, coordinate, createdAt, lastUsed, usageCount
+    }
+
     init(id: UUID = UUID(), name: String, coordinate: LocationCoordinate) {
         self.id = id
         self.name = name
@@ -24,6 +28,32 @@ struct FavoriteLocation: Identifiable, Codable, Equatable {
         self.createdAt = Date()
         self.lastUsed = nil
         self.usageCount = 0
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let coordinate = try container.decode(LocationCoordinate.self, forKey: .coordinate)
+        guard coordinate.isValid else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .coordinate,
+                in: container,
+                debugDescription: "Invalid coordinate in FavoriteLocation"
+            )
+        }
+        self.id = try container.decode(UUID.self, forKey: .id)
+        self.name = try container.decode(String.self, forKey: .name)
+        self.coordinate = coordinate
+        self.createdAt = try container.decode(Date.self, forKey: .createdAt)
+        self.lastUsed = try container.decodeIfPresent(Date.self, forKey: .lastUsed)
+        self.usageCount = try container.decode(Int.self, forKey: .usageCount)
+    }
+}
+
+private struct LossyFavoriteLocation: Decodable {
+    let value: FavoriteLocation?
+
+    init(from decoder: Decoder) {
+        self.value = try? FavoriteLocation(from: decoder)
     }
 }
 
@@ -181,8 +211,8 @@ class LocationFavoritesManager: ObservableObject {
         guard let data = defaults.data(forKey: storageKey) else { return }
 
         do {
-            let decoded = try JSONDecoder().decode([FavoriteLocation].self, from: data)
-            favorites = decoded.filter(\.coordinate.isValid)
+            let decoded = try JSONDecoder().decode([LossyFavoriteLocation].self, from: data)
+            favorites = decoded.compactMap(\.value)
         } catch {
             Logger.error("Failed to load favorites: \(error.localizedDescription)", category: .general)
         }
@@ -200,8 +230,8 @@ class LocationFavoritesManager: ObservableObject {
     @discardableResult
     private func loadPlaces() -> Bool {
         guard let data = defaults.data(forKey: placesKey) else { return false }
-        let decoded = (try? JSONDecoder().decode([FavoriteLocation].self, from: data)) ?? []
-        places = decoded.filter(\.coordinate.isValid)
+        let decoded = (try? JSONDecoder().decode([LossyFavoriteLocation].self, from: data)) ?? []
+        places = decoded.compactMap(\.value)
         return true
     }
 
@@ -213,8 +243,8 @@ class LocationFavoritesManager: ObservableObject {
 
     private func loadRecents() {
         guard let data = defaults.data(forKey: recentsKey) else { return }
-        let decoded = (try? JSONDecoder().decode([FavoriteLocation].self, from: data)) ?? []
-        recents = decoded.filter(\.coordinate.isValid)
+        let decoded = (try? JSONDecoder().decode([LossyFavoriteLocation].self, from: data)) ?? []
+        recents = decoded.compactMap(\.value)
     }
 
     private func saveRecents() {

@@ -6,7 +6,6 @@
 //
 
 import Foundation
-import CoreLocation
 
 // MARK: - GPX Data Models
 

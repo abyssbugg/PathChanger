@@ -5,6 +5,7 @@
 //  Unit tests for GPX parsing functionality
 //
 
+import Combine
 import XCTest
 @testable import PathChanger
 
@@ -743,6 +744,25 @@ final class GPXParserSafetyTests: XCTestCase {
             try GPXParser().parse(fileURL: unnamedURL).name,
             unnamedURL.deletingPathExtension().lastPathComponent
         )
+
+        let whitespaceName = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <gpx version="1.1">
+          <metadata><name>   </name></metadata>
+          <trk><trkseg><trkpt lat="35.65" lon="139.70"></trkpt></trkseg></trk>
+        </gpx>
+        """
+        let wsURL = try temporaryGPXFile(whitespaceName)
+        defer { try? FileManager.default.removeItem(at: wsURL) }
+        XCTAssertEqual(try GPXParser().parse(fileURL: wsURL).name, wsURL.deletingPathExtension().lastPathComponent)
+
+        // Non-file URLs return `isRegularFile == nil` and must fail closed as `.notRegularFile`.
+        let remoteURL = try XCTUnwrap(URL(string: "https://example.com/route.gpx"))
+        XCTAssertThrowsError(try GPXParser().parse(fileURL: remoteURL)) { error in
+            guard case GPXParserError.notRegularFile = error else {
+                return XCTFail("Expected GPXParserError.notRegularFile when isRegularFile is nil, got \(error)")
+            }
+        }
     }
 
     func testGPXFileTotalDistanceMatchesGeoSingleSourceOfTruth() throws {
@@ -783,6 +803,7 @@ final class GPXParserSafetyTests: XCTestCase {
         let reparsed = try GPXParser().parse(string: fileXML)
         XCTAssertEqual(reparsed.waypoints.count, 1)
         XCTAssertNil(reparsed.waypoints.first?.elevation)
+        XCTAssertNil(reparsed.tracks.first?.segments.first?.points.first?.elevation)
         XCTAssertEqual(reparsed.allCoordinates, [valid, valid])
     }
 
@@ -800,24 +821,49 @@ final class GPXParserSafetyTests: XCTestCase {
             try? FileManager.default.removeItem(at: plist)
         }
 
+        // Fresh suite leaves absent keys untouched and uses defaults.
+        let fresh = AppSettings(defaults: defaults)
+        XCTAssertEqual(fresh.commandTimeout, AppConstants.Timeout.defaultCommandTimeout)
+        XCTAssertNil(defaults.object(forKey: "commandTimeout"))
+
+        // Out-of-range / non-finite persisted values clamp both in memory and in defaults on init.
         defaults.set(999.0, forKey: "commandTimeout")
-        defaults.set(999, forKey: "rateLimitCapacity")
-        defaults.set(999.0, forKey: "rateLimitRefillRate")
+        defaults.set(-5, forKey: "rateLimitCapacity")
+        defaults.set(Double.infinity, forKey: "rateLimitRefillRate")
 
         let settings = AppSettings(defaults: defaults)
         XCTAssertEqual(settings.commandTimeout, AppConstants.Timeout.commandTimeoutMax)
-        XCTAssertEqual(settings.rateLimitCapacity, AppConstants.RateLimiting.maxCapacity)
-        XCTAssertEqual(settings.rateLimitRefillRate, AppConstants.RateLimiting.maxRefillRate)
+        XCTAssertEqual(defaults.double(forKey: "commandTimeout"), AppConstants.Timeout.commandTimeoutMax)
+        XCTAssertEqual(settings.rateLimitCapacity, AppConstants.RateLimiting.minCapacity)
+        XCTAssertEqual(defaults.integer(forKey: "rateLimitCapacity"), AppConstants.RateLimiting.minCapacity)
+        XCTAssertEqual(settings.rateLimitRefillRate, AppConstants.RateLimiting.tokenRefillRate)
+        XCTAssertEqual(defaults.double(forKey: "rateLimitRefillRate"), AppConstants.RateLimiting.tokenRefillRate)
+
+        // Assignments fire objectWillChange once without ever exposing unclamped/NaN values.
+        var changeCount = 0
+        let cancellable = settings.objectWillChange.sink { changeCount += 1 }
+        defer { cancellable.cancel() }
 
         settings.commandTimeout = -50
+        XCTAssertEqual(changeCount, 1)
         XCTAssertEqual(settings.commandTimeout, AppConstants.Timeout.commandTimeoutMin)
-        settings.commandTimeout = .nan
-        XCTAssertEqual(settings.commandTimeout, AppConstants.Timeout.defaultCommandTimeout)
+        XCTAssertEqual(defaults.double(forKey: "commandTimeout"), AppConstants.Timeout.commandTimeoutMin)
 
-        settings.rateLimitCapacity = -10
-        XCTAssertEqual(settings.rateLimitCapacity, AppConstants.RateLimiting.minCapacity)
+        settings.commandTimeout = .nan
+        XCTAssertEqual(changeCount, 2)
+        XCTAssertEqual(settings.commandTimeout, AppConstants.Timeout.defaultCommandTimeout)
+        XCTAssertEqual(defaults.double(forKey: "commandTimeout"), AppConstants.Timeout.defaultCommandTimeout)
+
+        settings.rateLimitCapacity = 999
+        XCTAssertEqual(settings.rateLimitCapacity, AppConstants.RateLimiting.maxCapacity)
+        XCTAssertEqual(defaults.integer(forKey: "rateLimitCapacity"), AppConstants.RateLimiting.maxCapacity)
+
+        settings.rateLimitRefillRate = -5
+        XCTAssertEqual(settings.rateLimitRefillRate, AppConstants.RateLimiting.minRefillRate)
+        XCTAssertEqual(defaults.double(forKey: "rateLimitRefillRate"), AppConstants.RateLimiting.minRefillRate)
         settings.rateLimitRefillRate = .infinity
         XCTAssertEqual(settings.rateLimitRefillRate, AppConstants.RateLimiting.tokenRefillRate)
+        XCTAssertEqual(defaults.double(forKey: "rateLimitRefillRate"), AppConstants.RateLimiting.tokenRefillRate)
     }
 
     @MainActor
@@ -836,16 +882,30 @@ final class GPXParserSafetyTests: XCTestCase {
 
         let valid = LocationCoordinate(latitude: 35.6762, longitude: 139.6503)
         let invalid = LocationCoordinate(latitude: 99.0, longitude: 139.6503)
+        let nonFinite = LocationCoordinate(latitude: .nan, longitude: .infinity)
         let stored = [FavoriteLocation(name: "Good", coordinate: valid), FavoriteLocation(name: "Bad", coordinate: invalid)]
-        defaults.set(try JSONEncoder().encode(stored), forKey: "PathChanger.Favorites")
+        let storedData = try JSONEncoder().encode(stored)
+        defaults.set(storedData, forKey: "PathChanger.Favorites")
+        defaults.set(storedData, forKey: "PathChanger.Places")
+        defaults.set(storedData, forKey: "PathChanger.Recents")
 
+        // Direct Codable decode rejects invalid coordinates.
+        let singleBad = try JSONEncoder().encode(FavoriteLocation(name: "Bad", coordinate: invalid))
+        XCTAssertThrowsError(try JSONDecoder().decode(FavoriteLocation.self, from: singleBad))
+
+        // Persisted loads gracefully drop only invalid entries across favorites, places, and recents.
         let manager = LocationFavoritesManager(defaults: defaults)
-        XCTAssertEqual(manager.favorites.map(\.name), ["Good"], "loadFavorites must drop invalid persisted coordinates")
+        XCTAssertEqual(manager.favorites.map(\.name), ["Good"])
+        XCTAssertEqual(manager.places.map(\.name), ["Good"])
+        XCTAssertEqual(manager.recents.map(\.name), ["Good"])
 
         manager.addFavorite(name: "Invalid", coordinate: invalid)
-        manager.recordRecent(name: "Invalid", coordinate: invalid)
+        manager.addFavorite(name: "NaN", coordinate: nonFinite)
+        manager.rememberPlace(name: "InvalidPlace", coordinate: invalid)
+        manager.recordRecent(name: "InvalidRecent", coordinate: nonFinite)
         XCTAssertEqual(manager.favorites.count, 1)
-        XCTAssertTrue(manager.recents.isEmpty)
+        XCTAssertEqual(manager.places.count, 1)
+        XCTAssertEqual(manager.recents.count, 1)
 
         let badImport = try JSONEncoder().encode([
             FavoriteLocation(name: "ValidNew", coordinate: LocationCoordinate(latitude: 37.33, longitude: -122.01)),
