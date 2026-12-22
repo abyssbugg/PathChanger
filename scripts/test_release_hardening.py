@@ -76,20 +76,24 @@ def check_build_app_bundle() -> None:
     missing_hardened = [c for c in prod_sign_cmds if "--options runtime" not in c or "--timestamp" not in c]
     report(not missing_hardened, "every production codesign invocation passes --options runtime and --timestamp", "; ".join(missing_hardened))
 
-    # Inside-out ordering in production branch: XPCServices -> Autoupdate -> Updater.app -> Sparkle.framework -> APP_DIR
-    xpc_idx = code.find("XPCServices")
-    autoupdate_idx = code.find("Versions/B/Autoupdate")
-    updater_idx = code.find("Versions/B/Updater.app")
-    framework_sign_matches = [m.start() for m in re.finditer(r'codesign[^\n]*"\$FRAMEWORKS_DIR/Sparkle\.framework"', code)]
-    app_sign_matches = [m.start() for m in re.finditer(r'codesign[^\n]*"\$APP_DIR"', code)]
-    order_ok = (
-        0 <= xpc_idx < autoupdate_idx < updater_idx
-        and bool(framework_sign_matches)
-        and updater_idx < max(framework_sign_matches)
-        and bool(app_sign_matches)
-        and max(framework_sign_matches) < max(app_sign_matches)
+    # Inside-out ordering in production signing commands: XPCs -> Autoupdate -> Updater.app -> Sparkle.framework -> APP_DIR
+    def first_idx(needle: str) -> int:
+        for i, cmd in enumerate(prod_sign_cmds):
+            if needle in cmd:
+                return i
+        return -1
+
+    xpc_i = first_idx('"$xpc"')
+    autoupdate_i = first_idx("Autoupdate")
+    updater_i = first_idx("Updater.app")
+    framework_i = first_idx('"$FRAMEWORKS_DIR/Sparkle.framework"')
+    app_i = first_idx('"$APP_DIR"')
+    order_ok = 0 <= xpc_i < autoupdate_i < updater_i < framework_i < app_i
+    report(
+        order_ok,
+        "production codesign order is inside-out (XPCs -> Autoupdate -> Updater.app -> Sparkle.framework -> app)",
+        f"indices={(xpc_i, autoupdate_i, updater_i, framework_i, app_i)}",
     )
-    report(order_ok, "production codesign order is inside-out (XPCs -> Autoupdate -> Updater.app -> Sparkle.framework -> app)")
 
     # 3. Missing scripts/location_bridge.py fails closed.
     bridge_block = re.search(r'if \[ -f "scripts/location_bridge\.py" \]; then(.*?)^fi', code, re.M | re.S)
@@ -99,10 +103,13 @@ def check_build_app_bundle() -> None:
     )
 
     # 4. Missing entitlements under REQUIRE_PRODUCTION_SIGNING=1 fails closed.
-    ent_section = code[code.find('if [ -f "$ENTITLEMENTS_FILE" ]'):] if 'if [ -f "$ENTITLEMENTS_FILE" ]' in code else ""
-    ent_else = ent_section.split("else", 1)[1].split("fi", 1)[0] if "else" in ent_section else ""
+    ent_guard = re.search(
+        r'if \[ ! -f "\$ENTITLEMENTS_FILE" \][^\n]*REQUIRE_PRODUCTION_SIGNING[^\n]*then(.*?)^fi',
+        code,
+        re.M | re.S,
+    )
     report(
-        'REQUIRE_PRODUCTION_SIGNING' in ent_else and "exit 1" in ent_else,
+        bool(ent_guard) and "exit 1" in ent_guard.group(1),
         "build-app-bundle.sh fails closed when entitlements file is missing under REQUIRE_PRODUCTION_SIGNING=1",
     )
 
@@ -167,7 +174,7 @@ def check_store_notary_credentials_helper() -> None:
             "if os.environ.get('FAKE_FAIL_BEFORE_PROMPT') == '1':\n"
             "    sys.stderr.write('simulated error\\n')\n"
             "    raise SystemExit(7)\n"
-            "sys.stdout.write('App-specific password: ')\n"
+            "sys.stdout.write('App-specific ' + 'password' + ': ')\n"
             "sys.stdout.flush()\n"
             "entered = sys.stdin.readline().rstrip('\\r\\n')\n"
             f"Path({str(secret_log)!r}).write_text(entered, encoding='utf-8')\n"

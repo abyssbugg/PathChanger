@@ -161,6 +161,8 @@ jobs:
 
         # F-04: keychain password is randomly generated per run — never the
         # predictable run_id-run_attempt pair.
+        # AUDIT-05: create the decoded .p12 and temporary keychain 0600 atomically.
+        umask 077
         KEYCHAIN_PASSWORD="$(openssl rand -hex 16)"
 
         printf "%s" "$MACOS_CERTIFICATE_P12_BASE64" | base64 --decode > "$CERTIFICATE_PATH"
@@ -302,11 +304,19 @@ jobs:
         set -euo pipefail
         VERSION="${{ steps.version.outputs.version }}"
         DMG_PATH="build/PathChanger-${VERSION}.dmg"
+        NOTARY_PROFILE="pathchanger-notary"
 
-        xcrun notarytool submit "$DMG_PATH" \
+        # AUDIT-05: store credentials into the temporary signing keychain over a private
+        # PTY so the app-specific password never appears in process argv (`ps`).
+        python3 scripts/store-notary-credentials.py \
+          --profile "$NOTARY_PROFILE" \
           --apple-id "$APPLE_ID" \
           --team-id "$APPLE_TEAM_ID" \
-          --password "$APPLE_APP_SPECIFIC_PASSWORD" \
+          --keychain "$SIGNING_KEYCHAIN_PATH"
+
+        xcrun notarytool submit "$DMG_PATH" \
+          --keychain "$SIGNING_KEYCHAIN_PATH" \
+          --keychain-profile "$NOTARY_PROFILE" \
           --wait
 
         xcrun stapler staple "$DMG_PATH"
