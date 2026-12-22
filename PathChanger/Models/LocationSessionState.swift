@@ -332,3 +332,182 @@ struct LocationApplicationRequest: Equatable, Sendable {
     /// first, and a bridge left behind made every reapply "stale" (review 2026-11-01).
     var sessionGeneration: UInt64? = nil
 }
+
+// MARK: - Quit Policy
+
+enum LocationQuitChoice: Equatable, Sendable {
+    case clearAndQuit
+    case preserveAndQuit
+    case cancel
+}
+
+enum LocationQuitPreparationResult: Equatable, Sendable {
+    case terminate
+    case cancel
+    case failed(String)
+    /// Fix A: Clear and Quit's Clear was not sent (no connection); the phone may keep the spoofed location.
+    case clearNotSent(String)
+}
+
+@MainActor
+protocol LocationTerminationHandling: AnyObject {
+    var requiresLocationQuitDecision: Bool { get }
+    /// The held location rides a connection that ends shortly after PathChanger quits, so
+    /// Preserve and Quit cannot keep it (the Quit dialog says so).
+    var preservedLocationEndsAfterQuit: Bool { get }
+    func prepareForQuitWithoutLocation() async -> LocationQuitPreparationResult
+    func prepareForQuit(_ choice: LocationQuitChoice) async -> LocationQuitPreparationResult
+}
+
+/// The Quit dialog's message for a held location.
+enum LocationQuitDialogText {
+    static func messageKey(preservedLocationEndsAfterQuit: Bool) -> String {
+        preservedLocationEndsAfterQuit ? "quit.location.message.endsAfterQuit" : "quit.location.message"
+    }
+}
+
+/// Captures session generations before an async Stop-close / Retry-Disconnect await so a
+/// late completion never clobbers a newer connection, Move, Clear, or intervening loss,
+/// while a pre-Stop in-flight apply receipt arriving before close finishes still allows
+/// the confirmed Stop close to end the location (BL-012 / AUDIT-10).
+struct StopCloseSnapshot: Equatable, Sendable {
+    let operationGeneration: UInt64
+    let supersedeGeneration: UInt64
+    let selectedDeviceID: String?
+    let readySession: LocationSessionIdentity?
+
+    func isStillCurrent(
+        operationGeneration: UInt64,
+        supersedeGeneration: UInt64,
+        selectedDeviceID: String?,
+        readySession: LocationSessionIdentity?
+    ) -> Bool {
+        operationGeneration == self.operationGeneration
+            && supersedeGeneration == self.supersedeGeneration
+            && selectedDeviceID == self.selectedDeviceID
+            && Self.sessionMatches(captured: self.readySession, current: readySession)
+    }
+
+    private static func sessionMatches(
+        captured: LocationSessionIdentity?,
+        current: LocationSessionIdentity?
+    ) -> Bool {
+        switch (captured, current) {
+        case (nil, nil):
+            return true
+        case let (lhs?, rhs?):
+            guard lhs.stableDeviceID == rhs.stableDeviceID,
+                  lhs.transport == rhs.transport,
+                  lhs.generation == rhs.generation else {
+                return false
+            }
+            // A pre-Stop pending receipt may refine a provisional `.unresolved` endpoint class
+            // to a concrete class on the same (device, transport, generation) session.
+            return lhs.endpointClass == rhs.endpointClass || lhs.endpointClass == .unresolved
+        default:
+            return false
+        }
+    }
+}
+
+/// The map pin for the location being simulated, separate from the target pin: spoofed when
+/// the device holds it (a current applied receipt), uncertain when it was applied but the
+/// session that holds it is lost or not confirmed, staged when it is only planned and
+/// nothing was sent, such as the last spot a Clear left behind.
+struct LocationMarker: Equatable {
+    enum Style: Equatable {
+        case spoofed
+        case uncertain
+        case staged
+    }
+
+    let coordinate: LocationCoordinate
+    let style: Style
+
+    var accessibilityLabel: String {
+        switch style {
+        case .spoofed: return "Spoofed location"
+        case .uncertain: return "Location uncertain"
+        case .staged: return "Staged location"
+        }
+    }
+
+    /// The applied point when there is one; else the last acknowledged point the phone may
+    /// still hold (uncertain); else the start a Clear staged (where the next Move leaves
+    /// from, also once a Two-Spot destination is picked); else the selected point. Nil when
+    /// there is nothing to mark.
+    static func resolve(
+        applied: LocationCoordinate?,
+        uncertain: LocationCoordinate? = nil,
+        stagedStart: LocationCoordinate?,
+        desired: LocationCoordinate?
+    ) -> LocationMarker? {
+        if let applied { return LocationMarker(coordinate: applied, style: .spoofed) }
+        if let uncertain { return LocationMarker(coordinate: uncertain, style: .uncertain) }
+        return (stagedStart ?? desired).map { LocationMarker(coordinate: $0, style: .staged) }
+    }
+}
+
+/// A Clear that keeps Move blocked: one still running, or one PathChanger could not confirm.
+enum LocationClearBlock: Equatable {
+    case clearInProgress
+    case clearUnresolved
+}
+
+struct HelperDeviceConnection: Equatable, Sendable {
+    let helperPID: Int32
+    let channel: String
+    /// The helper replaced a stalled connection; any location held on it ended.
+    var replaced: Bool = false
+}
+
+enum HelperConnectionStatus: Equatable, Sendable {
+    case connected
+    case notConnected(String)
+}
+
+extension LocationStatusPresentation {
+    /// One formatter for every build: creating one cost more than the rest of the build
+    /// (a live sample, 2026-11-03). ISO8601DateFormatter is thread-safe.
+    static let acknowledgedTimeFormatter = ISO8601DateFormatter()
+
+    static let statusFallbacks: [String: String] = [
+        "location.status.connection.unavailable": "Unavailable",
+        "location.status.connection.ready.usb": "Ready over USB",
+        "location.status.connection.ready.wifi": "Ready over Wi-Fi",
+        "location.status.connection.ready.unknown": "Ready · transport unknown",
+        "location.status.connection.reconnecting": "Reconnecting",
+        "location.status.connection.failed": "Lost",
+        "location.status.application.idle": "Idle",
+        "location.status.application.applying": "Applying",
+        "location.status.application.active.spoofing": "Active / Held",
+        "location.status.application.active.uncertain": "Uncertain",
+        "location.status.application.uncertain": "Uncertain",
+        "location.status.application.lost": "Lost",
+        "location.status.application.clearing": "Clearing",
+        "location.status.application.failed": "Failed",
+        "location.status.movement.idle": "Idle",
+        "location.status.movement.moving": "Moving",
+        "location.status.movement.paused": "Paused",
+        "location.status.movement.completed": "Completed"
+    ]
+
+    static func localizedStatus(_ key: String, comment: String) -> String {
+        let localized = NSLocalizedString(key, comment: comment)
+        return localized == key ? (statusFallbacks[key] ?? key) : localized
+    }
+
+    static func isBusy(_ phase: LocationApplicationPhase) -> Bool {
+        if case .applying = phase { return true }; if case .clearing = phase { return true }; return false
+    }
+
+    static func transportName(_ value: LocationTransport) -> String { value == .usb ? "USB" : "Wi-Fi" }
+
+    static func measuredTransportName(_ value: MeasuredTransport) -> String {
+        switch value {
+        case .usb: return "USB"
+        case .network: return "Wi-Fi"
+        case .unknown: return "unknown"
+        }
+    }
+}

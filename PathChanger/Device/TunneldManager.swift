@@ -186,18 +186,6 @@ struct TunnelInfo: Equatable {
     }
 }
 
-struct HelperDeviceConnection: Equatable, Sendable {
-    let helperPID: Int32
-    let channel: String
-    /// The helper replaced a stalled connection; any location held on it ended.
-    var replaced: Bool = false
-}
-
-enum HelperConnectionStatus: Equatable, Sendable {
-    case connected
-    case notConnected(String)
-}
-
 /// The app's single connection to a device: the managed location helper's in-process
 /// pymobiledevice3 userspace tunnel (Option A, owner decision 2026-11-01). Live on
 /// iOS 27.2 the `start-tunnel --native` RSD refused the location service 3/3 while
@@ -1028,22 +1016,32 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
         let previous = helperStop?.task
         let task = Task { @MainActor [weak self] in
             _ = await previous?.value
-            var allConfirmed = true
-            for id in ids {
-                let transport = transports[id] ?? .wifi
-                // The attached helper reports no connection: nothing is held to close.
-                // Finding 3 (plan r2, same rule as Stop): probe, still close, confirmed only if live.
-                let live = await connector.deviceConnectionStatus(id, transport: transport) == .connected
-                if !live { allConfirmed = false }
-                connector.suspendLocationCommands(for: id)
-                if !(await connector.disconnectDevice(id, transport: transport)) { allConfirmed = false }
-            }
-            self?.finishStopDisconnect(generation: generation, ids: ids, allConfirmed: allConfirmed,
-                                       unmatchedSessions: unmatchedSessions)
+            guard let self else { return false }
+            let allConfirmed = await self.performRetryStopDisconnect(
+                generation: generation, ids: ids, transports: transports, connector: connector
+            )
+            self.finishStopDisconnect(generation: generation, ids: ids, allConfirmed: allConfirmed,
+                                      unmatchedSessions: unmatchedSessions)
             return allConfirmed
         }
         helperStop = (Set(ids), task)
         _ = await task.value
+    }
+
+    private func performRetryStopDisconnect(
+        generation: UInt64, ids: [String], transports: [String: LocationTransport], connector: any DeviceConnectionOpening
+    ) async -> Bool {
+        var allConfirmed = true
+        for id in ids {
+            guard stopDisconnectGeneration == generation, isStoppedByUser else { return false }
+            let transport = transports[id] ?? .wifi
+            let live = await connector.deviceConnectionStatus(id, transport: transport) == .connected
+            guard stopDisconnectGeneration == generation, isStoppedByUser else { return false }
+            if !live { allConfirmed = false }
+            connector.suspendLocationCommands(for: id)
+            if !(await connector.disconnectDevice(id, transport: transport)) { allConfirmed = false }
+        }
+        return allConfirmed
     }
 
     /// Start the tunnel in the preferred mode. There is no fallback to another mode.
