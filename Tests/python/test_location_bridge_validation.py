@@ -13,6 +13,7 @@ import signal
 import sys
 import tempfile
 import unittest
+import uuid
 from pathlib import Path
 from unittest import mock
 
@@ -23,7 +24,7 @@ lb = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(lb)
 
 UDID = "00008130-0011223344556677"
-TOKEN = "token-for-tests"
+TEST_AUTH = f"audit13-{uuid.uuid4().hex}"
 OK_SET = {"success": True, "actual_channel": "usbmux", "endpoint_class": "direct",
           "physical_transport": "USB"}
 
@@ -96,7 +97,7 @@ class FakeWriter:
 
 def ping_line(request_id):
     return (json.dumps({"cmd": "ping", "request_id": request_id, "session_generation": 1,
-                        "auth_token": TOKEN}) + "\n").encode()
+                        "auth_token": TEST_AUTH}) + "\n").encode()
 
 
 class SocketWritesAreBounded(unittest.TestCase):
@@ -122,7 +123,7 @@ class SocketWritesAreBounded(unittest.TestCase):
 
         async def run():
             await asyncio.wait_for(lb._handle_socket_client(
-                reader, writer, None, TOKEN, "helper-t", "/nonexistent/helper.json", clients), 5.0)
+                reader, writer, None, TEST_AUTH, "helper-t", "/nonexistent/helper.json", clients), 5.0)
 
         asyncio.run(run())
         return reader, clients
@@ -184,12 +185,12 @@ class SocketWritesAreBounded(unittest.TestCase):
 
 class ShutdownRemovesOnlyThisHelpersRecord(unittest.TestCase):
     def setUp(self):
-        self.directory = tempfile.mkdtemp(prefix="pc-a13-", dir="/tmp")
+        self.directory = tempfile.mkdtemp(prefix="pc-a13-")
         self.record_path = os.path.join(self.directory, "helper.json")
         self.socket_path = os.path.join(self.directory, "h.sock")
         self.token_path = os.path.join(self.directory, "token")
         with open(self.token_path, "w", encoding="utf-8") as token_file:
-            token_file.write(TOKEN)
+            token_file.write(TEST_AUTH)
         os.chmod(self.token_path, 0o600)
         self.saved = (sys.argv, signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT))
 
@@ -210,16 +211,15 @@ class ShutdownRemovesOnlyThisHelpersRecord(unittest.TestCase):
 
     def test_a_record_naming_another_helper_survives_even_with_this_pid(self):
         # A successor's record that carries a reused PID equal to ours.
+        other_socket = os.path.join(self.directory, "other.sock")
         with lb._helper_record_lock(self.record_path):
             lb._replace_helper_record(self.record_path, lb._helper_identity_record(
-                "/tmp/other.sock", "other-token", "successor-helper"))
+                other_socket, "other-auth", "successor-helper"))
         record = lb._read_helper_record(self.record_path)
         self.assertEqual(record["pid"], os.getpid())
-        os.chmod(self.directory, 0o755)  # startup fails before this helper publishes
-        try:
-            output = self.run_main()
-        finally:
-            os.chmod(self.directory, 0o700)
+        # A non-socket file at socket_path makes _prepare_socket_path fail before this helper publishes.
+        Path(self.socket_path).write_text("blocker", encoding="utf-8")
+        output = self.run_main()
         self.assertIn("Internal error", output)
         self.assertTrue(os.path.exists(self.record_path), "a successor's record was removed by PID")
         self.assertEqual(lb._read_helper_record(self.record_path)["helper_id"], "successor-helper")
@@ -236,9 +236,10 @@ class ShutdownRemovesOnlyThisHelpersRecord(unittest.TestCase):
     # PR 27 review (sourcery 4986349004): a token that fails to load leaves no helper_id, and this
     # helper never published a record, so a record carrying our (reused) PID is another helper's.
     def test_a_record_with_this_pid_survives_a_token_that_fails_to_load(self):
+        other_socket = os.path.join(self.directory, "other.sock")
         with lb._helper_record_lock(self.record_path):
             lb._replace_helper_record(self.record_path, lb._helper_identity_record(
-                "/tmp/other.sock", "other-token", "successor-helper"))
+                other_socket, "other-auth", "successor-helper"))
         self.assertEqual(lb._read_helper_record(self.record_path)["pid"], os.getpid())
         os.chmod(self.token_path, 0o644)  # _load_auth_token refuses a token others can read
         output = self.run_main()
@@ -258,7 +259,8 @@ class AFailedOwnershipRecordIsReconciled(unittest.TestCase):
     def setUp(self):
         self._directory = tempfile.TemporaryDirectory()
         self.path = os.path.join(self._directory.name, "helper.json")
-        lb._write_helper_record(self.path, "/tmp/sock", "token", "helper-id")
+        self.sock_path = os.path.join(self._directory.name, "sock")
+        lb._write_helper_record(self.path, self.sock_path, TEST_AUTH, "helper-id")
         self.saved = (lb.process_command, lb.json.dump)
         lb._unrecorded_location_results.clear()
 
@@ -440,10 +442,10 @@ class ABooleanGenerationIsNeverEchoed(unittest.TestCase):
             return None
         for value in (True, False):
             line = (json.dumps({"cmd": "ping", "request_id": "b1", "session_generation": value,
-                                "auth_token": TOKEN}) + "\n").encode()
+                                "auth_token": TEST_AUTH}) + "\n").encode()
             writer = FakeWriter(drain)
             asyncio.run(asyncio.wait_for(lb._handle_socket_client(
-                FakeReader([line]), writer, None, TOKEN, "helper-t", "/nonexistent/helper.json", set()), 5.0))
+                FakeReader([line]), writer, None, TEST_AUTH, "helper-t", "/nonexistent/helper.json", set()), 5.0))
             response = json.loads(writer.written[0])
             self.assertEqual(response["code"], "INVALID_REQUEST")
             self.assertEqual(response["request_id"], "b1")
@@ -459,6 +461,108 @@ class ABooleanGenerationIsNeverEchoed(unittest.TestCase):
         response = json.loads(output.getvalue().splitlines()[0])
         self.assertEqual(response["code"], "INVALID_REQUEST")
         self.assertNotIn("session_generation", response)
+
+
+class DeferredResultsAreBoundToTheirHelper(unittest.TestCase):
+    # PR 27 review round 2 (coderabbit 4987221286): a delayed result from an earlier helper must
+    # never modify a successor helper's ownership record; stale entries are discarded while
+    # matching-helper retries stay preserved.
+    def setUp(self):
+        self._directory = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self._directory.name, "helper.json")
+        self.sock_path = os.path.join(self._directory.name, "sock")
+        lb._write_helper_record(self.path, self.sock_path, TEST_AUTH, "helper-a")
+        self.saved = (lb.process_command, lb.json.dump)
+        lb._unrecorded_location_results.clear()
+
+        async def process(connection, request):
+            if request["cmd"] == "set_location":
+                return dict(OK_SET)
+            return {"success": True}
+
+        lb.process_command = process
+        self.connection = lb.DeviceConnection()
+
+    def tearDown(self):
+        lb.process_command, lb.json.dump = self.saved
+        lb._unrecorded_location_results.clear()
+        self._directory.cleanup()
+
+    def send_over_socket(self, helper_id, request):
+        payload = dict(request)
+        payload["auth_token"] = TEST_AUTH
+        line = (json.dumps(payload) + "\n").encode()
+
+        async def drain():
+            return None
+
+        writer = FakeWriter(drain)
+        asyncio.run(asyncio.wait_for(lb._handle_socket_client(
+            FakeReader([line]), writer, self.connection, TEST_AUTH, helper_id, self.path, set()
+        ), 5.0))
+        return json.loads(writer.written[0])
+
+    def break_writes(self):
+        def broken_dump(obj, destination, **kwargs):
+            raise OSError("disk full")
+        lb.json.dump = broken_dump
+
+    def sessions(self):
+        return lb._read_helper_record(self.path).get("active_sessions", [])
+
+    def results(self):
+        return lb._read_helper_record(self.path).get("recent_results", [])
+
+    def test_a_stale_helpers_deferred_clear_does_not_erase_a_successors_session(self):
+        self.assertTrue(self.send_over_socket("helper-a", set_request(request_id="r-a"))["success"])
+        self.break_writes()
+        clear_resp = self.send_over_socket("helper-a", set_request(cmd="clear_location", request_id="c-a"))
+        self.assertEqual(clear_resp["code"], "OWNERSHIP_RECORD_FAILED")
+
+        # Successor helper B (a separate process) publishes at the same record path and records
+        # its own active session without seeing helper A's in-memory pending dictionary.
+        lb.json.dump = self.saved[1]
+        lb._write_helper_record(self.path, self.sock_path, TEST_AUTH, "helper-b")
+        lb._record_location_result(self.path, set_request(request_id="r-b"), dict(OK_SET))
+        self.assertEqual([s["request_id"] for s in self.sessions()], ["r-b"])
+
+        # An already-connected client sends helper A a connection_status request.
+        self.assertTrue(self.send_over_socket("helper-a", status_request("p-a"))["success"])
+
+        self.assertEqual(lb._read_helper_record(self.path)["helper_id"], "helper-b")
+        self.assertEqual([s["request_id"] for s in self.sessions()], ["r-b"],
+                         "helper A's stale clear erased helper B's active session")
+        self.assertNotIn("c-a", [r["request_id"] for r in self.results()],
+                         "helper A's stale clear polluted helper B's recent_results")
+        self.assertEqual(lb._unrecorded_location_results, {},
+                         "stale pending result was not discarded after seeing successor helper B")
+
+    def test_a_stale_helpers_deferred_set_does_not_pollute_a_successors_record(self):
+        self.break_writes()
+        resp = self.send_over_socket("helper-a", set_request(request_id="r-a"))
+        self.assertEqual(resp["code"], "OWNERSHIP_RECORD_FAILED")
+
+        lb.json.dump = self.saved[1]
+        lb._write_helper_record(self.path, self.sock_path, TEST_AUTH, "helper-b")
+        self.assertTrue(self.send_over_socket("helper-a", status_request("p-a"))["success"])
+
+        self.assertEqual(self.sessions(), [], "helper A's stale set added a session to helper B's record")
+        self.assertEqual(lb._unrecorded_location_results, {})
+
+    def test_a_matching_helper_still_retries_and_preserves_pending_on_write_error(self):
+        # Uppercase helper_id in record (Foundation JSONEncoder casing) still matches.
+        lb._write_helper_record(self.path, self.sock_path, TEST_AUTH, "HELPER-A")
+        self.assertTrue(self.send_over_socket("helper-a", set_request(request_id="r-a"))["success"])
+        self.break_writes()
+        self.send_over_socket("helper-a", set_request(cmd="clear_location", request_id="c-a"))
+        # First retry still fails to write: pending entry must stay queued.
+        self.send_over_socket("helper-a", status_request("p1"))
+        self.assertEqual(len(lb._unrecorded_location_results), 1)
+        # Once writes succeed, the matching helper clears its own session.
+        lb.json.dump = self.saved[1]
+        self.send_over_socket("helper-a", status_request("p2"))
+        self.assertEqual(self.sessions(), [])
+        self.assertEqual(lb._unrecorded_location_results, {})
 
 
 if __name__ == "__main__":
