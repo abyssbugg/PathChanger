@@ -2154,8 +2154,7 @@ async def _execute_validated_socket_command(
                 _unrecorded_location_results.pop(key, None)
             else:
                 # A failure was recorded; the earlier success still owns the device.
-                if request.get("cmd") not in _COMMANDS_OUTSIDE_COMMAND_LOCK:
-        _retry_unrecorded_location_result(record_path, request, helper_id=helper_id)
+                _retry_unrecorded_location_result(record_path, request, helper_id=helper_id)
     return response
 
 
