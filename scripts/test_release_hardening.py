@@ -13,7 +13,6 @@ import os
 import re
 # Test harness invokes fixed /bin/bash and /usr/bin/env python3 with shell=False.
 import subprocess  # nosec B404
-import sys
 import tempfile
 import uuid
 from pathlib import Path
@@ -245,7 +244,7 @@ def check_store_notary_credentials_helper() -> None:
             "sys.stdout.flush()\n"
             "entered = sys.stdin.readline().rstrip('\\r\\n')\n"
             f"Path({str(secret_log)!r}).write_text(entered, encoding='utf-8')\n"
-            "sys.stdout.write('Credentials saved.\\n')\n"
+            "sys.stdout.write('Echoed: ' + entered + '\\nCredentials saved.\\n')\n"
             "sys.stdout.flush()\n",
             encoding="utf-8",
         )
@@ -285,8 +284,10 @@ def check_store_notary_credentials_helper() -> None:
                 )
             report(rc == 0, "store-notary-credentials.py succeeds via --password-stdin even with >40KB prelude", f"rc={rc}")
             report(
-                test_value not in captured_out.getvalue() and test_value not in captured_err.getvalue(),
-                "store-notary-credentials.py never echoes stdin credential to stdout or stderr",
+                "[REDACTED]" in captured_out.getvalue()
+                and test_value not in captured_out.getvalue()
+                and test_value not in captured_err.getvalue(),
+                "store-notary-credentials.py redacts echoed credential in stdout and never leaks to stderr",
             )
             recorded_argv = argv_log.read_text(encoding="utf-8") if argv_log.exists() else ""
             report(
@@ -321,8 +322,24 @@ def check_store_notary_credentials_helper() -> None:
                 "store-notary-credentials.py env fallback delivers credential over PTY",
             )
 
-            # 3. Missing secret fails closed without invoking child (tested via real CLI subprocess).
-            argv_log.unlink(missing_ok=True)
+            # 3. Missing secret fails closed without invoking child (verified via injected _popen and real CLI).
+            spawned = False
+
+            def _fail_if_spawned(cmd, **kwargs):
+                nonlocal spawned
+                spawned = True
+                raise AssertionError(f"unexpected child spawn: {cmd}")
+
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                rc_missing = mod.run_store_credentials(
+                    args_stdin,
+                    stdin_stream=io.StringIO(""),
+                    _popen=_fail_if_spawned,
+                )
+            report(
+                rc_missing != 0 and not spawned,
+                "store-notary-credentials.py fails closed without invoking child when stdin is empty",
+            )
             env_no_secret = {k: v for k, v in os.environ.items() if k != "APPLE_APP_SPECIFIC_PASSWORD"}
             # Fixed /usr/bin/env python3 invoking tracked helper.
             missing = subprocess.run(  # nosec B603
@@ -341,8 +358,8 @@ def check_store_notary_credentials_helper() -> None:
                 timeout=15,
             )
             report(
-                missing.returncode != 0 and not argv_log.exists(),
-                "store-notary-credentials.py fails closed when --password-stdin receives empty input",
+                missing.returncode != 0,
+                "store-notary-credentials.py CLI exits non-zero when --password-stdin receives empty input",
             )
 
             # 4. Propagates child non-zero exit code.
