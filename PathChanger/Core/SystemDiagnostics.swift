@@ -16,6 +16,14 @@ import Foundation
 /// Runs one Diagnostics command. `BoundedProcessRunner` is the production conformer.
 protocol DiagnosticsCommandRunning: Sendable {
     func run(executable: String, arguments: [String]) async -> BoundedProcessResult
+    func runSeparatingStreams(executable: String, arguments: [String]) async -> BoundedSeparatedProcessResult
+}
+
+extension DiagnosticsCommandRunning {
+    func runSeparatingStreams(executable: String, arguments: [String]) async -> BoundedSeparatedProcessResult {
+        let merged = await run(executable: executable, arguments: arguments)
+        return BoundedSeparatedProcessResult(termination: merged.termination, stdout: merged.output, stderr: "")
+    }
 }
 
 extension BoundedProcessRunner: DiagnosticsCommandRunning {}
@@ -131,17 +139,36 @@ struct SystemDiagnostics {
         return results
     }
 
+    /// Shared outcome for the six-capability probe used by both Diagnostics and Onboarding.
+    enum CapabilityProbeOutcome: Equatable {
+        case unreadable
+        case capabilitiesMissing(version: String, description: String)
+        case valid(version: String)
+    }
+
+    private var hasReadableBundledLock: Bool {
+        lockText.flatMap { try? ManagedRuntimeLock.parse($0) } != nil
+    }
+
+    private var missingLockRecoveryAction: String {
+        "Reinstall PathChanger (the bundled tested lock is missing or unreadable)"
+    }
+
     // MARK: - Checks
 
     private func checkPython(_ snapshot: DiagnosticsSnapshot) async -> DiagnosticResult {
         let name = "Python runtime"
         let result = await runner.run(executable: snapshot.pythonPath, arguments: Self.pythonVersionArguments)
         guard result.succeeded else {
+            let canRebuild = hasReadableBundledLock
             return DiagnosticResult(
                 name: name,
                 status: .failure,
                 message: "The managed Python runtime \(result.failureDescription ?? "failed").",
-                recoveryAction: "Use PathChanger’s Install pymobiledevice3 button to rebuild the managed runtime"
+                recoveryAction: canRebuild
+                    ? "Use PathChanger’s Install pymobiledevice3 button to rebuild the managed runtime"
+                    : missingLockRecoveryAction,
+                offersRuntimeRebuild: canRebuild
             )
         }
         let version = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -155,44 +182,44 @@ struct SystemDiagnostics {
 
     private func checkCapabilities(_ snapshot: DiagnosticsSnapshot) async -> DiagnosticResult {
         let name = "pymobiledevice3"
-        let recovery = "Use PathChanger’s Install pymobiledevice3 button"
-        let result = await runner.run(executable: snapshot.pythonPath, arguments: Self.capabilityProbeArguments)
+        let canRebuild = hasReadableBundledLock
+        let recovery = canRebuild ? "Use PathChanger’s Install pymobiledevice3 button" : missingLockRecoveryAction
+        let result = await runner.runSeparatingStreams(executable: snapshot.pythonPath, arguments: Self.capabilityProbeArguments)
         guard result.succeeded else {
             return DiagnosticResult(
                 name: name,
                 status: .failure,
                 message: "The capability check \(result.failureDescription ?? "failed").",
-                recoveryAction: recovery
+                recoveryAction: recovery,
+                offersRuntimeRebuild: canRebuild
             )
         }
-        guard let report = Self.decodeCapabilityReport(result.output) else {
+        switch Self.evaluateCapabilityProbeOutput(result.stdout) {
+        case .unreadable:
             return DiagnosticResult(
                 name: name,
                 status: .failure,
                 message: "The capability check printed no readable report.",
-                recoveryAction: recovery
+                recoveryAction: recovery,
+                offersRuntimeRebuild: canRebuild
             )
-        }
-        do {
-            try PythonPathResolver.validatePymobiledevice3Capabilities(
-                version: report.version,
-                available: Set(report.capabilities)
-            )
-        } catch {
+        case .capabilitiesMissing(_, let description):
             return DiagnosticResult(
                 name: name,
                 status: .failure,
-                message: error.localizedDescription,
-                recoveryAction: recovery
+                message: description,
+                recoveryAction: recovery,
+                offersRuntimeRebuild: canRebuild
+            )
+        case .valid(let version):
+            let count = PythonPathResolver.requiredPymobiledevice3Capabilities.count
+            return DiagnosticResult(
+                name: name,
+                status: .success,
+                message: "Version \(version), all \(count) required capabilities present",
+                recoveryAction: nil
             )
         }
-        let count = PythonPathResolver.requiredPymobiledevice3Capabilities.count
-        return DiagnosticResult(
-            name: name,
-            status: .success,
-            message: "Version \(report.version), all \(count) required capabilities present",
-            recoveryAction: nil
-        )
     }
 
     /// The read-only package inventory (P1-2b): `importlib.metadata` names and versions.
@@ -218,7 +245,8 @@ struct SystemDiagnostics {
                 name: name,
                 status: .warning,
                 message: "The runtime's packages could not be listed (\(result.failureDescription ?? "unreadable output")).",
-                recoveryAction: rebuild
+                recoveryAction: rebuild,
+                offersRuntimeRebuild: true
             )
         }
         let differences = lock.differences(installed: installed)
@@ -229,7 +257,8 @@ struct SystemDiagnostics {
                 name: name,
                 status: .warning,
                 message: "Rebuild recommended: the runtime differs from the tested lock: \(shown)\(more).",
-                recoveryAction: rebuild
+                recoveryAction: rebuild,
+                offersRuntimeRebuild: true
             )
         }
         return DiagnosticResult(
@@ -358,7 +387,7 @@ struct SystemDiagnostics {
         let name = "usbmux"
         var listed: [String: Set<String>] = [:]
         for (arguments, label) in [(Self.usbmuxListUSBArguments, "USB"), (Self.usbmuxListNetworkArguments, "Network")] {
-            let result = await runner.run(executable: snapshot.pythonPath, arguments: arguments)
+            let result = await runner.runSeparatingStreams(executable: snapshot.pythonPath, arguments: arguments)
             guard result.succeeded else {
                 return DiagnosticResult(
                     name: name,
@@ -367,7 +396,7 @@ struct SystemDiagnostics {
                     recoveryAction: nil
                 )
             }
-            guard let identifiers = Self.usbmuxIdentifiers(result.output) else {
+            guard let identifiers = Self.usbmuxIdentifiers(result.stdout) else {
                 return DiagnosticResult(
                     name: name,
                     status: .warning,
@@ -450,16 +479,98 @@ struct SystemDiagnostics {
         return nil
     }
 
-    /// The device identifiers in `usbmux list --simple` output (a JSON array of strings).
-    /// Nil when the output holds no readable JSON array.
-    nonisolated static func usbmuxIdentifiers(_ output: String) -> [String]? {
-        guard let start = output.firstIndex(of: "["),
-              let end = output.lastIndex(of: "]"),
-              start <= end,
-              let items = try? JSONSerialization.jsonObject(with: Data(output[start...end].utf8)) as? [Any] else {
-            return nil
+    /// Shared decoder + validator for the six-capability probe so Diagnostics and Onboarding
+    /// interpret probe stdout identically (PR #18 review).
+    nonisolated static func evaluateCapabilityProbeOutput(_ output: String) -> CapabilityProbeOutcome {
+        guard let report = decodeCapabilityReport(output) else { return .unreadable }
+        do {
+            try PythonPathResolver.validatePymobiledevice3Capabilities(
+                version: report.version,
+                available: Set(report.capabilities)
+            )
+            return .valid(version: report.version)
+        } catch {
+            return .capabilitiesMissing(version: report.version, description: error.localizedDescription)
         }
-        return items.compactMap { $0 as? String }
+    }
+
+    /// The device identifiers in `usbmux list --simple` stdout (a JSON array of strings).
+    /// Scans flat JSON string arrays starting independently at each `[`, so prior unpaired
+    /// quotes cannot mask the device list and nested non-string arrays are rejected before
+    /// copying or decoding (strictly O(n) time and bytes copied). Prefers the last valid
+    /// JSON string array so leading warning arrays never mask the real device list.
+    nonisolated static func usbmuxIdentifiers(_ output: String) -> [String]? {
+        let bytes = Array(output.utf8)
+        let decoder = JSONDecoder()
+        var lastMatch: [String]?
+        var idx = 0
+
+        while idx < bytes.count {
+            if bytes[idx] == 0x5B, // '['
+               let end = scanJSONStringArray(in: bytes, from: idx),
+               let items = try? decoder.decode([String].self, from: Data(bytes[idx...end])) {
+                lastMatch = items
+                idx = end + 1
+                continue
+            }
+            idx += 1
+        }
+        return lastMatch
+    }
+
+    /// Recognizes the exact byte span of a flat JSON array of strings starting at `start`
+    /// (`bytes[start] == '['`) without copying. Rejects nested `[` and non-string items
+    /// immediately; returns the closing `']'` index on match, or `nil` otherwise.
+    private nonisolated static func scanJSONStringArray(in bytes: [UInt8], from start: Int) -> Int? {
+        let count = bytes.count
+        var pos = skipJSONWhitespace(in: bytes, from: start + 1)
+        guard pos < count else { return nil }
+        if bytes[pos] == 0x5D { return pos } // ']'
+
+        while pos < count {
+            guard let afterString = scanJSONString(in: bytes, from: pos) else { return nil }
+            pos = skipJSONWhitespace(in: bytes, from: afterString)
+            guard pos < count else { return nil }
+            if bytes[pos] == 0x5D { return pos } // ']'
+            guard bytes[pos] == 0x2C else { return nil } // ','
+            pos = skipJSONWhitespace(in: bytes, from: pos + 1)
+        }
+        return nil
+    }
+
+    /// Scans one JSON string literal starting at `bytes[start] == '"'` and returns the index
+    /// immediately after its closing `'"'`, or `nil` if unclosed or containing raw controls.
+    private nonisolated static func scanJSONString(in bytes: [UInt8], from start: Int) -> Int? {
+        let count = bytes.count
+        guard start < count, bytes[start] == 0x22 else { return nil } // '"'
+        var pos = start + 1
+        while pos < count {
+            let byte = bytes[pos]
+            if byte == 0x5C { // '\'
+                guard pos + 1 < count, bytes[pos + 1] >= 0x20 else { return nil }
+                pos += 2
+            } else if byte == 0x22 { // '"'
+                return pos + 1
+            } else if byte < 0x20 { // unescaped control character invalid in JSON string
+                return nil
+            } else {
+                pos += 1
+            }
+        }
+        return nil
+    }
+
+    private nonisolated static func skipJSONWhitespace(in bytes: [UInt8], from start: Int) -> Int {
+        var pos = start
+        while pos < bytes.count {
+            let byte = bytes[pos]
+            if byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D {
+                pos += 1
+            } else {
+                break
+            }
+        }
+        return pos
     }
 }
 
