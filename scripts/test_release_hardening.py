@@ -1,0 +1,487 @@
+#!/usr/bin/env python3
+"""Static and behavioral tests for release packaging & workflow hardening (BL-001 / AUDIT-06, BL-010 / AUDIT-05).
+
+Run: python3 scripts/test_release_hardening.py
+"""
+
+from __future__ import annotations
+
+import contextlib
+import importlib.util
+import io
+import os
+import re
+# Test harness invokes fixed /bin/bash and /usr/bin/env python3 with shell=False.
+import subprocess  # nosec B404
+import tempfile
+import uuid
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+PASS_COUNT = 0
+FAIL_COUNT = 0
+
+
+def report(ok: bool, name: str, detail: str = "") -> None:
+    global PASS_COUNT, FAIL_COUNT
+    if ok:
+        PASS_COUNT += 1
+        print(f"PASS {name}")
+    else:
+        FAIL_COUNT += 1
+        print(f"FAIL {name}{': ' + detail if detail else ''}")
+
+
+def strip_comments(text: str) -> str:
+    return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+
+
+def join_continuations(text: str) -> list[str]:
+    """Join backslash-continued shell lines into logical commands."""
+    commands: list[str] = []
+    buf = ""
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            if buf:
+                commands.append(buf)
+                buf = ""
+            continue
+        if line.endswith("\\"):
+            buf += line[:-1].rstrip() + " "
+        else:
+            buf += line
+            commands.append(buf)
+            buf = ""
+    if buf:
+        commands.append(buf)
+    return commands
+
+
+def check_build_app_bundle() -> None:
+    script_path = ROOT / "build-app-bundle.sh"
+    raw = script_path.read_text(encoding="utf-8")
+    code = strip_comments(raw)
+    cmds = join_continuations(raw)
+
+    # Fixed /bin/bash syntax check of tracked build script.
+    syntax = subprocess.run(  # nosec B603
+        ["/bin/bash", "-n", str(script_path)], capture_output=True, text=True
+    )
+    report(syntax.returncode == 0, "build-app-bundle.sh passes bash -n", syntax.stderr.strip())
+
+    # 1. Never pass --deep to codesign when signing (verification --verify --deep is allowed).
+    sign_cmds = [c for c in cmds if "codesign " in c and "--sign" in c]
+    deep_sign_cmds = [c for c in sign_cmds if "--deep" in c]
+    report(len(sign_cmds) >= 5, "build-app-bundle.sh signs nested components individually", f"found {len(sign_cmds)} sign commands")
+    report(not deep_sign_cmds, "build-app-bundle.sh never uses deprecated --deep for codesign --sign", "; ".join(deep_sign_cmds))
+
+    # 2. Production signing signs inside-out with --options runtime and --timestamp on every component.
+    prod_sign_cmds = [c for c in sign_cmds if '"$SIGNING_IDENTITY"' in c]
+    report(len(prod_sign_cmds) >= 5, "production signing covers XPCs, Autoupdate, Updater.app, Sparkle.framework, and app", f"found {len(prod_sign_cmds)}")
+    missing_hardened = [c for c in prod_sign_cmds if "--options runtime" not in c or "--timestamp" not in c]
+    report(not missing_hardened, "every production codesign invocation passes --options runtime and --timestamp", "; ".join(missing_hardened))
+
+    # Inside-out ordering in production signing commands: XPCs -> Autoupdate -> Updater.app -> Sparkle.framework -> APP_DIR
+    def first_idx(needle: str) -> int:
+        for i, cmd in enumerate(prod_sign_cmds):
+            if needle in cmd:
+                return i
+        return -1
+
+    xpc_i = first_idx('"$xpc"')
+    autoupdate_i = first_idx("Autoupdate")
+    updater_i = first_idx("Updater.app")
+    framework_i = first_idx('"$FRAMEWORKS_DIR/Sparkle.framework"')
+    app_i = first_idx('"$APP_DIR"')
+    order_ok = 0 <= xpc_i < autoupdate_i < updater_i < framework_i < app_i
+    report(
+        order_ok,
+        "production codesign order is inside-out (XPCs -> Autoupdate -> Updater.app -> Sparkle.framework -> app)",
+        f"indices={(xpc_i, autoupdate_i, updater_i, framework_i, app_i)}",
+    )
+
+    # 3. Missing scripts/location_bridge.py fails closed.
+    bridge_block = re.search(r'if \[ -f "scripts/location_bridge\.py" \]; then(.*?)^fi', code, re.M | re.S)
+    report(
+        bool(bridge_block) and "exit 1" in bridge_block.group(1),
+        "build-app-bundle.sh fails closed when scripts/location_bridge.py is missing",
+    )
+
+    # 4. Missing entitlements under REQUIRE_PRODUCTION_SIGNING=1 fails closed.
+    ent_guard = re.search(
+        r'if \[ ! -f "\$ENTITLEMENTS_FILE" \][^\n]*REQUIRE_PRODUCTION_SIGNING[^\n]*then(.*?)^fi',
+        code,
+        re.M | re.S,
+    )
+    report(
+        bool(ent_guard) and "exit 1" in ent_guard.group(1),
+        "build-app-bundle.sh fails closed when entitlements file is missing under REQUIRE_PRODUCTION_SIGNING=1",
+    )
+
+    # 5. Deterministic Sparkle.framework resolution prefers $BUILD_BIN_PATH and avoids blind `find .build -name "Sparkle.framework"`.
+    report(
+        '"$BUILD_BIN_PATH/Sparkle.framework"' in code,
+        "build-app-bundle.sh checks $BUILD_BIN_PATH/Sparkle.framework first",
+    )
+    report(
+        'find .build -name "Sparkle.framework"' not in code,
+        "build-app-bundle.sh does not blindly grab the first Sparkle.framework anywhere under .build",
+    )
+
+
+def check_release_workflows() -> None:
+    for wf_name in ("release.yml", "release-validation.yml"):
+        text = (ROOT / ".github" / "workflows" / wf_name).read_text(encoding="utf-8")
+        code = strip_comments(text)
+
+        # 1. umask 077 and exclusive mktemp before .p12 base64 decode
+        cert_section = re.search(r"Import Developer ID Certificate(.*?)Setup Sparkle", code, re.S)
+        umask_ok = False
+        mktemp_ok = False
+        if cert_section:
+            body = cert_section.group(1)
+            umask_pos = body.find("umask 077")
+            mktemp_pos = body.find("mktemp")
+            decode_pos = body.find("base64 --decode")
+            umask_ok = 0 <= umask_pos < decode_pos
+            mktemp_ok = (
+                0 <= umask_pos < mktemp_pos < decode_pos
+                and 'CERTIFICATE_PATH="$(mktemp ' in body
+            )
+        report(umask_ok, f"{wf_name} sets umask 077 before decoding .p12 certificate")
+        report(mktemp_ok, f"{wf_name} creates .p12 exclusively via mktemp under umask 077")
+
+        # 2. No --password on notarytool argv; secret piped via stdin + env -u + unset before submit
+        notary_section = re.search(r"Notarize and Staple DMG(.*?)Validate Gatekeeper", code, re.S)
+        notary_body = notary_section.group(1) if notary_section else ""
+        report(bool(notary_body), f"{wf_name} has Notarize and Staple DMG step")
+        report(
+            "--password" not in re.sub(r"--password-stdin\b", "", notary_body),
+            f"{wf_name} never passes --password on notarytool argv",
+        )
+        notary_cmds = join_continuations(notary_body)
+        helper_cmd = next((c for c in notary_cmds if "scripts/store-notary-credentials.py" in c), "")
+        submit_cmd = next((c for c in notary_cmds if "xcrun notarytool submit" in c), "")
+        helper_profile = re.search(r'--profile\s+("?[^"\s]+"?)', helper_cmd)
+        submit_profile = re.search(r'--keychain-profile\s+("?[^"\s]+"?)', submit_cmd)
+        profiles_match = (
+            helper_profile is not None
+            and submit_profile is not None
+            and helper_profile.group(1) == submit_profile.group(1)
+        )
+        report(
+            bool(helper_cmd)
+            and "--password-stdin" in helper_cmd
+            and "env -u APPLE_APP_SPECIFIC_PASSWORD" in helper_cmd
+            and '--keychain "$SIGNING_KEYCHAIN_PATH"' in helper_cmd
+            and '--keychain "$SIGNING_KEYCHAIN_PATH"' in submit_cmd,
+            f"{wf_name} pipes credential via stdin with env -u into temporary keychain profile",
+        )
+        report(
+            profiles_match,
+            f"{wf_name} uses the exact same profile value for --profile and --keychain-profile",
+            f"helper={helper_profile.group(1) if helper_profile else None} "
+            f"submit={submit_profile.group(1) if submit_profile else None}",
+        )
+        helper_pos = notary_body.find("scripts/store-notary-credentials.py")
+        unset_pos = notary_body.find("unset APPLE_APP_SPECIFIC_PASSWORD")
+        submit_pos = notary_body.find("xcrun notarytool submit")
+        report(
+            0 <= helper_pos < unset_pos < submit_pos,
+            f"{wf_name} unsets APPLE_APP_SPECIFIC_PASSWORD immediately before notarytool submit",
+        )
+
+
+def _load_notary_helper():
+    helper_path = ROOT / "scripts" / "store-notary-credentials.py"
+    spec = importlib.util.spec_from_file_location("store_notary_credentials", helper_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Could not load module spec for {helper_path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def check_store_notary_credentials_helper() -> None:
+    helper = ROOT / "scripts" / "store-notary-credentials.py"
+    report(helper.is_file(), "scripts/store-notary-credentials.py exists")
+    if not helper.is_file():
+        return
+
+    mod = _load_notary_helper()
+    # CLI must not expose an arbitrary --command override surface.
+    parser_rejects_command = False
+    try:
+        mod.parse_args([
+            "--profile", "p", "--apple-id", "a", "--team-id", "t", "--keychain", "k",
+            "--command", "/bin/echo",
+        ])
+    except SystemExit as exc:
+        parser_rejects_command = exc.code != 0
+    report(parser_rejects_command, "store-notary-credentials.py CLI does not expose arbitrary --command flag")
+
+    test_value = f"notary-{uuid.uuid4().hex}"
+    with tempfile.TemporaryDirectory(prefix="pc-notary-test-") as tmp:
+        tmp_path = Path(tmp)
+        argv_log = tmp_path / "argv.txt"
+        secret_log = tmp_path / "received.txt"
+        child_env_log = tmp_path / "child-env.txt"
+        fake_tool = tmp_path / "fake-notarytool.py"
+        fake_tool.write_text(
+            "import os, sys\n"
+            "from pathlib import Path\n"
+            f"Path({str(argv_log)!r}).write_text('\\n'.join(sys.argv[1:]), encoding='utf-8')\n"
+            f"Path({str(child_env_log)!r}).write_text("
+            "'PRESENT' if 'APPLE_APP_SPECIFIC_PASSWORD' in os.environ else 'ABSENT', encoding='utf-8')\n"
+            "if os.environ.get('FAKE_FAIL_BEFORE_PROMPT') == '1':\n"
+            "    sys.stderr.write('simulated error\\n')\n"
+            "    raise SystemExit(7)\n"
+            "if os.environ.get('FAKE_NOISY_PRELUDE') == '1':\n"
+            "    sys.stdout.write(('noise-line-0123456789\\n') * 2048)\n"
+            "    sys.stdout.flush()\n"
+            "sys.stdout.write('App-specific ' + 'password' + ': ')\n"
+            "sys.stdout.flush()\n"
+            "entered = sys.stdin.readline().rstrip('\\r\\n')\n"
+            f"Path({str(secret_log)!r}).write_text(entered, encoding='utf-8')\n"
+            "sys.stdout.write('Echoed: ' + entered + '\\nCredentials saved.\\n')\n"
+            "sys.stdout.flush()\n",
+            encoding="utf-8",
+        )
+
+        def make_fake_popen(script: Path, extra_env: dict[str, str] | None = None):
+            def _popen(cmd, **kwargs):
+                child_env = dict(kwargs.pop("env", os.environ))
+                if extra_env:
+                    child_env.update(extra_env)
+                # Preserve the real arguments passed after `notarytool store-credentials`
+                # so argv assertions test the exact production command list.
+                # Test seam invokes local temp fixture via /usr/bin/env python3.
+                return subprocess.Popen(  # nosec B603
+                    ["/usr/bin/env", "python3", str(script), *cmd],
+                    env=child_env,
+                    **kwargs,
+                )
+            return _popen
+
+        # 1. --password-stdin mode (preferred workflow path): no env var, delivers over PTY, redacts output.
+        old_env = os.environ.pop("APPLE_APP_SPECIFIC_PASSWORD", None)
+        try:
+            args_stdin = mod.parse_args([
+                "--password-stdin",
+                "--profile", "pathchanger-notary",
+                "--apple-id", "release@example.com",
+                "--team-id", "TEAM123456",
+                "--keychain", str(tmp_path / "signing.keychain-db"),
+            ])
+            captured_out = io.StringIO()
+            captured_err = io.StringIO()
+            with contextlib.redirect_stdout(captured_out), contextlib.redirect_stderr(captured_err):
+                rc = mod.run_store_credentials(
+                    args_stdin,
+                    stdin_stream=io.StringIO(test_value + "\n"),
+                    _popen=make_fake_popen(fake_tool, {"FAKE_NOISY_PRELUDE": "1"}),
+                )
+            report(rc == 0, "store-notary-credentials.py succeeds via --password-stdin even with >40KB prelude", f"rc={rc}")
+            report(
+                "[REDACTED]" in captured_out.getvalue()
+                and test_value not in captured_out.getvalue()
+                and test_value not in captured_err.getvalue(),
+                "store-notary-credentials.py redacts echoed credential in stdout and never leaks to stderr",
+            )
+            recorded_argv = argv_log.read_text(encoding="utf-8") if argv_log.exists() else ""
+            report(
+                test_value not in recorded_argv and "--password" not in recorded_argv and "/usr/bin/xcrun" in recorded_argv,
+                "store-notary-credentials.py targets /usr/bin/xcrun and never passes password on child argv",
+            )
+            recorded_value = secret_log.read_text(encoding="utf-8") if secret_log.exists() else ""
+            report(recorded_value == test_value, "store-notary-credentials.py delivers stdin credential over PTY")
+            report(
+                child_env_log.read_text(encoding="utf-8") == "ABSENT",
+                "store-notary-credentials.py never leaks secret into child environment",
+            )
+
+            # 2. Environment fallback immediately pops APPLE_APP_SPECIFIC_PASSWORD from helper os.environ.
+            secret_log.unlink(missing_ok=True)
+            os.environ["APPLE_APP_SPECIFIC_PASSWORD"] = test_value
+            args_env = mod.parse_args([
+                "--profile", "pathchanger-notary",
+                "--apple-id", "release@example.com",
+                "--team-id", "TEAM123456",
+                "--keychain", str(tmp_path / "signing.keychain-db"),
+            ])
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                rc_env = mod.run_store_credentials(args_env, _popen=make_fake_popen(fake_tool))
+            report(rc_env == 0, "store-notary-credentials.py env fallback succeeds", f"rc={rc_env}")
+            report(
+                "APPLE_APP_SPECIFIC_PASSWORD" not in os.environ,
+                "store-notary-credentials.py immediately pops APPLE_APP_SPECIFIC_PASSWORD from its own os.environ",
+            )
+            report(
+                (secret_log.read_text(encoding="utf-8") if secret_log.exists() else "") == test_value,
+                "store-notary-credentials.py env fallback delivers credential over PTY",
+            )
+
+            # 3. Missing secret fails closed without invoking child (verified via injected _popen and real CLI).
+            spawned = False
+
+            def _fail_if_spawned(cmd, **kwargs):
+                nonlocal spawned
+                spawned = True
+                raise AssertionError(f"unexpected child spawn: {cmd}")
+
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                rc_missing = mod.run_store_credentials(
+                    args_stdin,
+                    stdin_stream=io.StringIO(""),
+                    _popen=_fail_if_spawned,
+                )
+            report(
+                rc_missing != 0 and not spawned,
+                "store-notary-credentials.py fails closed without invoking child when stdin is empty",
+            )
+            env_no_secret = {k: v for k, v in os.environ.items() if k != "APPLE_APP_SPECIFIC_PASSWORD"}
+            # Fixed /usr/bin/env python3 invoking tracked helper.
+            missing = subprocess.run(  # nosec B603
+                [
+                    "/usr/bin/env", "python3", str(helper),
+                    "--password-stdin",
+                    "--profile", "pathchanger-notary",
+                    "--apple-id", "release@example.com",
+                    "--team-id", "TEAM123456",
+                    "--keychain", str(tmp_path / "signing.keychain-db"),
+                ],
+                input="",
+                env=env_no_secret,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            report(
+                missing.returncode != 0,
+                "store-notary-credentials.py CLI exits non-zero when --password-stdin receives empty input",
+            )
+
+            # 4. Propagates child non-zero exit code.
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                rc_fail = mod.run_store_credentials(
+                    args_stdin,
+                    stdin_stream=io.StringIO(test_value + "\n"),
+                    _popen=make_fake_popen(fake_tool, {"FAKE_FAIL_BEFORE_PROMPT": "1"}),
+                )
+            report(rc_fail == 7, "store-notary-credentials.py propagates child exit code", f"got {rc_fail}")
+
+            # 5. Bounded prompt buffer constant exists and stays <= 8192 bytes.
+            max_win = getattr(mod, "MAX_PROMPT_WINDOW", None)
+            report(
+                isinstance(max_win, int) and 256 <= max_win <= 8192,
+                "store-notary-credentials.py bounds collected prompt window to O(1) memory",
+                f"MAX_PROMPT_WINDOW={max_win!r}",
+            )
+
+            # 6. Real macOS getpass(3) test (/dev/tty + TCSAFLUSH): emit a pre-prompt timestamped line
+            # containing the word "password" before invoking libc.getpass(), while running inside a
+            # parent that itself has a controlling TTY.
+            getpass_log = tmp_path / "getpass-received.txt"
+            fake_getpass = tmp_path / "fake-getpass-notarytool.py"
+            fake_getpass.write_text(
+                "import ctypes, sys, time\n"
+                "from pathlib import Path\n"
+                "sys.stdout.write('12:00:00 Switching prompts to app-specific ' + 'password' + ' credentials.\\n')\n"
+                "sys.stdout.flush()\n"
+                "time.sleep(0.15)\n"
+                "libc = ctypes.CDLL(None)\n"
+                "libc.getpass.argtypes = [ctypes.c_char_p]\n"
+                "libc.getpass.restype = ctypes.c_char_p\n"
+                "prompt = ('App-specific ' + 'password' + ' for release@example.com: ').encode('utf-8')\n"
+                "entered = libc.getpass(prompt).decode('utf-8')\n"
+                f"Path({str(getpass_log)!r}).write_text(entered, encoding='utf-8')\n"
+                "sys.stdout.write('Credentials saved.\\n')\n"
+                "sys.stdout.flush()\n",
+                encoding="utf-8",
+            )
+            ctty_driver = tmp_path / "run-in-ctty.py"
+            ctty_driver.write_text(
+                "import fcntl, importlib.util, io, os, pty, select, subprocess, sys, termios\n"
+                "helper_path, fake_script, secret_file = sys.argv[1], sys.argv[2], sys.argv[3]\n"
+                "if os.environ.get('IN_CTTY_CHILD') == '1':\n"
+                "    secret = open(secret_file, encoding='utf-8').read()\n"
+                "    spec = importlib.util.spec_from_file_location('snc', helper_path)\n"
+                "    mod = importlib.util.module_from_spec(spec)\n"
+                "    spec.loader.exec_module(mod)\n"
+                "    args = mod.parse_args([\n"
+                "        '--password-stdin', '--timeout', '3',\n"
+                "        '--profile', 'pathchanger-notary', '--apple-id', 'release@example.com',\n"
+                "        '--team-id', 'TEAM123456', '--keychain', '/tmp/signing.keychain-db',\n"
+                "    ])\n"
+                "    def _popen(cmd, **kw):\n"
+                "        return subprocess.Popen(['/usr/bin/env', 'python3', fake_script, *cmd], **kw)\n"
+                "    raise SystemExit(mod.run_store_credentials(args, stdin_stream=io.StringIO(secret + '\\n'), _popen=_popen))\n"
+                "m, s = pty.openpty()\n"
+                "def attach():\n"
+                "    os.setsid()\n"
+                "    fcntl.ioctl(0, termios.TIOCSCTTY, 0)\n"
+                "child_env = dict(os.environ, IN_CTTY_CHILD='1')\n"
+                "child_env.pop('APPLE_APP_SPECIFIC_PASSWORD', None)\n"
+                "p = subprocess.Popen(['/usr/bin/env', 'python3', __file__, helper_path, fake_script, secret_file],\n"
+                "    stdin=s, stdout=s, stderr=s, env=child_env, preexec_fn=attach, close_fds=True)\n"
+                "os.close(s)\n"
+                "out = bytearray()\n"
+                "while True:\n"
+                "    r, _, _ = select.select([m], [], [], 0.2)\n"
+                "    if r:\n"
+                "        try:\n"
+                "            c = os.read(m, 4096)\n"
+                "        except OSError:\n"
+                "            break\n"
+                "        if not c:\n"
+                "            break\n"
+                "        out.extend(c)\n"
+                "    elif p.poll() is not None:\n"
+                "        break\n"
+                "os.close(m)\n"
+                "sys.stdout.write(out.decode('utf-8', errors='replace'))\n"
+                "raise SystemExit(p.wait())\n",
+                encoding="utf-8",
+            )
+            secret_input_file = tmp_path / "secret.in"
+            secret_input_file.write_text(test_value, encoding="utf-8")
+            # Fixed /usr/bin/env python3 invoking local temp ctty harness.
+            gp_proc = subprocess.run(  # nosec B603
+                ["/usr/bin/env", "python3", str(ctty_driver), str(helper), str(fake_getpass), str(secret_input_file)],
+                env=env_no_secret,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            report(
+                gp_proc.returncode == 0,
+                "store-notary-credentials.py succeeds with macOS getpass(3) (/dev/tty + pre-prompt log line)",
+                f"rc={gp_proc.returncode} out={gp_proc.stdout.strip()!r} err={gp_proc.stderr.strip()!r}",
+            )
+            gp_received = getpass_log.read_text(encoding="utf-8") if getpass_log.exists() else ""
+            report(
+                gp_received == test_value,
+                "store-notary-credentials.py delivers credential to getpass(3) without TCSAFLUSH wipe",
+            )
+            report(
+                test_value not in gp_proc.stdout and test_value not in gp_proc.stderr,
+                "store-notary-credentials.py never leaks credential to parent TTY under getpass(3)",
+            )
+        finally:
+            if old_env is not None:
+                os.environ["APPLE_APP_SPECIFIC_PASSWORD"] = old_env
+
+
+def main() -> int:
+    for section in (check_build_app_bundle, check_release_workflows, check_store_notary_credentials_helper):
+        try:
+            section()
+        except Exception as error:
+            report(False, f"{section.__name__} crashed: {error!r}")
+    print(f"\n{PASS_COUNT} passed, {FAIL_COUNT} failed")
+    return 1 if FAIL_COUNT else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
