@@ -3,7 +3,7 @@
 > **Status (2026-11, l-docs reconciliation):** the entries below are **historical**.
 > The August-2026 audit lineage rated production-release confidence "not acceptable"
 > (see `docs/archive/2026-08-audit/Consolidated-Source-Of-Truth-Aug-23-2026.md` §A); the production-remediation program
-> (`fix/production-remediation`) has since remediated findings F-01–F-26 and closed
+> (merged into `main` via PR #4 and follow-up PRs #5–#33) has since remediated findings F-01–F-26 and closed
 > Stage 2 with owner-accepted device-gate limitations. **The app is NOT PRODUCTION
 > READY** — nothing here is a release claim. Current truth lives in `README.md`,
 > `AGENTS.md`, and `PRODUCT_REQUIREMENTS.md`.
@@ -15,8 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Current unreleased state is the **production-remediation program** integrated on
-`fix/production-remediation` (pending owner merge/acceptance). Highlights relative to
+Current unreleased state is the **production-remediation program** merged into
+`main` (PR #4 and release-blocking engineering follow-ups PRs #5–#33; pending owner-only acceptance gates). Highlights relative to
 the 1.0.0-era entries below: five user modes (Teleport, Jump Teleport, Two-Spot,
 Multi-Spot, Joystick); USB/Wi-Fi Preferred Connection only (Auto/Random/Background
 Daemon removed); hardened release pipeline (fail-closed signing/notarization,
