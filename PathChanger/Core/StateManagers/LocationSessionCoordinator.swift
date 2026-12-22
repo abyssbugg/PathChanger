@@ -26,6 +26,9 @@ enum LocationSessionTransitionError: Error, Equatable {
   /// A transport change could not confirm the old helper connection closed (P0-2): the
   /// burst ends at once, with no further attempt over either transport.
   case transportCloseUnconfirmed
+  /// A managed runtime rebuild began mid-burst: end immediately without spending retries
+  /// or recovery budget so automatic reconnect can wait for the rebuild to finish.
+  case runtimeChanging
   case stableDeviceMismatch
   /// A receipt or rejection arrived while a Clear owns the location dimension.
   /// Refused without mutating state: the Clear's outcome decides the phase.
@@ -592,14 +595,10 @@ final class LocationSessionCoordinator: ObservableObject {
             reason: error.localizedDescription
           ))
         }
-        // P0-3: the helper could not confirm the old connection closed before a
-        // transport change (P0-2). Any further attempt, over either transport, could open
-        // a replacement next to a connection that may still hold the location: end the
-        // burst now. The last receipt stays; the location reads uncertain.
-        if case .transportSwitchCloseUnconfirmed? = error as? PersistentLocationBridge.PersistentBridgeError {
-          finishRecoveryFailure(reason: error.localizedDescription, epoch: epoch, burstID: burstID)
-          previousConnectionMayHoldLocation = true
-          return .transportCloseUnconfirmed
+        // P0-3 / PR 24 round 4: unconfirmed transport close or active runtime rebuild ends
+        // the burst immediately without further attempts.
+        if let abort = abortRecoveryError(for: error, epoch: epoch, burstID: burstID) {
+          return abort
         }
       }
 
@@ -863,5 +862,20 @@ extension LocationSessionCoordinator {
   fileprivate var isClearingApplication: Bool {
     if case .clearing = state.application { return true }
     return false
+  }
+
+  fileprivate func abortRecoveryError(
+    for error: Error, epoch: UInt64, burstID: UInt64
+  ) -> LocationSessionTransitionError? {
+    if case .transportSwitchCloseUnconfirmed? = error as? PersistentLocationBridge.PersistentBridgeError {
+      finishRecoveryFailure(reason: error.localizedDescription, epoch: epoch, burstID: burstID)
+      previousConnectionMayHoldLocation = true
+      return .transportCloseUnconfirmed
+    }
+    if error is ManagedRuntimeChangeError {
+      finishRecoveryFailure(reason: error.localizedDescription, epoch: epoch, burstID: burstID)
+      return .runtimeChanging
+    }
+    return nil
   }
 }

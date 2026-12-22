@@ -126,3 +126,608 @@ final class ManagedRuntimeLockTests: XCTestCase {
         XCTAssertNoThrow(try ManagedRuntimeLock.parse(markers), "different markers stay allowed")
     }
 }
+
+/// PR 18 review (owner 2026-12-18): a runtime rebuild (stage, promote, recheck) is one change
+/// with Install. No dependency check, tunnel or location session starts while it runs: each would
+/// read or launch the managed Python that is being replaced.
+@MainActor
+final class RuntimeRebuildGuardTests: XCTestCase {
+    @MainActor
+    private final class Gate {
+        private var continuation: CheckedContinuation<Void, Never>?
+        private var opened = false
+        private(set) var entered = false
+        func wait() async {
+            entered = true
+            if opened { return }
+            await withCheckedContinuation { continuation = $0 }
+        }
+        func open() {
+            opened = true
+            continuation?.resume()
+            continuation = nil
+        }
+    }
+
+    private func settle(until condition: () -> Bool) async {
+        for _ in 0..<200 where !condition() { await Task.yield() }
+    }
+
+    /// A validator held inside its rebuild until the returned gate opens, read by the session gate.
+    private func rebuildingValidator(checks: @escaping () -> Void = {}) async -> (Gate, Task<DependencyValidator.RuntimeRebuildOutcome?, Never>) {
+        let gate = Gate()
+        let validator = DependencyValidator(check: { checks(); return [] }, rebuild: { await gate.wait(); return "ok" })
+        let previous = ManagedRuntimeChangeGate.validator
+        ManagedRuntimeChangeGate.validator = { validator }
+        addTeardownBlock { @MainActor in
+            gate.open()
+            ManagedRuntimeChangeGate.validator = previous
+        }
+        let rebuild = Task { await validator.rebuildRuntimeFromTestedLock() }
+        await settle { gate.entered }
+        return (gate, rebuild)
+    }
+
+    func testARebuildIsOneChangeWithInstallAndNoCheckStartsDuringIt() async {
+        var checks = 0
+        var progress: [String] = []
+        let gate = Gate()
+        let validator = DependencyValidator(check: { checks += 1; return [] }, rebuild: { await gate.wait(); return "ok" })
+        let rebuild = Task { await validator.rebuildRuntimeFromTestedLock(onProgress: { progress.append($0) }) }
+        await settle { gate.entered }
+        XCTAssertTrue(validator.isChangingRuntime)
+        XCTAssertEqual(validator.validationStatus, .installing)
+
+        await validator.validateAll()
+        XCTAssertEqual(checks, 0, "no dependency check may start during a rebuild")
+        let second = await validator.rebuildRuntimeFromTestedLock()
+        XCTAssertNil(second, "a second rebuild is refused while one runs")
+        await validator.installLatestPymobiledevice3()
+        XCTAssertEqual(validator.validationStatus, .installing, "an Install is refused while a rebuild runs")
+
+        gate.open()
+        let outcome = await rebuild.value
+        XCTAssertEqual(outcome?.succeeded, true)
+        XCTAssertEqual(checks, 1, "only the rebuild's own recheck ran")
+        XCTAssertFalse(validator.isChangingRuntime)
+        XCTAssertEqual(validator.validationStatus, .valid)
+        XCTAssertEqual(progress.last, "Managed location runtime is ready.")
+    }
+
+    func testAFailedRebuildRechecksTheLiveRuntimeWithoutForcingTheRepairView() async {
+        let validator = DependencyValidator(check: { [] }, rebuild: { throw DependencyValidator.installerError("boom") })
+        await validator.validateAll()
+        let outcome = await validator.rebuildRuntimeFromTestedLock()
+        XCTAssertEqual(outcome?.succeeded, false)
+        XCTAssertTrue(outcome?.message.contains("boom") == true)
+        XCTAssertEqual(validator.validationStatus, .valid, "staging never promoted, so the live runtime is rechecked as it is")
+        XCTAssertFalse(validator.showsRepairView)
+        XCTAssertFalse(validator.isChangingRuntime)
+    }
+
+    func testTheSessionGateIsClosedOnlyWhileTheRuntimeChanges() async {
+        let (gate, rebuild) = await rebuildingValidator()
+        XCTAssertEqual(ManagedRuntimeChangeGate.refusal("Test"), ManagedRuntimeChangeGate.refusalMessage)
+        gate.open()
+        _ = await rebuild.value
+        XCTAssertNil(ManagedRuntimeChangeGate.refusal("Test"))
+    }
+
+    func testNoLocationHelperLaunchesWhileTheRuntimeIsRebuilt() async throws {
+        let root = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
+            .appendingPathComponent("pathchanger-rebuild-guard-\(UUID().uuidString.prefix(8))")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let controller = ManagedLocationHelperController(
+            paths: ManagedLocationHelperPaths(baseDirectory: root.appendingPathComponent("helper", isDirectory: true)),
+            pythonPath: root.appendingPathComponent("python3").path,
+            bridgePath: root.appendingPathComponent("location_bridge.py").path
+        )
+        _ = await rebuildingValidator()
+        for attempt in [{ try await controller.connectOrLaunch() }, { try await controller.replaceForeignHelper() }] as [() async throws -> ManagedLocationHelperConnection] {
+            do {
+                _ = try await attempt()
+                XCTFail("a helper launched while the runtime was rebuilt")
+            } catch let error as ManagedRuntimeChangeError {
+                XCTAssertEqual(error.errorDescription, ManagedRuntimeChangeGate.refusalMessage)
+            }
+        }
+    }
+
+    func testNoTunnelStartsWhileTheRuntimeIsRebuilt() async {
+        let manager = TunneldManager.shared
+        let previousConnector = manager.deviceConnector
+        let connector = FakeDeviceConnector()
+        manager.deviceConnector = connector
+        addTeardownBlock { @MainActor in
+            if manager.state != .idle { manager.stopTunnel() }
+            manager.resetStopLatchForTesting()
+            manager.deviceConnector = previousConnector
+        }
+        XCTAssertEqual(manager.state, .idle, "harness: the shared manager starts idle")
+        _ = await rebuildingValidator()
+
+        await manager.startTunnel(deviceId: "00000000-0000000000000002")
+        await manager.reconnectTunnel(deviceId: "00000000-0000000000000002")
+        await manager.startTunnelAutomatically(deviceId: "00000000-0000000000000002")
+        XCTAssertEqual(connector.connectCalls, [], "no helper connection may open during a rebuild")
+        XCTAssertEqual(manager.state, .idle)
+        XCTAssertEqual(manager.lastError, ManagedRuntimeChangeGate.refusalMessage)
+    }
+
+    func testStartTunnelReconnectAndMoveSayTheRuntimeIsBeingRebuilt() async {
+        let state = AppState(startBackgroundServices: false, locationInjector: FakeLocationInjector())
+        _ = await rebuildingValidator()
+        for action in [{ await state.startSelectedTunnel() }, { await state.reconnectTunnel() }, { await state.startSimulation() }] as [() async -> Void] {
+            state.statusMessage = nil
+            await action()
+            XCTAssertEqual(state.statusMessage, ManagedRuntimeChangeGate.refusalMessage)
+        }
+    }
+}
+
+/// PR 24 review round 2: holds a runtime rebuild open on the session gate until `end()`.
+@MainActor
+final class RuntimeRebuildHold {
+    private var continuation: CheckedContinuation<Void, Never>?
+    private var entered = false
+    private var released = false // PR 24 review round 3: an end before the rebuild arrives lets it through
+    private var task: Task<DependencyValidator.RuntimeRebuildOutcome?, Never>?
+
+    static func begin(_ testCase: XCTestCase) async -> RuntimeRebuildHold {
+        let hold = RuntimeRebuildHold()
+        let validator = DependencyValidator(check: { [] }, rebuild: { await hold.wait(); return "ok" })
+        let previous = ManagedRuntimeChangeGate.validator
+        ManagedRuntimeChangeGate.validator = { validator }
+        testCase.addTeardownBlock { @MainActor in
+            await hold.end()
+            ManagedRuntimeChangeGate.validator = previous
+        }
+        hold.task = Task { await validator.rebuildRuntimeFromTestedLock() }
+        for _ in 0..<200 where !hold.entered { await Task.yield() }
+        XCTAssertTrue(hold.entered, "the rebuild never reached the session hold")
+        return hold
+    }
+
+    func wait() async {
+        entered = true
+        guard !released else { return }
+        await withCheckedContinuation { continuation = $0 }
+    }
+
+    func end() async {
+        released = true
+        continuation?.resume()
+        continuation = nil
+        _ = await task?.value
+    }
+}
+
+/// PR 24 review round 2 (cubic, sourcery, coderabbit): a rebuild never lands under a check already
+/// running, a restart never stops a tunnel it cannot start again, and an automatic reconnect waits
+/// for the rebuild instead of spending its attempts on refusals.
+@MainActor
+final class RuntimeRebuildGuardRound2Tests: XCTestCase {
+    private func waitFor(_ condition: @MainActor () async -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(5)
+        while !(await condition()) {
+            guard Date() < deadline else { XCTFail("timed out"); throw CancellationError() }
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+    }
+
+    func testARebuildWaitsForACheckAlreadyRunning() async {
+        var pausedCheck: CheckedContinuation<Void, Never>?
+        var checks = 0
+        var rebuildStarted = false
+        let stale = DependencyValidator.ValidationError(type: .pythonMissing, message: "stale", suggestion: "")
+        let validator = DependencyValidator(check: {
+            checks += 1
+            guard checks == 1 else { return [] }
+            await withCheckedContinuation { pausedCheck = $0 }
+            return [stale]
+        }, rebuild: { rebuildStarted = true; return "ok" })
+        let check = Task { await validator.validateAll() }
+        for _ in 0..<200 where pausedCheck == nil { await Task.yield() }
+        let rebuild = Task { await validator.rebuildRuntimeFromTestedLock() }
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertTrue(validator.isChangingRuntime)
+        XCTAssertFalse(rebuildStarted, "the rebuild changed the runtime under a running check")
+        guard let paused = pausedCheck else { return XCTFail("the check never reached its pause") }
+        paused.resume()
+        await check.value
+        let outcome = await rebuild.value
+        XCTAssertEqual(outcome?.succeeded, true)
+        XCTAssertEqual(validator.validationStatus, .valid, "the earlier check's result landed on the rebuild's")
+        XCTAssertFalse(validator.showsRepairView)
+        XCTAssertEqual(checks, 2)
+    }
+
+    func testARestartDuringARebuildLeavesTheTunnelAlone() async {
+        let manager = TunneldManager.shared
+        manager.resetStopLatchForTesting()
+        addTeardownBlock { @MainActor in manager.resetStopLatchForTesting() }
+        _ = await RuntimeRebuildHold.begin(self)
+        await manager.restartTunnel()
+        XCTAssertFalse(manager.isStoppedByUser, "the restart stopped the tunnel before its start was refused")
+        XCTAssertEqual(manager.lastError, ManagedRuntimeChangeGate.refusalMessage)
+    }
+
+    func testATunnelReconnectWaitsForARebuildWithoutSpendingAttempts() async throws {
+        let udid = "00008130-0011223344556677"
+        let tunnel = FakeReconnectTunnel()
+        tunnel.automaticStartResult = .running
+        let sleeper = ControlledReconnectSleeper()
+        let clock = ReconnectTestClock()
+        let reconnector = TunnelAutoReconnector(environment: TunnelAutoReconnectEnvironment(
+            isEnabled: true, tunnel: tunnel, sleeper: sleeper, now: { clock.now }
+        ))
+        addTeardownBlock { @MainActor in reconnector.cancel() }
+        let rebuild = await RuntimeRebuildHold.begin(self)
+        tunnel.state = .running
+        reconnector.noteVisibleDevices([])
+        tunnel.state = .error("Health check failed")
+        try await waitFor { await sleeper.pendingCount() == 1 }
+        clock.now += 3
+        reconnector.noteVisibleDevices([udid])
+        try await waitFor {
+            let requests = await sleeper.recordedRequests().count
+            let pending = await sleeper.pendingCount()
+            return requests == 2 && pending == 1
+        }
+        let deferral = await sleeper.recordedRequests().last
+        XCTAssertEqual(deferral, TunnelAutoReconnector.runtimeChangeRecheckSeconds)
+        XCTAssertTrue(tunnel.automaticStarts.isEmpty, "an attempt ran during the rebuild")
+        await rebuild.end()
+        await sleeper.releaseOldest()
+        try await waitFor { tunnel.automaticStarts == [udid] }
+        try await waitFor { !reconnector.isReconnecting }
+        XCTAssertNil(reconnector.exhaustedLimit)
+    }
+}
+
+/// PR 24 review round 3 (cubic P1, coderabbit): a foreign helper's replacement stops the orphan and
+/// then launches, so a rebuild that begins between the two waits for the launch instead of leaving
+/// no helper (and the orphan's held sessions ended); recovery's wait for a rebuild ends with its
+/// budget; and the rebuild hold these tests use cannot pass vacuously or hang.
+@MainActor
+final class RuntimeRebuildGuardRound3Tests: XCTestCase {
+    private func install(_ validator: DependencyValidator) {
+        let previous = ManagedRuntimeChangeGate.validator
+        ManagedRuntimeChangeGate.validator = { validator }
+        addTeardownBlock { @MainActor in ManagedRuntimeChangeGate.validator = previous }
+    }
+
+    private func waitFor(_ condition: @MainActor () async -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(5)
+        while !(await condition()) {
+            guard Date() < deadline else { XCTFail("timed out"); throw CancellationError() }
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+    }
+
+    func testARebuildBegunDuringAReplacementWaitsForItsLaunch() async throws {
+        var staged = false
+        let validator = DependencyValidator(check: { [] }, rebuild: { staged = true; return "ok" })
+        install(validator)
+        var stopped: CheckedContinuation<Void, Never>?
+        var launchRefusal: Error?
+        let replacement = Task { @MainActor in
+            try await ManagedRuntimeChangeGate.holdingRuntime("Location helper replacement") {
+                await withCheckedContinuation { stopped = $0 } // the orphan is stopped; the launch comes next
+                do { try ManagedRuntimeChangeGate.refuseIfChanging("Location helper launch") } catch { launchRefusal = error }
+            }
+        }
+        for _ in 0..<200 where stopped == nil { await Task.yield() }
+        guard let stopped else { return XCTFail("the replacement never reached its stop") }
+        let rebuild = Task { await validator.rebuildRuntimeFromTestedLock() }
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertTrue(validator.isChangingRuntime, "the rebuild began")
+        XCTAssertFalse(staged, "the rebuild staged a runtime between the replacement's stop and its launch")
+        stopped.resume()
+        try await replacement.value
+        XCTAssertNil(launchRefusal, "the launch was refused after the orphan was stopped: no helper is left")
+        let outcome = await rebuild.value
+        XCTAssertEqual(outcome?.succeeded, true)
+        XCTAssertTrue(staged, "the rebuild ran once the replacement ended")
+    }
+
+    func testAReplacementRefusedDuringARebuildStopsNothing() async {
+        _ = await RuntimeRebuildHold.begin(self)
+        var ran = false
+        do {
+            try await ManagedRuntimeChangeGate.holdingRuntime("Location helper replacement") { ran = true }
+            XCTFail("the replacement was not refused during a rebuild")
+        } catch {
+            XCTAssertEqual(error as? ManagedRuntimeChangeError, ManagedRuntimeChangeError(message: ManagedRuntimeChangeGate.refusalMessage))
+        }
+        XCTAssertFalse(ran, "the orphan would have been stopped during the rebuild")
+    }
+
+    func testARebuildWaitEndsWithTheRecoveryBudget() async throws {
+        _ = await RuntimeRebuildHold.begin(self)
+        let sleeper = ControlledReconnectSleeper()
+        var remaining: TimeInterval = 7
+        var result: Bool?
+        let wait = Task { @MainActor in
+            result = await ManagedRuntimeChangeGate.waitUntilUnchanged(
+                sleeper: sleeper, budgetEnded: { remaining <= 0 }, cappedToBudget: { min($0, remaining) }
+            )
+        }
+        addTeardownBlock { @MainActor in wait.cancel() }
+        try await waitFor { await sleeper.pendingCount() == 1 }
+        remaining = 2
+        await sleeper.releaseOldest()
+        try await waitFor { await sleeper.recordedRequests().count == 2 }
+        remaining = 0
+        await sleeper.releaseOldest()
+        try await waitFor { result != nil }
+        XCTAssertEqual(result, false, "the wait went on past the recovery budget while the rebuild continued")
+        let requests = await sleeper.recordedRequests()
+        XCTAssertEqual(requests, [5, 2], "each recheck is capped to what is left of the budget")
+    }
+
+    func testTheReplacementAndTheRecoveryWaitUseTheGateAsDesigned() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let bridge = try String(contentsOf: root.appendingPathComponent("PathChanger/Device/PersistentLocationBridge.swift"), encoding: .utf8)
+        XCTAssertTrue(
+            bridge.contains(#"ManagedRuntimeChangeGate.holdingRuntime("Location helper replacement") { try await helperController.replaceForeignHelper() }"#),
+            "the orphan's stop and the launch are not one use of the runtime"
+        )
+        let app = try String(contentsOf: root.appendingPathComponent("PathChanger/PathChangerApp.swift"), encoding: .utf8)
+        XCTAssertTrue(app.contains("budgetEnded: automaticReconnectBudgetExhausted,"), "recovery's rebuild wait ignores the 30-minute budget")
+        XCTAssertTrue(app.contains("cappedToBudget: cappedToAutomaticReconnectBudget"), "a rebuild recheck can outlast the budget")
+    }
+
+    func testARuntimeRebuildHoldEndedBeforeItsRebuildArrivesLetsItThrough() async {
+        let hold = RuntimeRebuildHold()
+        await hold.end()
+        var arrived = false
+        let arrival = Task { @MainActor in await hold.wait(); arrived = true }
+        for _ in 0..<200 where !arrived { await Task.yield() }
+        XCTAssertTrue(arrived, "a hold released before its rebuild arrives parks the rebuild forever")
+        if !arrived { await hold.end() } // without the fix: let the parked arrival go
+        await arrival.value
+    }
+}
+
+/// PR 24 review round 4 (coderabbit): direct recovery bursts defer during a runtime rebuild,
+/// a rebuild that begins mid-burst aborts immediately without burning retries or the recovery
+/// budget, `PersistentLocationBridge.start()` preserves `ManagedRuntimeChangeError`, and Clear
+/// reports the rebuild refusal instead of telling the user to quit and reopen PathChanger.
+@MainActor
+final class RuntimeRebuildGuardRound4Tests: XCTestCase {
+    private let deviceID = "00008130-0011223344556677"
+    private let held = LocationCoordinate(latitude: 35.6762, longitude: 139.6503)
+    private var phone: Device {
+        Device(id: deviceID, displayName: "Owner iPhone", connectionType: .wifi,
+               productType: "iPhone17,1", productVersion: "27.2", deviceName: "Owner iPhone")
+    }
+    private let oneAttempt = ReconnectionStrategy(
+        maxAttempts: 1, initialDelaySeconds: 0, maxDelaySeconds: 0, backoffMultiplier: 1, jitterFactor: 0
+    )
+
+    private final class QuietDeviceManager: DeviceManager {
+        override func refreshDevices() async {}
+    }
+
+    private final class StubManagedSessionSource: ManagedLocationSessionSource {
+        var adoptedHelperID: UUID? { nil }
+        var adoptedHelperSessions: [ManagedLocationHelperSession] { [] }
+        var hasRecordedHeldSessions: Bool
+        var isHelperRunning: Bool
+        var startError: Error?
+
+        init(isHelperRunning: Bool = true, hasRecordedHeldSessions: Bool = false, startError: Error? = nil) {
+            self.isHelperRunning = isHelperRunning
+            self.hasRecordedHeldSessions = hasRecordedHeldSessions
+            self.startError = startError
+        }
+
+        func deviceConnectionStatus(_ deviceId: String, transport: LocationTransport) async -> HelperConnectionStatus {
+            .notConnected("test")
+        }
+        func start() async throws {
+            if let startError { throw startError }
+        }
+        func refreshAdoptedHelperSessions() async throws {}
+        func shutdownHelper() async throws {}
+        func clearLocationOverDeviceConnection(_ deviceId: String, transport: LocationTransport, sessionGeneration: UInt64?) async throws {}
+        func disconnectDevice(_ deviceId: String, transport: LocationTransport) async -> Bool { true }
+    }
+
+    private func waitFor(_ condition: @MainActor () async -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(5)
+        while !(await condition()) {
+            guard Date() < deadline else { XCTFail("timed out"); throw CancellationError() }
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+    }
+
+    private func makeAppState(
+        injector: FakeLocationInjector,
+        managedSource: (any ManagedLocationSessionSource)? = nil,
+        sleeper: ControlledReconnectSleeper = ControlledReconnectSleeper(),
+        clock: ReconnectTestClock? = nil
+    ) -> AppState {
+        let clock = clock ?? ReconnectTestClock()
+        let deviceManager = QuietDeviceManager(startBackgroundServices: false)
+        deviceManager.connectionMode = .wifi
+        let state = AppState(
+            startBackgroundServices: false,
+            locationInjector: injector,
+            managedLocationSessionSource: managedSource ?? StubManagedSessionSource(),
+            deviceManager: deviceManager,
+            automaticReconnect: AutomaticReconnectEnvironment(
+                isEnabled: true, sleeper: sleeper, now: { clock.now }, burstStrategy: oneAttempt
+            )
+        )
+        state.device.availableDevices = [phone]
+        state.device.wifiDirectDeviceIds = [deviceID]
+        state.device.selectedDevice = phone
+        addTeardownBlock { @MainActor in
+            let stop = Task { @MainActor in await state.stopAutomaticReconnect(reason: "test teardown") }
+            let deadline = Date().addingTimeInterval(5)
+            while Date() < deadline {
+                let pending = await injector.pendingApplicationCount()
+                guard state.isAwaitingAutomaticReconnect || pending > 0 else { break }
+                await injector.cancelNextApplication()
+                try? await Task.sleep(nanoseconds: 2_000_000)
+            }
+            await stop.value
+        }
+        return state
+    }
+
+    private func seedHeldLocation(on coordinator: LocationSessionCoordinator) throws {
+        let session = LocationSessionIdentity(stableDeviceID: deviceID, transport: .wifi,
+                                              endpointClass: .direct, generation: 1)
+        coordinator.select(held, mode: .teleport)
+        coordinator.connectionReady(session)
+        let request = try coordinator.beginApplication()
+        XCTAssertNil(coordinator.accept(LocationInjectionReceipt.accepted(
+            request: request, endpointClass: .direct,
+            session: LocationBridgeSession(sessionID: UUID(), generation: 1),
+            outcome: .applied, completedAt: Date(timeIntervalSince1970: 1_789_000_000)
+        )))
+    }
+
+    func testDirectRecoveryDefersDuringARuntimeRebuild() async throws {
+        let injector = FakeLocationInjector()
+        let state = makeAppState(injector: injector)
+        try seedHeldLocation(on: state.locationSessionCoordinator)
+        state.locationSessionCoordinator.connectionLost(reason: "Tunnel health lost")
+        let rebuild = await RuntimeRebuildHold.begin(self)
+        var establishCalls = 0
+
+        state.startLocationRecovery(strategy: oneAttempt) { _, _ in
+            establishCalls += 1
+            return LocationSessionIdentity(stableDeviceID: self.deviceID, transport: .wifi,
+                                           endpointClass: .direct, generation: 2)
+        }
+        for _ in 0..<20 { try? await Task.sleep(nanoseconds: 2_000_000) }
+        XCTAssertEqual(establishCalls, 0, "direct recovery burst must defer while the runtime is rebuilt")
+
+        await rebuild.end()
+        state.startLocationRecovery(strategy: oneAttempt) { _, _ in
+            establishCalls += 1
+            return LocationSessionIdentity(stableDeviceID: self.deviceID, transport: .wifi,
+                                           endpointClass: .direct, generation: 2)
+        }
+        try await waitFor { await injector.pendingApplicationCount() == 1 }
+        XCTAssertEqual(establishCalls, 1, "recovery runs once the rebuild finishes")
+    }
+
+    private actor RecordingSleeper: RecoverySleeping {
+        private(set) var delays: [TimeInterval] = []
+        func sleep(seconds: TimeInterval) async throws { delays.append(seconds) }
+    }
+
+    func testMidBurstRuntimeRebuildAbortsImmediatelyWithoutSpendingAttempts() async throws {
+        let injector = FakeLocationInjector()
+        let coordinator = LocationSessionCoordinator(injector: injector)
+        try seedHeldLocation(on: coordinator)
+        coordinator.connectionLost(reason: "Tunnel health lost")
+        let sleeper = RecordingSleeper()
+        let threeAttempts = ReconnectionStrategy(
+            maxAttempts: 3, initialDelaySeconds: 1, maxDelaySeconds: 1, backoffMultiplier: 1, jitterFactor: 0
+        )
+        var attempts = 0
+
+        let result = await coordinator.recover(strategy: threeAttempts, sleeper: sleeper) { _, _ in
+            attempts += 1
+            throw ManagedRuntimeChangeError(message: ManagedRuntimeChangeGate.refusalMessage)
+        }
+        XCTAssertEqual(attempts, 1, "a runtime-change refusal must abort the burst on attempt 1")
+        let sleeps = await sleeper.delays
+        XCTAssertTrue(sleeps.isEmpty, "must not sleep between retry attempts after a runtime-change refusal")
+        XCTAssertEqual(result, .runtimeChanging, "must report runtimeChanging rather than an exhausted burst")
+    }
+
+    func testMidBurstRuntimeRebuildInAutomaticReconnectSpendsNoBudgetAndRetriesAfterRebuild() async throws {
+        let injector = FakeLocationInjector()
+        let sleeper = ControlledReconnectSleeper()
+        let clock = ReconnectTestClock()
+        let state = makeAppState(injector: injector, sleeper: sleeper, clock: clock)
+        try seedHeldLocation(on: state.locationSessionCoordinator)
+
+        state.device.wifiDirectDeviceIds = []
+        state.device.selectedDevice = nil
+        state.device.onLocationSessionLoss?(.selectedDeviceLost(stableDeviceID: deviceID))
+        try await waitFor { await sleeper.pendingCount() == 1 }
+
+        // Phone returns and starts burst 1; a rebuild begins mid-burst and refuses the apply.
+        state.device.wifiDirectDeviceIds = [deviceID]
+        try await waitFor { await injector.pendingApplicationCount() == 1 }
+        let rebuild = await RuntimeRebuildHold.begin(self)
+        await injector.failNextApplication(with: ManagedRuntimeChangeError(message: ManagedRuntimeChangeGate.refusalMessage))
+
+        // Must enter the 5s rebuild-recheck wait instead of spending burst 1 and sleeping 60s.
+        try await waitFor { await sleeper.recordedRequests() == [60, TunnelAutoReconnector.runtimeChangeRecheckSeconds] }
+        await rebuild.end()
+        await sleeper.releaseOldest()
+        try await waitFor { await injector.pendingApplicationCount() == 1 }
+
+        // All 10 real bursts of the budget must remain available after the deferred burst.
+        for burst in 1...AutoReconnectBudget.maxBursts {
+            XCTAssertNil(state.automaticReconnectExhaustion, "budget must not exhaust before real burst \(burst)")
+            if await injector.pendingApplicationCount() == 0 {
+                state.device.onTunnelActiveChanged?(true)
+                try await waitFor { await injector.pendingApplicationCount() == 1 }
+            }
+            let waitsBefore = await sleeper.recordedRequests().count
+            await injector.failNextApplication(code: FakeLocationInjector.genericFailureCode)
+            try await waitFor {
+                let waitsNow = await sleeper.recordedRequests().count
+                let pending = await injector.pendingApplicationCount()
+                return waitsNow > waitsBefore || pending > 0 || !state.isAwaitingAutomaticReconnect
+            }
+        }
+        try await waitFor { !state.isAwaitingAutomaticReconnect }
+        XCTAssertEqual(state.automaticReconnectExhaustion, .bursts)
+    }
+
+    func testClearDuringRuntimeRebuildWithRecordedHeldSessionsReportsRebuildRefusal() async throws {
+        let injector = FakeLocationInjector()
+        await injector.setClearError(LocationInjectionError.noHeldSession("no held session on this Mac"))
+        let source = StubManagedSessionSource(
+            isHelperRunning: false,
+            hasRecordedHeldSessions: true,
+            startError: ManagedRuntimeChangeError(message: ManagedRuntimeChangeGate.refusalMessage)
+        )
+        let state = makeAppState(injector: injector, managedSource: source)
+        try seedHeldLocation(on: state.locationSessionCoordinator)
+
+        await state.clearLocation()
+
+        let status = try XCTUnwrap(state.statusMessage)
+        XCTAssertTrue(status.contains(ManagedRuntimeChangeGate.refusalMessage), "expected rebuild refusal, got: \(status)")
+        XCTAssertFalse(status.contains("Quit and reopen"), "must not tell the user to quit during a rebuild: \(status)")
+        XCTAssertEqual(
+            state.locationSessionCoordinator.state.application,
+            .failed(ManagedRuntimeChangeGate.refusalMessage),
+            "unconfirmed clear during rebuild must record the rebuild refusal and stay unresolved"
+        )
+    }
+
+    func testPersistentLocationBridgeStartPreservesManagedRuntimeChangeError() async throws {
+        let root = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
+            .appendingPathComponent("pathchanger-bridge-rebuild-\(UUID().uuidString.prefix(8))")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let controller = ManagedLocationHelperController(
+            paths: ManagedLocationHelperPaths(baseDirectory: root.appendingPathComponent("helper", isDirectory: true)),
+            pythonPath: root.appendingPathComponent("python3").path,
+            bridgePath: root.appendingPathComponent("location_bridge.py").path
+        )
+        let bridge = PersistentLocationBridge(helperController: controller)
+        _ = await RuntimeRebuildHold.begin(self)
+        do {
+            try await bridge.start()
+            XCTFail("bridge.start() must throw during a runtime rebuild")
+        } catch let error as ManagedRuntimeChangeError {
+            XCTAssertEqual(error.errorDescription, ManagedRuntimeChangeGate.refusalMessage)
+        }
+    }
+}

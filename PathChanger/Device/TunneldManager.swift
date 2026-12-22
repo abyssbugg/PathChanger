@@ -1058,11 +1058,10 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
     }
 
     /// Start the tunnel in the preferred mode. There is no fallback to another mode.
-    func startTunnel(deviceId: String? = nil) async {
-        await startTunnel(deviceId: deviceId, visibilityWait: deviceVisibilityWait)
-    }
+    func startTunnel(deviceId: String? = nil) async { await startTunnel(deviceId: deviceId, visibilityWait: deviceVisibilityWait) }
 
     private func startTunnel(deviceId: String?, visibilityWait: DeviceVisibilityWait) async {
+        if let refusal = ManagedRuntimeChangeGate.refusal("Tunnel start") { lastError = refusal; return } // nothing changes
         // An explicit Start is the only thing that lifts Stop's hold.
         isStoppedByUser = false
         // P6: a deliberate Start also ends the Stop's disconnect outcome and its Retry budget.
@@ -1362,6 +1361,7 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
 
     /// Restart tunnel
     func restartTunnel() async {
+        if let refusal = ManagedRuntimeChangeGate.refusal("Tunnel restart") { lastError = refusal; return } // the live tunnel stays up
         let deviceId = lastStartDeviceId ?? currentHelperConnection?.deviceId
         stopTunnel()
         _ = await helperStop?.task.value
