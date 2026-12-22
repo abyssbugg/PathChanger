@@ -1452,10 +1452,8 @@ final class ManagedLocationHelperController {
         token: String
     ) async throws -> Bool {
         let pid = record.pid
-        // /bin/ps is a synchronous process spawn: run it off the main actor.
-        guard let commandLine = await Task.detached(priority: .userInitiated, operation: {
-            TunnelProcessTerminator.commandLine(of: pid)
-        }).value else {
+        // Bounded async /bin/ps check off @MainActor (BL-017 / AUDIT-14).
+        guard let commandLine = await TunnelProcessTerminator.commandLine(of: pid) else {
             if !processIsAlive(pid) {
                 try removeArtifacts(ifRecordStillNames: record)
                 return false

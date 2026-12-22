@@ -347,6 +347,10 @@ final class TunnelStateMachine: ObservableObject {
     /// Serial chain for action execution: every `send` appends its actions after the
     /// previous batch, so side effects run FIFO instead of in unordered Tasks.
     private var actionChain: Task<Void, Never>?
+    /// All in-flight action tasks in the current generation so `reset()` cancels every
+    /// link in the chain, not just the tail task (BL-017 / AUDIT-14).
+    private var pendingActionTasks: [UUID: Task<Void, Never>] = [:]
+    private var resetGeneration: UInt64 = 0
 
     #if DEBUG
     /// Test mode flag to disable debouncing
@@ -409,10 +413,11 @@ final class TunnelStateMachine: ObservableObject {
 
         switch result {
         case .success(let newState, let actions):
-            // Update state and context
+            // Update context timestamp before publishing state so synchronous `$state`
+            // subscribers observe consistent context (BL-017 / AUDIT-14).
             let oldState = state
-            state = newState
             context.lastStateChangeTime = now
+            state = newState
 
             // Record transition
             recordTransition(from: oldState, to: newState, event: event)
@@ -423,13 +428,19 @@ final class TunnelStateMachine: ObservableObject {
             // Execute actions strictly after every earlier batch: unordered Tasks let
             // a later transition's terminate/cleanup overtake an earlier launch.
             let previous = actionChain
-            actionChain = Task { [weak self] in
+            let generation = resetGeneration
+            let taskID = UUID()
+            let task = Task { [weak self] in
+                defer { self?.pendingActionTasks.removeValue(forKey: taskID) }
                 await previous?.value
-                guard let self else { return }
+                guard let self, !Task.isCancelled, self.resetGeneration == generation else { return }
                 for action in actions {
+                    guard !Task.isCancelled, self.resetGeneration == generation else { return }
                     await self.performAction(action)
                 }
             }
+            pendingActionTasks[taskID] = task
+            actionChain = task
 
             return result
 
@@ -474,10 +485,17 @@ final class TunnelStateMachine: ObservableObject {
 
     /// Reset to initial state (for testing or recovery)
     func reset() {
-        state = .idle
+        resetGeneration &+= 1
+        for task in pendingActionTasks.values {
+            task.cancel()
+        }
+        pendingActionTasks.removeAll()
+        actionChain?.cancel()
+        actionChain = nil
         context.reset()
         eventHistory.removeAll()
         transitionHistory.removeAll()
+        state = .idle
         Logger.debug("[StateMachine] Reset to initial state", category: .device)
     }
 

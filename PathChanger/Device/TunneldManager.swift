@@ -373,18 +373,18 @@ enum TunnelProcessTerminator {
         guard pid > 1 else { return .refused("invalid PID \(pid)") }
         guard isAlive() else { return .notRunning }
 
-        func identityHolds() -> Bool {
+        func identityHolds() async -> Bool {
             if let expectedStartTime, ProcessStartTime.of(pid: pid) != expectedStartTime {
                 return false
             }
             if let requiredCommandPattern,
-               commandLine(of: pid)?.contains(requiredCommandPattern) != true {
+               await commandLine(of: pid)?.contains(requiredCommandPattern) != true {
                 return false
             }
             return true
         }
 
-        guard identityHolds() else {
+        guard await identityHolds() else {
             return isAlive() ? .refused("PID \(pid) is not the recorded tunnel process") : .notRunning
         }
 
@@ -397,7 +397,7 @@ enum TunnelProcessTerminator {
         if await waitForExit(isAlive: isAlive, timeout: termGrace) { return .exited }
 
         // Re-verify before escalating: never SIGKILL a PID that was reused meanwhile.
-        guard identityHolds() else { return .exited }
+        guard await identityHolds() else { return .exited }
         let killResult = sendSignal.send(pid, SIGKILL)
         if killResult != 0, killResult != ESRCH {
             return .stillRunning("SIGKILL to PID \(pid) failed: \(String(cString: strerror(killResult)))")
@@ -432,25 +432,15 @@ enum TunnelProcessTerminator {
     }
 
     /// Full command line of `pid`, or nil when the process is gone.
-    static func commandLine(of pid: Int32) -> String? {
-        let process = Process()
-        let pipe = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/bin/ps")
-        process.arguments = ["-o", "command=", "-p", String(pid)]
-        process.environment = ProcessEnvironment.configured()
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-        defer { try? pipe.fileHandleForReading.close() }
-        do {
-            try process.run()
-        } catch {
-            return nil
-        }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else { return nil }
-        let command = String(decoding: data, as: UTF8.self)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+    /// Runs `/bin/ps` off `@MainActor` through `BoundedProcessRunner` so a stalled
+    /// `ps` call never blocks the main thread (BL-017 / AUDIT-14).
+    static func commandLine(of pid: Int32) async -> String? {
+        let result = await BoundedProcessRunner(timeout: 5.0).runSeparatingStreams(
+            executable: "/bin/ps",
+            arguments: ["-o", "command=", "-p", String(pid)]
+        )
+        guard case .exited(0) = result.termination else { return nil }
+        let command = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         return command.isEmpty ? nil : command
     }
 
@@ -794,9 +784,11 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
         try? FileManager.default.createDirectory(at: logsDir, withIntermediateDirectories: true)
     }
 
-    /// Synchronize published state with state machine
-    private func syncStateWithStateMachine() {
-        state = stateMachine.currentState
+    /// Synchronize published state with state machine.
+    /// Accepts `newState` directly from `$state` (which fires on `willSet`) so no
+    /// `.receive(on: RunLoop.main)` hop is needed between `@MainActor` objects (BL-017).
+    private func syncStateWithStateMachine(_ newState: TunnelState) {
+        state = newState
         lastError = stateMachine.lastError
         statusMessage = stateMachine.statusMessage
         activeMode = stateMachine.currentContext.activeMode
@@ -820,11 +812,10 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
             await self?.handleStateMachineAction(action)
         }
 
-        // Observe state machine state changes
+        // Observe state machine state changes synchronously on @MainActor (BL-017).
         stateMachineCancellable = stateMachine.$state
-            .receive(on: RunLoop.main)
-            .sink { [weak self] _ in
-                self?.syncStateWithStateMachine()
+            .sink { [weak self] newState in
+                self?.syncStateWithStateMachine(newState)
             }
 
         // App-exit cleanup is AppDelegate.applicationWillTerminate -> stopTunnelBeforeExit()
@@ -1916,23 +1907,49 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     // modal: a re-entrant applicationShouldTerminate must not start a
                     // second quit preparation while this one is still deciding.
                     let quit = await terminationHandler.prepareForQuitWithoutLocation()
-                    self.replyToApplicationShouldTerminate(sender, allow: quit == .terminate)
+                    Self.completeQuitWithoutClearing(
+                        result: quit,
+                        presentFailureAlert: { self.presentQuitFailureAlert(message: $0) },
+                        reply: { self.replyToApplicationShouldTerminate(sender, allow: $0) }
+                    )
                 case .cancel:
                     self.replyToApplicationShouldTerminate(sender, allow: false)
                 }
             case .failed(let message):
-                let errorAlert = NSAlert()
-                errorAlert.alertStyle = .critical
-                errorAlert.messageText = NSLocalizedString(
-                    "quit.failed.title",
-                    comment: "Quit preparation failed"
-                )
-                errorAlert.informativeText = message
-                errorAlert.runModal()
+                self.presentQuitFailureAlert(message: message)
                 self.replyToApplicationShouldTerminate(sender, allow: false)
             }
         }
         return .terminateLater
+    }
+
+    @MainActor
+    static func completeQuitWithoutClearing(
+        result: LocationQuitPreparationResult,
+        presentFailureAlert: (String) -> Void,
+        reply: (Bool) -> Void
+    ) {
+        switch result {
+        case .terminate:
+            reply(true)
+        case .cancel:
+            reply(false)
+        case .failed(let message), .clearNotSent(let message):
+            presentFailureAlert(message)
+            reply(false)
+        }
+    }
+
+    @MainActor
+    private func presentQuitFailureAlert(message: String) {
+        let errorAlert = NSAlert()
+        errorAlert.alertStyle = .critical
+        errorAlert.messageText = NSLocalizedString(
+            "quit.failed.title",
+            comment: "Quit preparation failed"
+        )
+        errorAlert.informativeText = message
+        errorAlert.runModal()
     }
 
     /// Clears the re-entry guard and answers AppKit — always together, so a second
