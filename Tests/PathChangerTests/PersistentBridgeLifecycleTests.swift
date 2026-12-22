@@ -314,6 +314,23 @@ final class PersistentBridgeLifecycleTests: XCTestCase {
         XCTAssertTrue(source.contains("return_when=asyncio.FIRST_COMPLETED"))
         XCTAssertTrue(source.contains("read_task.cancel()"))
     }
+
+    func testConcurrentStartCallersCoalesceWithoutRequestInProgressError() async throws {
+        let helper = try makeFakeHelper("concurrent-start-coalesce")
+        do {
+            async let first: Void = helper.bridge.start()
+            async let second: Void = helper.bridge.start()
+            try await first
+            try await second
+            XCTAssertTrue(helper.bridge.isRunning)
+            let pinged = try await helper.bridge.ping()
+            XCTAssertTrue(pinged)
+        } catch {
+            await tearDown(helper)
+            throw error
+        }
+        await tearDown(helper)
+    }
 }
 
 /// P2-1 follow-up: the app deletes a dead helper's helper.json only under the same

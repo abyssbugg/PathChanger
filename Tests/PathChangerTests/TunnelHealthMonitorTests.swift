@@ -344,3 +344,150 @@ private final class FakeTunnelEndpointProber: TunnelEndpointProbing {
         return result
     }
 }
+
+/// BL-022 / AUDIT-19: CWD bridge fallback behind `#if DEBUG`, coalesced concurrent
+/// `PersistentLocationBridge.start()` callers + runtime hold across other-build replace,
+/// `DeviceManager.prepareWiFi` using injected `self.settings`, structured `withTaskGroup`
+/// in `discoverUSBDevices`, dead fail-open `checkDeveloperMode` removed, and shared serial
+/// queue + Swift Task cancellation handling in `NWConnectionEndpointProber`.
+@MainActor
+final class Audit19DeviceLayerEdgeCaseTests: XCTestCase {
+    func testBridgeScriptPathNeverUsesWorkspaceCWDFallbackInReleaseMode() {
+        let resolved = PersistentLocationBridge.resolveBridgeScriptPath(
+            bundlePath: nil,
+            workspacePath: "/tmp/untrusted/scripts/location_bridge.py",
+            executablePath: "/Applications/PathChanger.app/Contents/MacOS/PathChanger",
+            allowWorkspaceFallback: false,
+            fileExists: { path in path == "/tmp/untrusted/scripts/location_bridge.py" }
+        )
+        XCTAssertNil(resolved, "Release builds must never fall back to CWD-relative scripts/location_bridge.py")
+
+        let debugResolved = PersistentLocationBridge.resolveBridgeScriptPath(
+            bundlePath: nil,
+            workspacePath: "/tmp/dev/scripts/location_bridge.py",
+            executablePath: nil,
+            allowWorkspaceFallback: true,
+            fileExists: { path in path == "/tmp/dev/scripts/location_bridge.py" }
+        )
+        XCTAssertEqual(debugResolved, "/tmp/dev/scripts/location_bridge.py")
+    }
+
+    func testPrepareWiFiWritesLastPreparedDeviceUDIDToInjectedSettings() async throws {
+        let suiteName = "com.pathchanger.tests.audit19.preparewifi"
+        guard let injected = UserDefaults(suiteName: suiteName) else {
+            return XCTFail("Failed to allocate throwaway UserDefaults suite")
+        }
+        injected.removePersistentDomain(forName: suiteName)
+        defer { injected.removePersistentDomain(forName: suiteName) }
+
+        let previousShared = AppPreferences.store.string(forKey: "lastPreparedDeviceUDID")
+        AppPreferences.store.removeObject(forKey: "lastPreparedDeviceUDID")
+        defer {
+            if let previousShared {
+                AppPreferences.store.set(previousShared, forKey: "lastPreparedDeviceUDID")
+            } else {
+                AppPreferences.store.removeObject(forKey: "lastPreparedDeviceUDID")
+            }
+        }
+
+        let udid = "00008130-0011223344556677"
+        let manager = DeviceManager(startBackgroundServices: false, settings: injected)
+        manager.subprocessRunner = { _, arguments, _ in
+            if arguments.contains("usbmux") {
+                let json = "[{\"UniqueDeviceID\":\"\(udid)\",\"ConnectionType\":\"USB\",\"DeviceName\":\"Test iPhone\"}]"
+                return BoundedSeparatedProcessResult(termination: .exited(0), stdout: json, stderr: "")
+            }
+            return BoundedSeparatedProcessResult(termination: .exited(0), stdout: "{}", stderr: "")
+        }
+        await manager.refreshTransportAvailability(browseBonjour: { _, _ in false })
+        let device = Device(
+            id: udid, displayName: "Test iPhone", connectionType: .usb,
+            productType: "iPhone17,1", productVersion: "18.2", deviceName: "Test iPhone"
+        )
+        try await manager.prepareWiFi(for: device)
+
+        XCTAssertEqual(injected.string(forKey: "lastPreparedDeviceUDID"), udid,
+                       "prepareWiFi must record lastPreparedDeviceUDID in injected self.settings")
+        XCTAssertNil(AppPreferences.store.string(forKey: "lastPreparedDeviceUDID"),
+                     "prepareWiFi must not write to global AppPreferences.store when injected settings differ")
+    }
+
+    func testNWConnectionEndpointProberHonorsImmediateTaskCancellationAndSharesQueue() async throws {
+        let prober = NWConnectionEndpointProber()
+        let start = ContinuousClock.now
+        let task = Task {
+            // Non-routable TEST-NET-1 address with a long timeout: if cancellation is
+            // ignored, this waits ~10 s instead of returning promptly on cancel.
+            await prober.isReachable(host: "192.0.2.1", port: 65000, timeoutSeconds: 10.0)
+        }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        task.cancel()
+        let reachable = await task.value
+        let elapsed = start.duration(to: ContinuousClock.now)
+        XCTAssertFalse(reachable)
+        XCTAssertLessThan(elapsed, .seconds(2), "Cancelled NWConnectionEndpointProber must return promptly")
+
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let healthSource = try String(
+            contentsOf: repoRoot.appendingPathComponent("PathChanger/Device/TunnelHealthMonitor.swift"),
+            encoding: .utf8
+        )
+        XCTAssertTrue(
+            healthSource.contains("private static let probeQueue = DispatchQueue"),
+            "NWConnectionEndpointProber must reuse one shared serial DispatchQueue"
+        )
+        XCTAssertTrue(
+            healthSource.contains("withTaskCancellationHandler"),
+            "NWConnectionEndpointProber must cancel NWConnection via withTaskCancellationHandler"
+        )
+    }
+
+    func testDeviceManagerDiscoveryUsesTaskGroupAndRemovesDeadCheckDeveloperMode() throws {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let deviceSource = try String(
+            contentsOf: repoRoot.appendingPathComponent("PathChanger/Device/DeviceManager.swift"),
+            encoding: .utf8
+        )
+        XCTAssertFalse(
+            deviceSource.contains("func checkDeveloperMode("),
+            "Dead fail-open checkDeveloperMode(for:) should be removed"
+        )
+        guard let start = deviceSource.range(of: "private func discoverUSBDevices"),
+              let end = deviceSource.range(of: "private func fetchUSBDeviceInfo", range: start.lowerBound..<deviceSource.endIndex) else {
+            return XCTFail("Could not locate discoverUSBDevices in DeviceManager.swift")
+        }
+        let body = String(deviceSource[start.lowerBound..<end.lowerBound])
+        XCTAssertTrue(body.contains("withTaskGroup"), "discoverUSBDevices must use structured withTaskGroup")
+        XCTAssertFalse(body.contains("var fetchTasks:"), "discoverUSBDevices must not spawn unstructured fetchTasks")
+    }
+
+    func testPersistentBridgeCoalescesConcurrentStartAndHoldsRuntimeDuringConnectOrLaunch() throws {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let bridgeSource = try String(
+            contentsOf: repoRoot.appendingPathComponent("PathChanger/Device/PersistentLocationBridge.swift"),
+            encoding: .utf8
+        )
+        guard let fnStart = bridgeSource.range(of: "func start(replacingHelperFromAnotherBuild: Bool) async throws"),
+              let fnEnd = bridgeSource.range(of: "func stop() async", range: fnStart.lowerBound..<bridgeSource.endIndex) else {
+            return XCTFail("Could not locate start(replacingHelperFromAnotherBuild:) in PersistentLocationBridge.swift")
+        }
+        let body = String(bridgeSource[fnStart.lowerBound..<fnEnd.lowerBound])
+        XCTAssertFalse(
+            body.contains("throw PersistentBridgeError.requestInProgress"),
+            "Concurrent start() callers should coalesce onto the in-flight launch task instead of throwing requestInProgress"
+        )
+        XCTAssertTrue(
+            body.contains("ManagedRuntimeChangeGate.holdingRuntime"),
+            "start() should hold ManagedRuntimeChangeGate across connectOrLaunch (PR #24 Minor 5012857894)"
+        )
+    }
+}
