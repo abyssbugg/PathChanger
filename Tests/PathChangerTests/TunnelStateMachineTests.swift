@@ -711,3 +711,120 @@ final class TunnelStateMachineTests: XCTestCase {
     }
     #endif
 }
+
+/// BL-017 / AUDIT-14 (non-updater): offloads `/bin/ps` off `@MainActor` via
+/// `BoundedProcessRunner`, cancels queued `actionChain` on `TunnelStateMachine.reset()`,
+/// eliminates the 1-tick `.receive(on: RunLoop.main)` lag in `TunneldManager`, and
+/// surfaces an error alert instead of silently refusing quit when `.quitWithoutClearing` fails.
+@MainActor
+final class Audit14TunnelRuntimeTests: XCTestCase {
+    func testStateMachineResetCancelsQueuedActionChainAndClearsContextBeforePublishingIdle() async throws {
+        let machine = TunnelStateMachine()
+        #if DEBUG
+        machine.testModeEnabled = true
+        #endif
+
+        var startedFirstAction = false
+        var firstActionContinuation: CheckedContinuation<Void, Never>?
+        var executedActions: [TunnelAction] = []
+        machine.actionHandler = { action in
+            executedActions.append(action)
+            if !startedFirstAction {
+                startedFirstAction = true
+                await withCheckedContinuation { firstActionContinuation = $0 }
+            }
+        }
+
+        // Trigger a first action that suspends, then queue a second transition behind it.
+        machine.send(.startRequested(mode: .wifi))
+        let deadline = Date().addingTimeInterval(2)
+        while !startedFirstAction && Date() < deadline {
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+        XCTAssertTrue(startedFirstAction)
+        machine.send(.errorOccurred("boom"))
+        XCTAssertEqual(machine.lastError, "boom")
+
+        var observedErrorOnIdlePublish: String? = "sentinel"
+        let cancellable = machine.$state.dropFirst().sink { newState in
+            if newState == .idle {
+                observedErrorOnIdlePublish = machine.lastError
+            }
+        }
+        defer { cancellable.cancel() }
+
+        // Reset must cancel the queued actionChain and clear context BEFORE publishing `.idle`.
+        machine.reset()
+        XCTAssertNil(observedErrorOnIdlePublish, "reset() must clear context before publishing .idle")
+
+        firstActionContinuation?.resume()
+        for _ in 0..<25 { try await Task.sleep(nanoseconds: 2_000_000) }
+        XCTAssertEqual(executedActions.count, 1, "reset() must cancel queued actionChain tasks")
+    }
+
+    func testTunnelProcessTerminatorCommandLineIsAsyncAndUsesBoundedProcessRunner() async throws {
+        let command = await TunnelProcessTerminator.commandLine(of: getpid())
+        XCTAssertNotNil(command, "commandLine(of:) should return current process command line")
+
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let source = try String(
+            contentsOf: repoRoot.appendingPathComponent("PathChanger/Device/TunneldManager.swift"),
+            encoding: .utf8
+        )
+        guard let fnStart = source.range(of: "static func commandLine(of pid: Int32)"),
+              let fnEnd = source.range(of: "private static func waitForExit", range: fnStart.lowerBound..<source.endIndex) else {
+            return XCTFail("Could not locate commandLine(of:) in TunneldManager.swift")
+        }
+        let body = String(source[fnStart.lowerBound..<fnEnd.lowerBound])
+        XCTAssertTrue(body.contains("async -> String?"), "commandLine(of:) must be async to avoid blocking @MainActor")
+        XCTAssertTrue(body.contains("BoundedProcessRunner"), "commandLine(of:) must run /bin/ps through BoundedProcessRunner")
+        XCTAssertFalse(body.contains("waitUntilExit()"), "commandLine(of:) must not block synchronously on waitUntilExit()")
+    }
+
+    func testTunneldManagerStateSyncHasNoRunLoopLag() throws {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let source = try String(
+            contentsOf: repoRoot.appendingPathComponent("PathChanger/Device/TunneldManager.swift"),
+            encoding: .utf8
+        )
+        guard let sinkStart = source.range(of: "stateMachineCancellable = stateMachine.$state"),
+              let sinkEnd = source.range(of: ".sink {", range: sinkStart.lowerBound..<source.endIndex) else {
+            return XCTFail("Could not locate stateMachine.$state subscription in TunneldManager.swift")
+        }
+        let chain = String(source[sinkStart.lowerBound..<sinkEnd.upperBound])
+        XCTAssertFalse(
+            chain.contains(".receive(on: RunLoop.main)"),
+            "TunneldManager and TunnelStateMachine are both @MainActor; drop 1-tick RunLoop.main lag"
+        )
+    }
+
+    func testQuitWithoutClearingFailureSurfacesAlertInsteadOfSilentRefusal() {
+        var alertMessages: [String] = []
+        var replies: [Bool] = []
+
+        AppDelegate.completeQuitWithoutClearing(
+            result: .failed("Helper process refused to stop"),
+            presentFailureAlert: { alertMessages.append($0) },
+            reply: { replies.append($0) }
+        )
+        XCTAssertEqual(alertMessages, ["Helper process refused to stop"],
+                       "Failed quit-without-clearing must surface an error alert instead of silently refusing quit")
+        XCTAssertEqual(replies, [false])
+
+        alertMessages.removeAll()
+        replies.removeAll()
+        AppDelegate.completeQuitWithoutClearing(
+            result: .terminate,
+            presentFailureAlert: { alertMessages.append($0) },
+            reply: { replies.append($0) }
+        )
+        XCTAssertTrue(alertMessages.isEmpty)
+        XCTAssertEqual(replies, [true])
+    }
+}
