@@ -1049,6 +1049,7 @@ final class ManagedLocationHelperController {
             throw PersistentLocationBridge.PersistentBridgeError.sharedHelperLaunchRefusedUnderTestHost
         }
 #endif
+        try ManagedRuntimeChangeGate.refuseIfChanging("Location helper launch")
         if let foreign = activeConnection, isForeign(foreign.record) {
             if let owner = otherLiveParent(of: foreign.record) {
                 throw ControllerError.helperInUseByAnotherPathChanger(owner)
@@ -1136,6 +1137,7 @@ final class ManagedLocationHelperController {
             throw PersistentLocationBridge.PersistentBridgeError.sharedHelperLaunchRefusedUnderTestHost
         }
 #endif
+        try ManagedRuntimeChangeGate.refuseIfChanging("Location helper launch")
         if let activeConnection {
             if await activeHelperIsAlive(activeConnection) {
                 return activeConnection
@@ -1151,17 +1153,13 @@ final class ManagedLocationHelperController {
             launchedProcess = nil
         }
 
-        // The token file and the SHA-256 of the managed Python and bridge files
-        // (tens of MB) are read off the main actor: connectOrLaunch runs on it.
+        // The token file and the managed Python and bridge SHA-256s (tens of MB) are read off the main actor, where this runs.
         let paths = paths
         let pythonPath = pythonPath
         let bridgePath = bridgePath
         let fileManager = fileManager
         let (token, expectation) = try await Task.detached(priority: .userInitiated) {
-            try Self.prepareLaunchEvidence(
-                paths: paths, pythonPath: pythonPath, bridgePath: bridgePath,
-                fileManager: fileManager
-            )
+            try Self.prepareLaunchEvidence(paths: paths, pythonPath: pythonPath, bridgePath: bridgePath, fileManager: fileManager)
         }.value
 
         if fileManager.fileExists(atPath: paths.recordURL.path) {
@@ -1228,6 +1226,7 @@ final class ManagedLocationHelperController {
             throw ControllerError.unsafeExistingSocket
         }
 
+        try ManagedRuntimeChangeGate.refuseIfChanging("Location helper launch") // again: the awaits above can span a rebuild's start
         let process = Process()
         process.executableURL = URL(fileURLWithPath: pythonPath)
         process.arguments = [
@@ -2251,6 +2250,7 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
         guard !isStarting else {
             throw PersistentBridgeError.requestInProgress
         }
+        try ManagedRuntimeChangeGate.refuseIfChanging("Location helper launch")
         isStarting = true
         defer { isStarting = false }
 
@@ -2305,6 +2305,7 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
             if inheritSessionsEndedByAFailedLaunch(controller.takeReplacedHelperRecordAwaitingLaunch()) {
                 throw reportEndedLocation(launchFailure: error)
             }
+            if let refusal = error as? ManagedRuntimeChangeError { throw refusal }
             throw PersistentBridgeError.processStartFailed(error.localizedDescription)
         }
     }
@@ -2825,19 +2826,18 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
         if let owner = helperController.activeConnectionOwner {
             throw PersistentBridgeError.helperInUseByAnotherPathChanger(owner)
         }
-        // An earlier launch recorded what this helper lists, so any Clear, Stop or Move of
-        // this launch supersedes it, including one that never reached the helper or came
-        // before the bridge first adopted it.
+        try ManagedRuntimeChangeGate.refuseIfChanging("Location helper replacement") // the helper and this view stay as they are
+        // Any Clear, Stop or Move of this launch supersedes what an earlier launch recorded,
+        // even one that never reached the helper or came before the bridge first adopted it.
         let stamp = ManagedLocationInheritanceStamp.initial
-        let current = try? helperController.currentRecord()
-        let record = current?.helperID == adopted.helperID ? current ?? adopted : adopted
+        let record = (try? helperController.currentRecord()).flatMap { $0.helperID == adopted.helperID ? $0 : nil } ?? adopted
         Logger.info(
             "[PersistentBridge] The location helper (PID \(record.pid)) was started by an earlier PathChanger and "
                 + LogRedaction.redactingDeviceIdentifiers(reason) + "; starting a new one under this app",
             category: .device
         )
         do {
-            let fresh = try await helperController.replaceForeignHelper()
+            let fresh = try await ManagedRuntimeChangeGate.holdingRuntime("Location helper replacement") { try await helperController.replaceForeignHelper() }
             helperConnection = fresh
             adoptedHelperID = fresh.record.helperID
             adoptedHelperSessions = fresh.record.activeSessions
@@ -2870,6 +2870,7 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
             if case let ManagedLocationHelperController.ControllerError.helperInUseByAnotherPathChanger(owner) = error {
                 throw PersistentBridgeError.helperInUseByAnotherPathChanger(owner)
             }
+            if let refusal = error as? ManagedRuntimeChangeError { throw refusal }
             throw PersistentBridgeError.processStartFailed(error.localizedDescription)
         }
     }
