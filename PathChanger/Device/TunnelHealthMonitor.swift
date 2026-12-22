@@ -376,9 +376,10 @@ class TunnelHealthMonitor: ObservableObject {
     }
 
     private func recordEndpointProbeOutcome(reachable: Bool, tunnelInfo: TunnelInfo) {
+        guard !Task.isCancelled else { return }
         if reachable {
             lastSuccessfulEndpointProbeAt = ContinuousClock.now
-        } else if !Task.isCancelled {
+        } else {
             lastSuccessfulEndpointProbeAt = nil
             Logger.debug(
                 "Tunnel endpoint \(tunnelInfo.rsdAddress):\(tunnelInfo.rsdPort) unreachable — reporting unhealthy despite a live process",

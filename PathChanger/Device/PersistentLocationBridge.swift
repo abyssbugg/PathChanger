@@ -3439,7 +3439,12 @@ extension PersistentLocationBridge {
         } catch {
             helperConnection = nil
             isRunning = false
-            if error is CancellationError { throw error }
+            if error is CancellationError {
+                if inheritSessionsEndedByAFailedLaunch(controller.takeReplacedHelperRecordAwaitingLaunch()) {
+                    _ = reportEndedLocation(launchFailure: error)
+                }
+                throw error
+            }
             lastError = error
             Logger.error("[PersistentBridge] Managed helper unavailable: \(error.localizedDescription)", category: .device)
             if case let ManagedLocationHelperController.ControllerError.helperInUseByAnotherPathChanger(owner) = error {

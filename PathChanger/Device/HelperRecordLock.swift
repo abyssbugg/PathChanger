@@ -204,7 +204,10 @@ final class InFlightBridgeStart {
             try completedResult.get()
             return
         }
-        try Task.checkCancellation()
+        if Task.isCancelled {
+            if waiters.isEmpty { task?.cancel() }
+            throw CancellationError()
+        }
         let waiterID = UUID()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
