@@ -595,6 +595,43 @@ final class Audit10AsyncGenerationGuardTests: XCTestCase {
         XCTAssertNil(state.currentLocation)
     }
 
+    func testPreStopUnresolvedEndpointRefinementDoesNotDiscardConfirmedStopClose() async throws {
+        let fake = FakeLocationInjector()
+        let quitController = SuspendedStopQuitController()
+        var resumeStopClose: CheckedContinuation<Bool, Never>?
+        quitController.pendingStopTask = Task<Bool, Never> {
+            await withCheckedContinuation { resumeStopClose = $0 }
+        }
+        let state = makeState(injector: fake, quitController: quitController)
+        let provisionalSession = LocationSessionIdentity(
+            stableDeviceID: deviceID, transport: .wifi, endpointClass: .unresolved, generation: 1
+        )
+        state.locationSessionCoordinator.connectionReady(provisionalSession)
+        state.activeMode = .teleport
+        state.stageLocation(pointB, for: .teleport)
+        let move = Task { await state.startSimulation() }
+        await fake.waitUntilApplicationPending()
+
+        // User stops tunnel while the first Move on an .unresolved session is pending.
+        state.device.onLocationSessionLoss?(.tunnelStoppedByUser)
+        try await waitFor { resumeStopClose != nil }
+        let observation = try XCTUnwrap(state.stopCloseObservationTask)
+
+        // Pre-Stop Move's receipt arrives and refines endpointClass from .unresolved -> .direct.
+        await fake.releaseNextApplication(session: provisionalSession, endpointClassOverride: .direct)
+        await move.value
+        XCTAssertEqual(state.currentLocation, pointB)
+
+        // Confirmed Stop close must still end the location despite provisional endpoint refinement.
+        resumeStopClose?.resume(returning: true)
+        await observation.value
+
+        XCTAssertEqual(state.locationSessionCoordinator.state.application, .idle,
+                       "provisional .unresolved -> .direct refinement by pre-Stop receipt must not discard confirmed Stop close")
+        XCTAssertNil(state.locationSessionCoordinator.state.lastAcknowledgedReceipt)
+        XCTAssertNil(state.currentLocation)
+    }
+
     func testStopCloseSnapshotRejectsReadyAndNilTransitions() {
         let sessionA = LocationSessionIdentity(
             stableDeviceID: deviceID, transport: .wifi, endpointClass: .direct, generation: 1
@@ -621,6 +658,22 @@ final class Audit10AsyncGenerationGuardTests: XCTestCase {
         XCTAssertFalse(withoutSession.isStillCurrent(
             operationGeneration: 1, supersedeGeneration: 1, selectedDeviceID: deviceID, readySession: sessionA
         ), "nil-to-ready transition must invalidate snapshot")
+
+        let unresolvedA = LocationSessionIdentity(
+            stableDeviceID: deviceID, transport: .wifi, endpointClass: .unresolved, generation: 1
+        )
+        let rsdA = LocationSessionIdentity(
+            stableDeviceID: deviceID, transport: .wifi, endpointClass: .remoteServiceDiscovery, generation: 1
+        )
+        let provisional = StopCloseSnapshot(
+            operationGeneration: 1, supersedeGeneration: 1, selectedDeviceID: deviceID, readySession: unresolvedA
+        )
+        XCTAssertTrue(provisional.isStillCurrent(
+            operationGeneration: 1, supersedeGeneration: 1, selectedDeviceID: deviceID, readySession: sessionA
+        ), "provisional .unresolved -> .direct refinement on the same session stays current")
+        XCTAssertFalse(withSession.isStillCurrent(
+            operationGeneration: 1, supersedeGeneration: 1, selectedDeviceID: deviceID, readySession: rsdA
+        ), "changing an already-concrete endpoint class must invalidate snapshot")
     }
 
     func testLateRetryStopDisconnectDoesNotClobberNewerSession() async throws {
@@ -829,10 +882,8 @@ final class Audit10AsyncGenerationGuardTests: XCTestCase {
         let source = CancellableProbeSessionSource(deviceID: deviceID)
         addTeardownBlock { @MainActor in source.finishAllPendingProbes() }
         var probedA = false
-        var probedB = false
         source.probeEntered = { id in
             if id == self.deviceID { probedA = true }
-            if id == self.otherDeviceID { probedB = true }
         }
         let state = makeState(injector: fake, managedSource: source)
         state.device.availableDevices = [phoneA, phoneB]

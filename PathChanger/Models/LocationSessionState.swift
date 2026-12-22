@@ -385,7 +385,28 @@ struct StopCloseSnapshot: Equatable, Sendable {
         operationGeneration == self.operationGeneration
             && supersedeGeneration == self.supersedeGeneration
             && selectedDeviceID == self.selectedDeviceID
-            && readySession == self.readySession
+            && Self.sessionMatches(captured: self.readySession, current: readySession)
+    }
+
+    private static func sessionMatches(
+        captured: LocationSessionIdentity?,
+        current: LocationSessionIdentity?
+    ) -> Bool {
+        switch (captured, current) {
+        case (nil, nil):
+            return true
+        case let (lhs?, rhs?):
+            guard lhs.stableDeviceID == rhs.stableDeviceID,
+                  lhs.transport == rhs.transport,
+                  lhs.generation == rhs.generation else {
+                return false
+            }
+            // A pre-Stop pending receipt may refine a provisional `.unresolved` endpoint class
+            // to a concrete class on the same (device, transport, generation) session.
+            return lhs.endpointClass == rhs.endpointClass || lhs.endpointClass == .unresolved
+        default:
+            return false
+        }
     }
 }
 
