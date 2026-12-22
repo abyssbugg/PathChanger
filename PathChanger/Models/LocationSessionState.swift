@@ -454,6 +454,18 @@ enum LocationClearBlock: Equatable {
     case clearUnresolved
 }
 
+struct HelperDeviceConnection: Equatable, Sendable {
+    let helperPID: Int32
+    let channel: String
+    /// The helper replaced a stalled connection; any location held on it ended.
+    var replaced: Bool = false
+}
+
+enum HelperConnectionStatus: Equatable, Sendable {
+    case connected
+    case notConnected(String)
+}
+
 extension LocationStatusPresentation {
     /// One formatter for every build: creating one cost more than the rest of the build
     /// (a live sample, 2026-11-03). ISO8601DateFormatter is thread-safe.

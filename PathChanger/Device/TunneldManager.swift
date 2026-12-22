@@ -186,18 +186,6 @@ struct TunnelInfo: Equatable {
     }
 }
 
-struct HelperDeviceConnection: Equatable, Sendable {
-    let helperPID: Int32
-    let channel: String
-    /// The helper replaced a stalled connection; any location held on it ended.
-    var replaced: Bool = false
-}
-
-enum HelperConnectionStatus: Equatable, Sendable {
-    case connected
-    case notConnected(String)
-}
-
 /// The app's single connection to a device: the managed location helper's in-process
 /// pymobiledevice3 userspace tunnel (Option A, owner decision 2026-11-01). Live on
 /// iOS 27.2 the `start-tunnel --native` RSD refused the location service 3/3 while
