@@ -1553,8 +1553,8 @@ class DeviceConnection:
 
 
 def validate_coordinate(value: any) -> Optional[float]:
-    """Validate and convert coordinate value."""
-    if value is None:
+    """Validate and convert coordinate value. A JSON boolean is not a number (AUDIT-13)."""
+    if value is None or isinstance(value, bool):
         return None
     try:
         coord = float(value)
@@ -1563,6 +1563,12 @@ def validate_coordinate(value: any) -> Optional[float]:
         return coord
     except (TypeError, ValueError):
         return None
+
+
+def _is_session_generation(value) -> bool:
+    """An exact integer: `bool` is an `int` in Python, and the Swift client decodes this field as
+    UInt64, so a boolean echoed into a reply would make the reply itself undecodable."""
+    return isinstance(value, int) and not isinstance(value, bool)
 
 
 def validate_request(request: dict) -> Tuple[bool, str]:
@@ -1585,7 +1591,7 @@ def validate_request(request: dict) -> Tuple[bool, str]:
     if not request_id or not isinstance(request_id, str):
         return False, "Missing or invalid 'request_id' field"
     session_generation = request.get("session_generation")
-    if not isinstance(session_generation, int) or session_generation < 0:
+    if not _is_session_generation(session_generation) or session_generation < 0:
         return False, "Missing or invalid 'session_generation' field"
     
     if cmd == "set_location":
@@ -1723,7 +1729,7 @@ async def _process_commands(connection):
             if isinstance(request, dict):
                 if isinstance(request.get("request_id"), str):
                     response["request_id"] = request["request_id"]
-                if isinstance(request.get("session_generation"), int):
+                if _is_session_generation(request.get("session_generation")):
                     response["session_generation"] = request["session_generation"]
         else:
             response = await process_command(connection, request)
@@ -1876,6 +1882,81 @@ def _replace_helper_record(record_path: str, record: dict) -> None:
             pass
 
 
+# AUDIT-13: a set_location/clear_location whose helper.json write failed, keyed by
+# (record_path, normalized helper_id, device digest). The next command for that device,
+# under its command lock, writes it again with the time it was applied — only while
+# helper.json still names that producing helper_id (PR 27 review round 2). A newer
+# successful result for the device replaces it; a newer failure never replaces a pending
+# success (PR 27 review). When the device's connection closes, a pending set is marked
+# ended: it is written as a result, never as a held session.
+_unrecorded_location_results: dict = {}
+
+
+def _normalize_helper_id(helper_id: Optional[str]) -> Optional[str]:
+    return helper_id.lower() if isinstance(helper_id, str) else None
+
+
+def _record_matches_helper(record: dict, helper_id: Optional[str]) -> bool:
+    if helper_id is None:
+        return True
+    recorded = record.get("helper_id")
+    return isinstance(recorded, str) and recorded.lower() == helper_id.lower()
+
+
+def _pending_result_key(record_path: str, udid: str, helper_id: Optional[str] = None):
+    return (record_path, _normalize_helper_id(helper_id), _device_id_digest({"udid": udid}))
+
+
+def _keep_unrecorded_result(
+    key, request: dict, response: dict, completed_at: float, helper_id: Optional[str] = None
+) -> None:
+    existing = _unrecorded_location_results.get(key)
+    if response.get("success") or existing is None or not existing["response"].get("success"):
+        _unrecorded_location_results[key] = {
+            "request": request, "response": response,
+            "completed_at": completed_at, "session_ended": False, "helper_id": helper_id,
+        }
+
+
+def _pending_success(key) -> bool:
+    pending = _unrecorded_location_results.get(key)
+    return pending is not None and bool(pending["response"].get("success"))
+
+
+def _device_connection_closed(record_path: str, udid: str, helper_id: Optional[str] = None) -> None:
+    """The device's connection closed, so the location it held ended."""
+    pending = _unrecorded_location_results.get(_pending_result_key(record_path, udid, helper_id))
+    if pending is not None:
+        pending["session_ended"] = True
+    try:
+        _forget_device_sessions(record_path, udid, helper_id=helper_id)
+    except Exception:
+        pass
+
+
+def _retry_unrecorded_location_result(
+    record_path: str, request: dict, helper_id: Optional[str] = None
+) -> None:
+    udid = request.get("udid")
+    if not isinstance(udid, str) or not udid:
+        return
+    key = _pending_result_key(record_path, udid, helper_id)
+    pending = _unrecorded_location_results.get(key)
+    if pending is None:
+        return
+    try:
+        _record_location_result(
+            record_path, pending["request"], pending["response"],
+            completed_at=pending["completed_at"], holds_session=not pending["session_ended"],
+            helper_id=pending.get("helper_id"),
+        )
+    except Exception:
+        return
+    # Pop both after a successful write AND after a helper_id mismatch (returning False):
+    # once a successor owns helper.json, this helper's stale result must be discarded.
+    _unrecorded_location_results.pop(key, None)
+
+
 def _remove_owned_record(record_path: str) -> None:
     """Unlink helper.json only while it still names this process.
 
@@ -1901,18 +1982,44 @@ def _device_id_digest(request: dict) -> str:
     return hashlib.sha256(request["udid"].encode()).hexdigest()
 
 
-def _record_location_result(record_path: str, request: dict, response: dict) -> None:
-    """Atomically persist bounded provider results and active-session ownership."""
-    _update_helper_record(
-        record_path, lambda record: _apply_location_result(record, request, response)
-    )
+def _record_location_result(
+    record_path: str, request: dict, response: dict,
+    completed_at: Optional[float] = None, holds_session: bool = True,
+    helper_id: Optional[str] = None,
+) -> bool:
+    """Atomically persist bounded provider results and active-session ownership.
+
+    ``completed_at`` is when the device applied the command (a replay passes the original
+    time). ``holds_session`` is False for a set whose connection has since closed: it is
+    recorded as a result and the device holds no session. When ``helper_id`` is given, the
+    update runs only while helper.json still names that helper; returns False otherwise."""
+    if completed_at is None:
+        completed_at = time.time()
+    applied = True
+
+    def apply_if_owned(record: dict):
+        nonlocal applied
+        if not _record_matches_helper(record, helper_id):
+            applied = False
+            return False
+        _apply_location_result(record, request, response, completed_at, holds_session)
+        return True
+
+    _update_helper_record(record_path, apply_if_owned)
+    return applied
 
 
-def _apply_location_result(record: dict, request: dict, response: dict) -> None:
+def _apply_location_result(
+    record: dict, request: dict, response: dict, completed_at: float, holds_session: bool = True
+) -> None:
     device_digest = _device_id_digest(request)
-    completed_at = time.time()
 
-    if response.get("success") and request["cmd"] == "set_location":
+    if response.get("success") and request["cmd"] == "set_location" and not holds_session:
+        record["active_sessions"] = [
+            existing for existing in record.get("active_sessions", [])
+            if existing.get("device_id_sha256") != device_digest
+        ]
+    elif response.get("success") and request["cmd"] == "set_location":
         session = {
             "device_id_sha256": device_digest,
             "request_id": request["request_id"],
@@ -1968,11 +2075,13 @@ def _apply_location_result(record: dict, request: dict, response: dict) -> None:
     record["recent_results"] = recent_results[-64:]
 
 
-def _forget_device_sessions(record_path: str, udid: str) -> None:
+def _forget_device_sessions(record_path: str, udid: str, helper_id: Optional[str] = None) -> None:
     """Drop a device's held session: its connection closed, so the location ended."""
     digest = hashlib.sha256(udid.encode()).hexdigest()
 
     def forget(record: dict) -> bool:
+        if not _record_matches_helper(record, helper_id):
+            return False
         remaining = [
             session for session in record.get("active_sessions", [])
             if session.get("device_id_sha256") != digest
@@ -1994,23 +2103,32 @@ def _record_acknowledged_clear(record_path: str, request: dict, response: dict) 
 
 
 async def _execute_validated_socket_command(
-    connection: DeviceConnection, request: dict, record_path: str
+    connection: DeviceConnection, request: dict, record_path: str,
+    helper_id: Optional[str] = None,
 ) -> dict:
     """Run one validated socket command and persist its durable record, as one unit.
 
-    Callers hold the per-UDID command lock across this whole sequence so the device
-    mutation and the helper.json update cannot interleave with another client's
-    command for the same device.
+    Callers hold the per-UDID command lock for every device command except those in
+    ``_COMMANDS_OUTSIDE_COMMAND_LOCK`` (e.g. ``ddi_mount``, which writes no helper record
+    and serializes itself on ``_ddi_mount_locks``), so device mutations and helper.json
+    updates cannot interleave with another client's command for the same device.
     """
+    if request.get("cmd") not in _COMMANDS_OUTSIDE_COMMAND_LOCK:
+        _retry_unrecorded_location_result(record_path, request, helper_id=helper_id)
     response = await process_command(connection, request)
     if isinstance(request.get("request_id"), str):
         response["request_id"] = request["request_id"]
-    if isinstance(request.get("session_generation"), int):
+    if _is_session_generation(request.get("session_generation")):
         response["session_generation"] = request["session_generation"]
     if request.get("cmd") in {"set_location", "clear_location"}:
+        key = _pending_result_key(record_path, request["udid"], helper_id)
+        completed_at = time.time()
         try:
-            _record_location_result(record_path, request, response)
+            applied = _record_location_result(
+                record_path, request, response, completed_at=completed_at, helper_id=helper_id
+            )
         except Exception as record_error:
+            _keep_unrecorded_result(key, request, response, completed_at, helper_id=helper_id)
             response = {
                 "success": False,
                 "error": f"Failed to persist helper session ownership: {record_error}",
@@ -2020,7 +2138,40 @@ async def _execute_validated_socket_command(
                 "location_may_be_active": request["cmd"] == "set_location",
                 "ownership_record_may_be_stale": True,
             }
+        else:
+            if not applied:
+                _unrecorded_location_results.pop(key, None)
+                response = {
+                    "success": False,
+                    "error": "Failed to persist helper session ownership: helper record belongs to another helper",
+                    "code": "OWNERSHIP_RECORD_FAILED",
+                    "request_id": request.get("request_id"),
+                    "session_generation": request.get("session_generation"),
+                    "location_may_be_active": request["cmd"] == "set_location",
+                    "ownership_record_may_be_stale": True,
+                }
+            elif response.get("success") or not _pending_success(key):
+                _unrecorded_location_results.pop(key, None)
+            else:
+                # A failure was recorded; the earlier success still owns the device.
+                _retry_unrecorded_location_result(record_path, request, helper_id=helper_id)
     return response
+
+
+SOCKET_WRITE_TIMEOUT_SECONDS = 5.0
+
+
+async def _send_response(writer, response: dict) -> bool:
+    """Write one reply. False when the client went away or stopped reading (AUDIT-13):
+    the connection is aborted and the handler stops serving it."""
+    try:
+        writer.write((json.dumps(response) + "\n").encode())
+        await asyncio.wait_for(writer.drain(), SOCKET_WRITE_TIMEOUT_SECONDS)
+        return True
+    except (OSError, asyncio.TimeoutError):
+        # BrokenPipeError, ConnectionResetError and every other socket error.
+        writer.transport.abort()
+        return False
 
 
 # Socket commands that skip the per-device command lock (AUDIT-01). ddi_mount talks to
@@ -2055,8 +2206,8 @@ async def _handle_socket_client(
                     "code": "INVALID_REQUEST",
                 }
                 request = None
-                writer.write((json.dumps(response) + "\n").encode())
-                await writer.drain()
+                if not await _send_response(writer, response):
+                    break
                 continue
             if not line:
                 break
@@ -2089,27 +2240,27 @@ async def _handle_socket_client(
                                 and request.get("cmd") not in _COMMANDS_OUTSIDE_COMMAND_LOCK):
                             async with connection.command_lock(udid):
                                 response = await _execute_validated_socket_command(
-                                    connection, request, record_path
+                                    connection, request, record_path, helper_id=helper_id
                                 )
                         else:
                             response = await _execute_validated_socket_command(
-                                connection, request, record_path
+                                connection, request, record_path, helper_id=helper_id
                             )
                     if isinstance(request, dict) and isinstance(request.get("request_id"), str):
                         response["request_id"] = request["request_id"]
-                    if isinstance(request, dict) and isinstance(request.get("session_generation"), int):
+                    if isinstance(request, dict) and _is_session_generation(request.get("session_generation")):
                         response["session_generation"] = request["session_generation"]
             response["helper_id"] = helper_id
-            writer.write((json.dumps(response) + "\n").encode())
-            await writer.drain()
+            if not await _send_response(writer, response):
+                break
             if isinstance(request, dict) and request.get("cmd") == "quit" and response.get("success"):
                 break
     finally:
         writer.close()
         try:
-            await writer.wait_closed()
-        except (BrokenPipeError, ConnectionResetError):
-            pass
+            await asyncio.wait_for(writer.wait_closed(), SOCKET_WRITE_TIMEOUT_SECONDS)
+        except (OSError, asyncio.TimeoutError):
+            writer.transport.abort()
         if current_task is not None:
             clients.discard(current_task)
 
@@ -2252,6 +2403,7 @@ def main():
     # import time would replace the importer's SIGTERM/SIGINT handlers.
     _register_signal_handlers()
 
+    helper_id = None
     try:
         if args.socket:
             auth_token = _load_auth_token(args.token_file)
@@ -2259,10 +2411,7 @@ def main():
             record_file = args.record_file
 
             def forget_sessions(udid):
-                try:
-                    _forget_device_sessions(record_file, udid)
-                except Exception:
-                    pass
+                _device_connection_closed(record_file, udid, helper_id=helper_id)
 
             connection.on_connection_closed = forget_sessions
             loop.run_until_complete(_serve_unix_socket(
@@ -2279,10 +2428,14 @@ def main():
     finally:
         loop.run_until_complete(connection.close_all())
         if args.record_file:
-            # Unlink the record only while it still names THIS process: during a
+            # Unlink the record only while it still names THIS helper: during a
             # colliding startup a successor helper may already have published its
-            # own record, and deleting it would orphan a live helper.
-            _remove_owned_record(args.record_file)
+            # own record, and deleting it would orphan a live helper. By helper_id,
+            # since a PID can be reused (AUDIT-13). Without a helper_id this helper
+            # never published a record, so any record there is another helper's
+            # (PR 27 review).
+            if helper_id is not None:
+                _remove_record_if_names(args.record_file, helper_id)
         _shutdown_event = None
         _event_loop = None
         loop.close()
