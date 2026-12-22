@@ -4238,6 +4238,10 @@ extension AppState {
     }
 
     func forgetSelectedDevice() {
+        deviceSelectionTask?.cancel()
+        deviceSelectionTask = nil
+        deviceSelectionID = nil
+        deviceSelectionTarget = nil
         selectedDevice = nil
         locationSessionCoordinator.connectionUnavailable()
     }
