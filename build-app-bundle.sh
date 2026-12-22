@@ -110,25 +110,32 @@ if ! install_name_tool -add_rpath "@executable_path/../Frameworks" "$MACOS_DIR/$
 fi
 echo -e "${GREEN}✓ Rpath present${NC}"
 
-# Step 3.5: Copy Sparkle framework
+# Step 3.5: Copy Sparkle framework (AUDIT-06: deterministic resolution)
 echo -e "${BLUE}Step 3.5: Copying Sparkle framework...${NC}"
-# Find Sparkle.framework in the build artifacts
-SPARKLE_FRAMEWORK="$(find .build -name "Sparkle.framework" -type d 2>/dev/null | head -1 || true)"
-if [ -z "$SPARKLE_FRAMEWORK" ] || [ ! -d "$SPARKLE_FRAMEWORK" ]; then
-    # Try the artifacts directory (common in SPM builds)
-    SPARKLE_FRAMEWORK="$(find .build/artifacts -name "Sparkle.framework" -type d 2>/dev/null | head -1 || true)"
+SPARKLE_FRAMEWORK=""
+if [ -d "$BUILD_BIN_PATH/Sparkle.framework" ]; then
+    SPARKLE_FRAMEWORK="$BUILD_BIN_PATH/Sparkle.framework"
+else
+    for candidate in \
+        .build/artifacts/*/Sparkle/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework \
+        .build/artifacts/*/Sparkle/Sparkle.xcframework/macos-arm64/Sparkle.framework \
+        .build/artifacts/*/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework \
+        .build/artifacts/*/Sparkle.xcframework/macos-arm64/Sparkle.framework; do
+        if [ -d "$candidate" ]; then
+            SPARKLE_FRAMEWORK="$candidate"
+            break
+        fi
+    done
 fi
 if [ -n "$SPARKLE_FRAMEWORK" ] && [ -d "$SPARKLE_FRAMEWORK" ]; then
     cp -R "$SPARKLE_FRAMEWORK" "$FRAMEWORKS_DIR/"
     echo -e "${GREEN}✓ Sparkle framework copied from $SPARKLE_FRAMEWORK${NC}"
 else
     if [ "$REQUIRE_PRODUCTION_SIGNING" = "1" ]; then
-        echo -e "${RED}✗ Sparkle.framework not found in .build — cannot produce a production bundle${NC}" >&2
+        echo -e "${RED}✗ Sparkle.framework not found in $BUILD_BIN_PATH or .build/artifacts — cannot produce a production bundle${NC}" >&2
         exit 1
     fi
-    echo -e "${YELLOW}⚠ Sparkle.framework not found in .build directory (ad-hoc dev build continues)${NC}"
-    echo -e "${YELLOW}  Looking for alternative locations...${NC}"
-    find .build -name "*.framework" -type d 2>/dev/null | head -5 || true
+    echo -e "${YELLOW}⚠ Sparkle.framework not found in $BUILD_BIN_PATH or .build/artifacts (ad-hoc dev build continues)${NC}"
 fi
 
 # Step 4: Copy Info.plist
@@ -155,7 +162,8 @@ if [ -f "scripts/location_bridge.py" ]; then
     cp "scripts/location_bridge.py" "$RESOURCES_DIR/location_bridge.py"
     echo -e "${GREEN}✓ location_bridge.py copied${NC}"
 else
-    echo -e "${YELLOW}⚠ scripts/location_bridge.py not found${NC}"
+    echo -e "${RED}✗ scripts/location_bridge.py not found${NC}" >&2
+    exit 1
 fi
 
 # P1-2: the managed runtime installer reads this hashed lock; without it the
@@ -207,25 +215,47 @@ echo -e "${BLUE}Step 8: Code signing...${NC}"
 # F-03: signing commands run WITHOUT `|| true` and without output-filtering
 # pipes — a codesign failure must abort the build, not be swallowed.
 
-# Sign frameworks from inside out - Sparkle contains nested code
+# Sign frameworks from inside out — Sparkle contains nested XPC services and helper apps.
+# AUDIT-06: never pass Apple-deprecated `--deep` to `codesign --sign`; every nested
+# production Mach-O/bundle receives `--options runtime --timestamp`.
 if [ -d "$FRAMEWORKS_DIR/Sparkle.framework" ]; then
-    echo -e "${BLUE}  Signing Sparkle framework components...${NC}"
+    echo -e "${BLUE}  Signing Sparkle framework components (inside-out)...${NC}"
+    SPARKLE_V="$FRAMEWORKS_DIR/Sparkle.framework/Versions/B"
     if [ "$SIGNING_IDENTITY" = "-" ]; then
         # Local ad-hoc builds must not use hardened runtime library validation.
-        # Sign the full framework tree ad-hoc so it can be loaded from the app bundle.
-        codesign --force --deep --sign - "$FRAMEWORKS_DIR/Sparkle.framework"
+        if [ -d "$SPARKLE_V/XPCServices" ]; then
+            for xpc in "$SPARKLE_V/XPCServices"/*.xpc; do
+                [ -d "$xpc" ] || continue
+                codesign --force --sign - "$xpc"
+            done
+        fi
+        if [ -f "$SPARKLE_V/Autoupdate" ]; then
+            codesign --force --sign - "$SPARKLE_V/Autoupdate"
+        fi
+        if [ -d "$SPARKLE_V/Updater.app" ]; then
+            codesign --force --sign - "$SPARKLE_V/Updater.app"
+        fi
+        codesign --force --sign - "$FRAMEWORKS_DIR/Sparkle.framework"
     else
-        # Sign the Autoupdate executable
-        if [ -f "$FRAMEWORKS_DIR/Sparkle.framework/Versions/B/Autoupdate" ]; then
-            codesign --force --sign "$SIGNING_IDENTITY" "$FRAMEWORKS_DIR/Sparkle.framework/Versions/B/Autoupdate"
+        if [ -d "$SPARKLE_V/XPCServices" ]; then
+            for xpc in "$SPARKLE_V/XPCServices"/*.xpc; do
+                [ -d "$xpc" ] || continue
+                codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" "$xpc"
+            done
         fi
-        # Sign Updater.app if it exists
-        if [ -d "$FRAMEWORKS_DIR/Sparkle.framework/Versions/B/Updater.app" ]; then
-            codesign --force --deep --sign "$SIGNING_IDENTITY" "$FRAMEWORKS_DIR/Sparkle.framework/Versions/B/Updater.app"
+        if [ -f "$SPARKLE_V/Autoupdate" ]; then
+            codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" "$SPARKLE_V/Autoupdate"
         fi
-        # Sign the framework itself
-        codesign --force --sign "$SIGNING_IDENTITY" "$FRAMEWORKS_DIR/Sparkle.framework"
+        if [ -d "$SPARKLE_V/Updater.app" ]; then
+            codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" "$SPARKLE_V/Updater.app"
+        fi
+        codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" "$FRAMEWORKS_DIR/Sparkle.framework"
     fi
+fi
+
+if [ ! -f "$ENTITLEMENTS_FILE" ] && { [ "$REQUIRE_PRODUCTION_SIGNING" = "1" ] || [ "$SIGNING_IDENTITY" != "-" ]; }; then
+    echo -e "${RED}✗ Entitlements file not found at $ENTITLEMENTS_FILE — refusing production sign without entitlements${NC}" >&2
+    exit 1
 fi
 
 if [ -f "$ENTITLEMENTS_FILE" ]; then
@@ -236,8 +266,8 @@ if [ -f "$ENTITLEMENTS_FILE" ]; then
             "$APP_DIR"
         echo -e "${GREEN}✓ Code signed (ad-hoc with entitlements)${NC}"
     else
-        # Developer ID signing with entitlements and hardened runtime
-        codesign --force --deep --sign "$SIGNING_IDENTITY" \
+        # Developer ID signing with entitlements and hardened runtime (inside-out, no --deep)
+        codesign --force --sign "$SIGNING_IDENTITY" \
             --entitlements "$ENTITLEMENTS_FILE" \
             --options runtime \
             --timestamp \
@@ -245,8 +275,8 @@ if [ -f "$ENTITLEMENTS_FILE" ]; then
         echo -e "${GREEN}✓ Code signed with signing identity and hardened runtime${NC}"
     fi
 else
-    codesign --force --deep --sign "$SIGNING_IDENTITY" "$APP_DIR"
-    echo -e "${GREEN}✓ Code signed (without entitlements)${NC}"
+    codesign --force --sign - "$APP_DIR"
+    echo -e "${GREEN}✓ Code signed (ad-hoc without entitlements)${NC}"
 fi
 
 # Step 9: Verify signature — FATAL on failure (previously printed red but exited 0)
