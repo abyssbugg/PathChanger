@@ -44,6 +44,7 @@ struct DependencyCheckResult {
     let pymobiledevice3Version: String?
     let pythonVersionValid: Bool
     let pymobiledevice3VersionValid: Bool
+    var pymobiledevice3CapabilitiesMissing: Bool = false
 
     var allDependenciesMet: Bool {
         python3Installed && pythonVersionValid &&
@@ -60,7 +61,39 @@ class OnboardingViewModel: ObservableObject {
     @Published var isCheckingDependencies = false
     @Published var showCopiedToast = false
 
-    private let minPymobiledevice3Version = ManagedLocationRuntimeContract.pymobiledevice3MinimumVersion
+    struct Pymobiledevice3ProbeEvaluation: Equatable {
+        let installed: Bool
+        let version: String?
+        let valid: Bool
+        let capabilitiesMissing: Bool
+    }
+
+    /// Primary button title on the dependencies step: localized "Next" once all dependencies pass (AUDIT-17 + BL-036).
+    var dependenciesPrimaryButtonTitle: String {
+        dependencyResult?.allDependenciesMet == true
+            ? L10n.text("onboarding.next", "Next")
+            : L10n.text("onboarding.continueAnyway", "Continue Anyway")
+    }
+
+    /// Decode and validate the six-capability probe via `SystemDiagnostics.evaluateCapabilityProbeOutput`
+    /// so Onboarding and Diagnostics share one probe parser and distinguish missing capabilities from
+    /// an outdated version (AUDIT-17 / PR #18 review).
+    nonisolated static func evaluatePymobiledevice3Probe(
+        _ result: BoundedSeparatedProcessResult
+    ) -> Pymobiledevice3ProbeEvaluation {
+        guard result.termination == .exited(0) else {
+            return Pymobiledevice3ProbeEvaluation(installed: false, version: nil, valid: false, capabilitiesMissing: false)
+        }
+        switch SystemDiagnostics.evaluateCapabilityProbeOutput(result.stdout) {
+        case .unreadable:
+            return Pymobiledevice3ProbeEvaluation(installed: false, version: nil, valid: false, capabilitiesMissing: false)
+        case .valid(let version):
+            return Pymobiledevice3ProbeEvaluation(installed: true, version: version, valid: true, capabilitiesMissing: false)
+        case .capabilitiesMissing(let version, let description):
+            Logger.debug("pymobiledevice3 validation failed: \(description)", category: .general)
+            return Pymobiledevice3ProbeEvaluation(installed: true, version: version, valid: false, capabilitiesMissing: true)
+        }
+    }
 
     func nextStep() {
         if let nextStep = OnboardingStep(rawValue: currentStep.rawValue + 1) {
@@ -109,21 +142,19 @@ class OnboardingViewModel: ObservableObject {
         var pmd3Installed = false
         var pmd3Ver: String? = nil
         var pmd3Valid = false
+        var pmd3CapabilitiesMissing = false
 
         if pythonInstalled {
-            pmd3Installed = await PythonPathResolver.isPymobiledevice3Installed()
-
-            if pmd3Installed {
-                do {
-                    try await PythonPathResolver.validatePymobiledevice3()
-                    pmd3Valid = true
-
-                    // Try to get version string (simplified)
-                    pmd3Ver = minPymobiledevice3Version // Placeholder
-                } catch {
-                    Logger.debug("pymobiledevice3 validation failed: \(error)", category: .general)
-                }
-            }
+            let probeResult = await PythonPathResolver.probeRunner(
+                PythonPathResolver.path,
+                ["-c", PythonPathResolver.pymobiledevice3CapabilityProbeScript],
+                5
+            )
+            let evaluated = Self.evaluatePymobiledevice3Probe(probeResult)
+            pmd3Installed = evaluated.installed
+            pmd3Ver = evaluated.version
+            pmd3Valid = evaluated.valid
+            pmd3CapabilitiesMissing = evaluated.capabilitiesMissing
         }
 
         dependencyResult = DependencyCheckResult(
@@ -132,7 +163,8 @@ class OnboardingViewModel: ObservableObject {
             pymobiledevice3Installed: pmd3Installed,
             pymobiledevice3Version: pmd3Ver,
             pythonVersionValid: pythonValid,
-            pymobiledevice3VersionValid: pmd3Valid
+            pymobiledevice3VersionValid: pmd3Valid,
+            pymobiledevice3CapabilitiesMissing: pmd3CapabilitiesMissing
         )
     }
 
@@ -275,7 +307,7 @@ struct OnboardingView: View {
                 .recordsMapOverlayFrame("onboarding.primary")
             } else {
                 if viewModel.currentStep == .dependencies {
-                    Button(L10n.text("onboarding.continueAnyway", "Continue Anyway")) {
+                    Button(viewModel.dependenciesPrimaryButtonTitle) {
                         viewModel.nextStep()
                     }
                     .keyboardShortcut(.defaultAction)
@@ -389,6 +421,7 @@ struct OnboardingView: View {
                             installed: result.pymobiledevice3Installed,
                             valid: result.pymobiledevice3VersionValid,
                             version: result.pymobiledevice3Version,
+                            capabilitiesMissing: result.pymobiledevice3CapabilitiesMissing,
                             installCommand: nil,
                             onInstall: {
                                 Task {
@@ -534,6 +567,7 @@ struct DependencyCard: View {
     let installed: Bool
     let valid: Bool
     let version: String?
+    var capabilitiesMissing: Bool = false
     let installCommand: String?
     let onInstall: (() -> Void)?
 
@@ -583,9 +617,12 @@ struct DependencyCard: View {
         .cornerRadius(8)
     }
 
-    private var statusText: String {
+    var statusText: String {
         if installed && valid {
             return NSLocalizedString("onboarding.dependency.installed", comment: "Dependency state")
+        }
+        if installed && capabilitiesMissing {
+            return NSLocalizedString("onboarding.dependency.capabilitiesMissing", comment: "Dependency state")
         }
         return installed
             ? NSLocalizedString("onboarding.dependency.versionTooOld", comment: "Dependency state")
