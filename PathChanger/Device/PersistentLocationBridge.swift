@@ -2132,7 +2132,7 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
     private var requestGate = PersistentBridgeRequestGate()
     private let requestSerializer = PersistentBridgeRequestSerializer()
     private var currentSession: LocationSessionIdentity?
-    private var inFlightStart: (id: UUID, replacingOtherBuild: Bool, task: Task<Void, Error>)?
+    private var inFlightStart: InFlightStart?
     private var processGeneration: UInt64 = 0
     private var helperController: ManagedLocationHelperController?
     private var helperConnection: ManagedLocationHelperConnection?
@@ -2238,6 +2238,7 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
                 return
             }
             _ = try? await existing.task.value
+            try Task.checkCancellation()
             if isRunning { return }
         }
         guard !isRunning else {
@@ -2254,7 +2255,7 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
                 try await self.performStart(replacingHelperFromAnotherBuild: replacingHelperFromAnotherBuild)
             }
         }
-        inFlightStart = (startID, replacingHelperFromAnotherBuild, task)
+        inFlightStart = InFlightStart(id: startID, replacingOtherBuild: replacingHelperFromAnotherBuild, task: task)
         try await task.value
     }
 
@@ -3393,6 +3394,12 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
 }
 
 extension PersistentLocationBridge {
+    private struct InFlightStart {
+        let id: UUID
+        let replacingOtherBuild: Bool
+        let task: Task<Void, Error>
+    }
+
     /// Resolve the helper script path: bundle first, optional DEBUG workspace CWD fallback,
     /// then executable-relative Resources. Release builds never fall back to CWD (BL-022 / AUDIT-19).
     nonisolated static func resolveBridgeScriptPath(
