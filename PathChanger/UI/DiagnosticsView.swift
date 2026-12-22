@@ -108,61 +108,28 @@ final class DiagnosticsRuntimeRebuilder: ObservableObject {
     init() {}
 
     @discardableResult
-    func rebuild(
-        validator: DependencyValidator,
-        performRebuild: (@MainActor (@escaping @MainActor (String) -> Void) async throws -> String)? = nil
-    ) async -> Outcome? {
-        guard !isRebuilding, validator.validationStatus != .installing else { return nil }
+    func rebuild(validator: DependencyValidator) async -> Outcome? {
+        guard !isRebuilding else { return nil }
         isRebuilding = true
-        errorMessage = nil
-        progressMessage = "Preparing the managed location runtime…"
         defer { isRebuilding = false }
+        let previousError = errorMessage
+        errorMessage = nil
+        progressMessage = ""
 
-        do {
-            let output: String
-            if let performRebuild {
-                output = try await performRebuild { [weak self] message in
-                    self?.progressMessage = message
-                }
-            } else {
-                let bootstrapPython = try DependencyValidator.selectBootstrapPython(
-                    PythonPathResolver.bootstrapPythonCandidates,
-                    isExecutable: { FileManager.default.isExecutableFile(atPath: $0) }
-                )
-                output = try await DependencyValidator.stagedManagedRuntimeRebuild(
-                    managedPythonPath: PythonPathResolver.managedPythonPath,
-                    bootstrapPython: bootstrapPython,
-                    lockURL: ManagedRuntimeLock.bundledLockURL,
-                    runCommand: { executable, arguments, timeout in
-                        await BoundedProcessRunner(timeout: timeout).runSeparatingStreams(
-                            executable: executable,
-                            arguments: arguments
-                        )
-                    },
-                    progress: { [weak self] message in
-                        Task { @MainActor [weak self] in
-                            self?.progressMessage = message
-                        }
-                    }
-                )
-            }
-            Logger.info("Diagnostics managed runtime rebuild finished:\n\(output.suffix(500))", category: .device)
-            progressMessage = "Install finished. Rechecking…"
-            await validator.validateAll()
-            progressMessage = ""
+        guard let outcome = await validator.rebuildRuntimeFromTestedLock(onProgress: { [weak self] message in
+            self?.progressMessage = message
+        }) else {
+            errorMessage = previousError
+            return nil
+        }
+        progressMessage = ""
+        if outcome.succeeded {
             completedRebuildCount += 1
             return Outcome(succeeded: true, errorMessage: nil)
-        } catch {
-            Logger.error("Diagnostics managed runtime rebuild failed: \(error.localizedDescription)", category: .device)
-            // Re-validate the existing live runtime: if staging rolled back and the existing
-            // runtime still works, validateAll() keeps showsRepairView == false instead of
-            // locking the user out of the main UI.
-            await validator.validateAll()
-            let failureMessage = "Install failed: \(error.localizedDescription)"
-            errorMessage = failureMessage
-            completedRebuildCount += 1
-            return Outcome(succeeded: false, errorMessage: failureMessage)
         }
+        errorMessage = outcome.message
+        completedRebuildCount += 1
+        return Outcome(succeeded: false, errorMessage: outcome.message)
     }
 }
 
@@ -184,7 +151,7 @@ struct DiagnosticsView: View {
     @State private var showExportSuccess = false
 
     private var isAnyInstallActive: Bool {
-        rebuilder.isRebuilding || dependencyValidator.validationStatus == .installing
+        rebuilder.isRebuilding || dependencyValidator.isChangingRuntime || dependencyValidator.validationStatus == .installing
     }
 
     private var isSessionActiveForRebuild: Bool {
@@ -487,7 +454,7 @@ struct DiagnosticsSheet: View {
     @ObservedObject var dependencyValidator: DependencyValidator = .shared
 
     private var isAnyInstallActive: Bool {
-        rebuilder.isRebuilding || dependencyValidator.validationStatus == .installing
+        rebuilder.isRebuilding || dependencyValidator.isChangingRuntime || dependencyValidator.validationStatus == .installing
     }
 
     var body: some View {

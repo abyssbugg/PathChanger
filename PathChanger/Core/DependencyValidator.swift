@@ -611,7 +611,9 @@ extension DependencyValidator {
 /// managed Python that is being replaced. Refused, not queued: a rebuild can take minutes.
 @MainActor
 enum ManagedRuntimeChangeGate {
-    static let refusalMessage = "The location runtime is being rebuilt. Try again when it finishes."
+    static var refusalMessage: String {
+        L10n.text("runtime.rebuild.refusal", "The location runtime is being rebuilt. Try again when it finishes.")
+    }
     /// The validator whose change the gate reads; tests install their own.
     static var validator: () -> DependencyValidator = { .shared }
 

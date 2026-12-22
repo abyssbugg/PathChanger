@@ -636,40 +636,42 @@ final class DiagnosticsAndOnboardingAudit17Tests: XCTestCase {
                       "DiagnosticsSheet must observe DiagnosticsRuntimeRebuilder.shared by default")
 
         // Behavioral check on a dedicated rebuilder instance (isolated from .shared): a failed
-        // optional rebuild preserves a usable runtime (showsRepairView stays false) and reports
-        // the error inline.
-        let healthyValidator = DependencyValidator(check: { [] }, rebuild: { "" })
-        await healthyValidator.validateAll()
-        XCTAssertFalse(healthyValidator.showsRepairView)
-        let rebuilder = DiagnosticsRuntimeRebuilder()
-        let failedOutcome = await rebuilder.rebuild(
-            validator: healthyValidator,
-            performRebuild: { onProgress in
-                onProgress("Building staged runtime…")
-                throw NSError(domain: "PathChangerTests", code: 1, userInfo: [NSLocalizedDescriptionKey: "offline"])
-            }
+        // optional rebuild delegates to DependencyValidator.rebuildRuntimeFromTestedLock, preserves
+        // a usable runtime (showsRepairView stays false), and reports the error inline.
+        let failingValidator = DependencyValidator(
+            check: { [] },
+            rebuild: { throw DependencyValidator.installerError("offline") }
         )
+        await failingValidator.validateAll()
+        XCTAssertFalse(failingValidator.showsRepairView)
+        let rebuilder = DiagnosticsRuntimeRebuilder()
+        let failedOutcome = await rebuilder.rebuild(validator: failingValidator)
         XCTAssertEqual(failedOutcome?.succeeded, false)
         XCTAssertTrue(failedOutcome?.errorMessage?.contains("offline") == true, failedOutcome?.errorMessage ?? "nil")
         XCTAssertTrue(rebuilder.errorMessage?.contains("offline") == true, rebuilder.errorMessage ?? "nil")
         XCTAssertFalse(rebuilder.isRebuilding)
-        XCTAssertFalse(healthyValidator.showsRepairView, "failed optional lock-drift rebuild must not swap the main UI to the repair view")
+        XCTAssertFalse(failingValidator.showsRepairView, "failed optional lock-drift rebuild must not swap the main UI to the repair view")
 
-        // Single-flight on a single rebuilder instance: a concurrent rebuild request is refused
-        // while the first rebuild is still running, and refuses to start if DependencyValidator is installing.
+        // Single-flight through DependencyValidator: while Diagnostics rebuild runs,
+        // isChangingRuntime is true, validateAll() is suppressed, ManagedRuntimeChangeGate refuses
+        // sessions, and a concurrent rebuild or Install returns nil without running twice.
         var rebuildExecutions = 0
+        var validationChecks = 0
         var resumeRebuild: CheckedContinuation<String, Error>?
-        let firstTask = Task {
-            await rebuilder.rebuild(
-                validator: healthyValidator,
-                performRebuild: { _ in
-                    rebuildExecutions += 1
-                    return try await withCheckedThrowingContinuation { continuation in
-                        resumeRebuild = continuation
-                    }
+        let guardedValidator = DependencyValidator(
+            check: { validationChecks += 1; return [] },
+            rebuild: {
+                rebuildExecutions += 1
+                return try await withCheckedThrowingContinuation { continuation in
+                    resumeRebuild = continuation
                 }
-            )
-        }
+            }
+        )
+        let previousValidator = ManagedRuntimeChangeGate.validator
+        ManagedRuntimeChangeGate.validator = { guardedValidator }
+        defer { ManagedRuntimeChangeGate.validator = previousValidator }
+
+        let firstTask = Task { await rebuilder.rebuild(validator: guardedValidator) }
         let deadline = Date().addingTimeInterval(2)
         while !rebuilder.isRebuilding || resumeRebuild == nil, Date() < deadline {
             try? await Task.sleep(nanoseconds: 5_000_000)
@@ -686,32 +688,50 @@ final class DiagnosticsAndOnboardingAudit17Tests: XCTestCase {
             }
         }
         XCTAssertTrue(rebuilder.isRebuilding, "rebuilder must publish active state while rebuild runs")
-        let duplicateOutcome = await rebuilder.rebuild(
-            validator: healthyValidator,
-            performRebuild: { _ in
-                rebuildExecutions += 1
-                return ""
-            }
-        )
+        XCTAssertTrue(guardedValidator.isChangingRuntime, "Diagnostics rebuild must run inside DependencyValidator.isChangingRuntime")
+        XCTAssertEqual(ManagedRuntimeChangeGate.refusal("DiagnosticsTest"), ManagedRuntimeChangeGate.refusalMessage)
+        await guardedValidator.validateAll()
+        XCTAssertEqual(validationChecks, 0, "validateAll() must be suppressed during Diagnostics rebuild")
+
+        let duplicateOutcome = await rebuilder.rebuild(validator: guardedValidator)
         XCTAssertNil(duplicateOutcome, "second concurrent rebuild must be refused while first rebuild is active")
         resumed = true
         continuation.resume(returning: "ok")
         let firstOutcome = await firstTask.value
         XCTAssertEqual(firstOutcome?.succeeded, true)
         XCTAssertEqual(rebuildExecutions, 1, "only one rebuild may execute across concurrent triggers")
+        XCTAssertEqual(validationChecks, 1, "only the rebuild's own post-rebuild validation ran")
         XCTAssertFalse(rebuilder.isRebuilding)
+        XCTAssertFalse(guardedValidator.isChangingRuntime)
         XCTAssertEqual(rebuilder.completedRebuildCount, 2)
 
-        healthyValidator.validationStatus = .installing
-        let blockedByValidator = await rebuilder.rebuild(
-            validator: healthyValidator,
-            performRebuild: { _ in
+        // When DependencyValidator itself is already changing the runtime (e.g. Install in flight),
+        // a second rebuilder call returns nil without executing a rebuild.
+        var resumeInstall: CheckedContinuation<String, Error>?
+        let busyValidator = DependencyValidator(
+            check: { [] },
+            rebuild: {
                 rebuildExecutions += 1
-                return ""
+                return try await withCheckedThrowingContinuation { continuation in
+                    resumeInstall = continuation
+                }
             }
         )
-        XCTAssertNil(blockedByValidator, "rebuild must not start while DependencyValidator is installing")
-        XCTAssertEqual(rebuildExecutions, 1)
+        let installTask = Task { await busyValidator.installLatestPymobiledevice3() }
+        let installDeadline = Date().addingTimeInterval(2)
+        while resumeInstall == nil, Date() < installDeadline {
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+        guard let installContinuation = resumeInstall else {
+            installTask.cancel()
+            XCTFail("installLatestPymobiledevice3 never reached its suspension point")
+            return
+        }
+        let blockedByValidator = await rebuilder.rebuild(validator: busyValidator)
+        XCTAssertNil(blockedByValidator, "rebuild must return nil while DependencyValidator is already changing the runtime")
+        installContinuation.resume(returning: "ok")
+        await installTask.value
+        XCTAssertEqual(rebuildExecutions, 2)
 
         // Mounted wiring & documentation checks.
         let view = Self.source("PathChanger/UI/DiagnosticsView.swift")
@@ -846,9 +866,9 @@ final class DiagnosticsAndOnboardingAudit17Tests: XCTestCase {
             validatorSource.contains(#"L10n.text("runtime.rebuild.refusal""#),
             "ManagedRuntimeChangeGate.refusalMessage must be localized via L10n.text"
         )
-        let en = Self.source("PathChanger/Resources/en.lproj/Localizable.strings")
-        let ja = Self.source("PathChanger/Resources/ja.lproj/Localizable.strings")
-        XCTAssertTrue(en.contains(#""runtime.rebuild.refusal" ="#), "en Localizable.strings missing runtime.rebuild.refusal")
-        XCTAssertTrue(ja.contains(#""runtime.rebuild.refusal" ="#), "ja Localizable.strings missing runtime.rebuild.refusal")
+        let englishStrings = Self.source("PathChanger/Resources/en.lproj/Localizable.strings")
+        let japaneseStrings = Self.source("PathChanger/Resources/ja.lproj/Localizable.strings")
+        XCTAssertTrue(englishStrings.contains(#""runtime.rebuild.refusal" ="#), "en Localizable.strings missing runtime.rebuild.refusal")
+        XCTAssertTrue(japaneseStrings.contains(#""runtime.rebuild.refusal" ="#), "ja Localizable.strings missing runtime.rebuild.refusal")
     }
 }
