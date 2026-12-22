@@ -267,15 +267,6 @@ struct MapOverlayFramesKey: PreferenceKey {
 }
 #endif
 
-/// UX-3b owner decision (2026-12-06): the search field takes focus only from the user — a click or a key
-/// (Tab) — never by itself when the window opens, so the row keeps its resting layout at launch.
-enum SearchFocusPolicy {
-    static func acceptsFocus(during event: NSEvent.EventType?) -> Bool {
-        guard let event else { return false }
-        return [.leftMouseDown, .leftMouseUp, .rightMouseDown, .otherMouseDown, .keyDown].contains(event)
-    }
-}
-
 extension View {
     /// Records this overlay's frame under `key` in debug builds (`MapOverlayFrames`).
     @ViewBuilder
