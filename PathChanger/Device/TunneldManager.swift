@@ -415,8 +415,8 @@ enum TunnelProcessTerminator {
         sendSignal: SignalSending = .system
     ) {
         guard pid > 1, isAlive(), sendSignal.send(pid, SIGTERM) == 0 else { return }
-        let deadline = Date().addingTimeInterval(termGrace)
-        while isAlive(), Date() < deadline {
+        let deadline = ContinuousClock.now.advanced(by: BoundedProcessRunner.deadlineDuration(seconds: termGrace))
+        while isAlive(), ContinuousClock.now < deadline {
             usleep(20_000)
         }
         if isAlive() {
@@ -455,9 +455,9 @@ enum TunnelProcessTerminator {
     }
 
     private static func waitForExit(isAlive: () -> Bool, timeout: TimeInterval) async -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
+        let deadline = ContinuousClock.now.advanced(by: BoundedProcessRunner.deadlineDuration(seconds: timeout))
         while isAlive() {
-            guard Date() < deadline else { return false }
+            guard ContinuousClock.now < deadline else { return false }
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
         return true
@@ -1505,7 +1505,7 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
         // bumped the attempt) while this Start was suspended on it.
         guard isCurrent() else { return true }
         connector.resumeLocationCommands(for: deviceId)
-        let deadline = Date().addingTimeInterval(wait.timeout)
+        let deadline = ContinuousClock.now.advanced(by: BoundedProcessRunner.deadlineDuration(seconds: wait.timeout))
         // Once any attempt shows the phone answering while usbmuxd does not list it, a
         // later attempt that only missed Bonjour must not bring back the "not reachable"
         // advice (review 2026-11-02-173842 issue 3).
@@ -1536,7 +1536,7 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
                 guard isCurrent() else { return true }
                 let message = Self.wifiGaveUpMessage(detail: detail)
                 if message == Self.wifiUnlistedByUsbmuxMessage { phoneAnsweredUnlisted = true }
-                guard Date() < deadline else {
+                guard ContinuousClock.now < deadline else {
                     // The refresh advice wins: it is the fix for any address. Otherwise an
                     // earlier attempt's proof that the phone answers is kept.
                     lastError = phoneAnsweredUnlisted && message == Self.wifiDeviceNotReachableMessage
