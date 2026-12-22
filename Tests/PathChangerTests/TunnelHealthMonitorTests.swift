@@ -391,7 +391,24 @@ final class Audit19DeviceLayerEdgeCaseTests: XCTestCase {
         }
 
         let udid = "00008130-0011223344556677"
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pathchanger-audit19-pairing-\(UUID().uuidString)", isDirectory: true)
+        let recordsDir = tempRoot.appendingPathComponent("records", isDirectory: true)
+        try FileManager.default.createDirectory(at: recordsDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+        let recordData = try PropertyListSerialization.data(
+            fromPropertyList: [RemotePairingRecordStore.peerAltIRKKey: Data(repeating: 7, count: 16)],
+            format: .xml,
+            options: 0
+        )
+        try recordData.write(to: recordsDir.appendingPathComponent("remote_\(udid).plist"))
+        let store = RemotePairingRecordStore(
+            recordsDirectory: recordsDir,
+            archiveDirectory: tempRoot.appendingPathComponent("archive", isDirectory: true)
+        )
+
         let manager = DeviceManager(startBackgroundServices: false, settings: injected)
+        manager.preparationService = DevicePreparationService(records: store) { _, _ in "" }
         manager.subprocessRunner = { _, arguments, _ in
             if arguments.contains("usbmux") {
                 let json = "[{\"UniqueDeviceID\":\"\(udid)\",\"ConnectionType\":\"USB\",\"DeviceName\":\"Test iPhone\"}]"

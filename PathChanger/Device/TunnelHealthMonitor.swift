@@ -103,10 +103,65 @@ protocol TunnelEndpointProbing {
 /// or the timeout, whichever comes first. All completion paths run on one serial queue
 /// so the continuation is resumed exactly once.
 struct NWConnectionEndpointProber: TunnelEndpointProbing {
+    private static let probeQueue = DispatchQueue(label: "com.pathchanger.tunnelhealth.endpointprobe")
+
+    private final class ProbeGate: @unchecked Sendable {
+        private let connection: NWConnection
+        private var continuation: CheckedContinuation<Bool, Never>?
+        private var finished = false
+        private var cancelledBeforeStart = false
+        private var timeoutItem: DispatchWorkItem?
+
+        init(connection: NWConnection) { self.connection = connection }
+
+        func attach(_ continuation: CheckedContinuation<Bool, Never>, timeoutSeconds: Double) {
+            if cancelledBeforeStart || finished {
+                finished = true
+                connection.cancel()
+                continuation.resume(returning: false)
+                return
+            }
+            self.continuation = continuation
+            connection.stateUpdateHandler = { [weak self] state in
+                switch state {
+                case .ready:
+                    self?.complete(true)
+                case .failed, .waiting, .cancelled:
+                    self?.complete(false)
+                case .setup, .preparing:
+                    break
+                @unknown default:
+                    break
+                }
+            }
+            let item = DispatchWorkItem { [weak self] in self?.complete(false) }
+            timeoutItem = item
+            NWConnectionEndpointProber.probeQueue.asyncAfter(deadline: .now() + timeoutSeconds, execute: item)
+            connection.start(queue: NWConnectionEndpointProber.probeQueue)
+        }
+
+        func cancel() {
+            cancelledBeforeStart = true
+            complete(false)
+        }
+
+        func complete(_ reachable: Bool) {
+            guard !finished else { return }
+            finished = true
+            timeoutItem?.cancel()
+            timeoutItem = nil
+            connection.stateUpdateHandler = nil
+            connection.cancel()
+            continuation?.resume(returning: reachable)
+            continuation = nil
+        }
+    }
+
     func isReachable(host: String, port: Int, timeoutSeconds: Double) async -> Bool {
         // UInt16(port) traps on out-of-range input (a corrupt RSD port, a negative
         // Int); the checked conversion refuses it as unreachable instead.
-        guard let nwPortValue = UInt16(exactly: port),
+        guard !Task.isCancelled,
+              let nwPortValue = UInt16(exactly: port),
               let nwPort = NWEndpoint.Port(rawValue: nwPortValue) else {
             return false
         }
@@ -115,35 +170,18 @@ struct NWConnectionEndpointProber: TunnelEndpointProbing {
             to: NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: nwPort),
             using: .tcp
         )
-        let probeQueue = DispatchQueue(label: "com.pathchanger.tunnelhealth.endpointprobe")
+        let gate = ProbeGate(connection: connection)
 
-        return await withCheckedContinuation { continuation in
-            var completed = false
-            func complete(_ reachable: Bool) {
-                guard !completed else { return }
-                completed = true
-                connection.cancel()
-                continuation.resume(returning: reachable)
-            }
-
-            connection.stateUpdateHandler = { state in
-                switch state {
-                case .ready:
-                    complete(true)
-                case .failed, .waiting:
-                    complete(false)
-                case .setup, .preparing, .cancelled:
-                    break
-                @unknown default:
-                    break
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                Self.probeQueue.async {
+                    gate.attach(continuation, timeoutSeconds: timeoutSeconds)
                 }
             }
-
-            probeQueue.asyncAfter(deadline: .now() + timeoutSeconds) {
-                complete(false)
+        } onCancel: {
+            Self.probeQueue.async {
+                gate.cancel()
             }
-
-            connection.start(queue: probeQueue)
         }
     }
 }
