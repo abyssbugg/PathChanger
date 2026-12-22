@@ -90,6 +90,12 @@ final class PersistentBridgeLifecycleTests: XCTestCase {
         writer.close()
 
     async def main():
+        with open(os.path.join(base, "launches.log"), "a", encoding="utf-8") as log:
+            log.write(f"{helper_id}\n")
+        if os.path.exists(os.path.join(base, "hold-startup")):
+            open(os.path.join(base, "startup-holding"), "w").close()
+            while not os.path.exists(os.path.join(base, "release-startup")):
+                await asyncio.sleep(0.02)
         server = await asyncio.start_unix_server(client, path=socket_path)
         os.chmod(socket_path, 0o600)
         record = {
@@ -133,6 +139,12 @@ final class PersistentBridgeLifecycleTests: XCTestCase {
                 guard parts.count == 2 else { return nil }
                 return (String(parts[0]), String(parts[1]))
             }
+        }
+
+        /// Helper IDs of every launched fake-helper process, oldest first.
+        func launches() -> [String] {
+            let log = (try? String(contentsOf: root.appendingPathComponent("launches.log"), encoding: .utf8)) ?? ""
+            return log.split(separator: "\n").map(String.init)
         }
 
         func waitFor(_ name: String, seconds: Double = 10) async -> Bool {
@@ -313,6 +325,64 @@ final class PersistentBridgeLifecycleTests: XCTestCase {
         XCTAssertTrue(source.contains("connect_read_pipe"))
         XCTAssertTrue(source.contains("return_when=asyncio.FIRST_COMPLETED"))
         XCTAssertTrue(source.contains("read_task.cancel()"))
+    }
+
+    func testConcurrentStartCallersCoalesceWithoutRequestInProgressError() async throws {
+        let helper = try makeFakeHelper("concurrent-start-coalesce")
+        helper.touch("hold-startup")
+        do {
+            let first = Task { try await helper.bridge.start() }
+            let reachedBarrier = await helper.waitFor("startup-holding")
+            XCTAssertTrue(reachedBarrier, "first start must reach the helper launch barrier")
+
+            let second = Task { try await helper.bridge.start() }
+            let cancelledWaiter = Task { try await helper.bridge.start() }
+            try await Task.sleep(nanoseconds: 50_000_000)
+            cancelledWaiter.cancel()
+            do {
+                try await cancelledWaiter.value
+                XCTFail("cancelled coalesced waiter must throw CancellationError promptly")
+            } catch is CancellationError {
+                // Expected: cancelling one waiter must not disrupt the shared launch.
+            }
+
+            helper.touch("release-startup")
+            try await first.value
+            try await second.value
+            XCTAssertEqual(helper.launches().count, 1, "coalesced callers must launch exactly one helper")
+            XCTAssertTrue(helper.bridge.isRunning)
+            let pinged = try await helper.bridge.ping()
+            XCTAssertTrue(pinged)
+        } catch {
+            helper.touch("release-startup")
+            await tearDown(helper)
+            throw error
+        }
+        await tearDown(helper)
+    }
+
+    func testSoleCancelledStartCancelsInFlightLaunchAndThrowsCancellationError() async throws {
+        let helper = try makeFakeHelper("sole-cancelled-start")
+        helper.touch("hold-startup")
+        do {
+            let task = Task { try await helper.bridge.start() }
+            let reachedBarrier = await helper.waitFor("startup-holding")
+            XCTAssertTrue(reachedBarrier, "start must reach the launch barrier before cancellation")
+            task.cancel()
+            do {
+                try await task.value
+                XCTFail("sole cancelled start must throw CancellationError")
+            } catch is CancellationError {
+                // Expected: sole waiter cancellation aborts the shared launch task.
+            }
+            XCTAssertFalse(helper.bridge.isRunning, "cancelled sole start must not leave bridge running")
+        } catch {
+            helper.touch("release-startup")
+            await tearDown(helper)
+            throw error
+        }
+        helper.touch("release-startup")
+        await tearDown(helper)
     }
 }
 

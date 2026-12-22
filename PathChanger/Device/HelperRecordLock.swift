@@ -148,4 +148,92 @@ extension PersistentLocationBridge {
         }
         return acknowledgement
     }
+
+    /// Resolve the helper script path: bundle first, optional DEBUG workspace CWD fallback,
+    /// then executable-relative Resources. Release builds never fall back to CWD (BL-022 / AUDIT-19).
+    nonisolated static func resolveBridgeScriptPath(
+        bundlePath: String?,
+        workspacePath: String,
+        executablePath: String?,
+        allowWorkspaceFallback: Bool,
+        fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
+    ) -> String? {
+        if let bundlePath, fileExists(bundlePath) { return bundlePath }
+        if allowWorkspaceFallback, fileExists(workspacePath) { return workspacePath }
+        if let executablePath {
+            let execDir = (executablePath as NSString).deletingLastPathComponent
+            let relativePath = (execDir as NSString).appendingPathComponent("../Resources/scripts/location_bridge.py")
+            if fileExists(relativePath) { return relativePath }
+        }
+        return nil
+    }
+}
+
+/// Coordinates concurrent `PersistentLocationBridge.start()` callers on `@MainActor`:
+/// callers share one in-flight launch, a cancelled waiter throws `CancellationError`
+/// immediately without disrupting other live waiters, and the shared launch task cancels
+/// once its last waiter cancels (BL-022 / AUDIT-19).
+@MainActor
+final class InFlightBridgeStart {
+    let id = UUID()
+    let replacingOtherBuild: Bool
+    private var task: Task<Void, Error>?
+    private var waiters: [UUID: CheckedContinuation<Void, Error>] = [:]
+    private var completedResult: Result<Void, Error>?
+
+    init(replacingOtherBuild: Bool) {
+        self.replacingOtherBuild = replacingOtherBuild
+    }
+
+    func attach(_ task: Task<Void, Error>) {
+        self.task = task
+    }
+
+    func finish(_ result: Result<Void, Error>) {
+        guard completedResult == nil else { return }
+        completedResult = result
+        let pending = waiters
+        waiters.removeAll()
+        for continuation in pending.values {
+            continuation.resume(with: result)
+        }
+    }
+
+    func wait() async throws {
+        if let completedResult {
+            try completedResult.get()
+            return
+        }
+        if Task.isCancelled {
+            if waiters.isEmpty { task?.cancel() }
+            throw CancellationError()
+        }
+        let waiterID = UUID()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                if let completedResult {
+                    continuation.resume(with: completedResult)
+                    return
+                }
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    if waiters.isEmpty { task?.cancel() }
+                    return
+                }
+                waiters[waiterID] = continuation
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.cancelWaiter(waiterID)
+            }
+        }
+    }
+
+    private func cancelWaiter(_ waiterID: UUID) {
+        guard let continuation = waiters.removeValue(forKey: waiterID) else { return }
+        continuation.resume(throwing: CancellationError())
+        if waiters.isEmpty {
+            task?.cancel()
+        }
+    }
 }

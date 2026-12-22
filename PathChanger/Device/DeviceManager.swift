@@ -640,7 +640,7 @@ class DeviceManager: ObservableObject {
         }
 
         try await preparationService.prepareWiFi(deviceId: device.id)
-        AppPreferences.store.set(device.id, forKey: "lastPreparedDeviceUDID")
+        settings.set(device.id, forKey: "lastPreparedDeviceUDID")
 
         await refreshTransportAvailability()
         await refreshDevices()
@@ -706,6 +706,7 @@ class DeviceManager: ObservableObject {
             category: .device
         )
 
+        guard !Task.isCancelled else { return }
         commitDiscoverySnapshot(
             discoveredDevices,
             scanSucceeded: usbAttempt.succeeded,
@@ -1138,43 +1139,38 @@ class DeviceManager: ObservableObject {
             let baseDevices = parseDeviceListJSON(output, connectionType: ConnectionType.usb)
 
             // For each USB device, fetch detailed lockdown info to get DeviceName
-            // Use cache to avoid repeated lockdown queries (PERF-003)
-            var devices: [Device] = []
-            var fetchTasks: [Task<Device, Never>] = []
-
-            for baseDevice in baseDevices {
-                let task = Task {
-                    // Check cache first (PERF-003)
-                    if let cachedDevice = await self.deviceCache.getCachedDevice(udid: baseDevice.id) {
-                        // Update connection type from base device (may have changed)
-                        return Device(
-                            id: cachedDevice.id,
-                            displayName: cachedDevice.displayName,
-                            connectionType: baseDevice.connectionType,
-                            productType: cachedDevice.productType,
-                            productVersion: cachedDevice.productVersion,
-                            deviceName: cachedDevice.deviceName
-                        )
-                    }
-
-                    // Cache miss - fetch lockdown info
-                    if let enrichedDevice = await self.fetchUSBDeviceInfo(udid: baseDevice.id, baseDevice: baseDevice) {
-                        // Cache the enriched device info
-                        await self.deviceCache.cacheDevice(enrichedDevice, source: .usb)
-                        return enrichedDevice
-                    } else {
-                        // Return base device if lockdown info fetch fails
-                        return baseDevice
+            // Use structured concurrency so cancellation propagates to all child probes (BL-022 / AUDIT-19).
+            let enrichedByIndex = await withTaskGroup(of: (Int, Device).self) { group in
+                for (index, baseDevice) in baseDevices.enumerated() {
+                    group.addTask {
+                        if let cachedDevice = await self.deviceCache.getCachedDevice(udid: baseDevice.id) {
+                            return (index, Device(
+                                id: cachedDevice.id,
+                                displayName: cachedDevice.displayName,
+                                connectionType: baseDevice.connectionType,
+                                productType: cachedDevice.productType,
+                                productVersion: cachedDevice.productVersion,
+                                deviceName: cachedDevice.deviceName
+                            ))
+                        }
+                        if let enrichedDevice = await self.fetchUSBDeviceInfo(udid: baseDevice.id, baseDevice: baseDevice) {
+                            await self.deviceCache.cacheDevice(enrichedDevice, source: .usb)
+                            return (index, enrichedDevice)
+                        }
+                        return (index, baseDevice)
                     }
                 }
-                fetchTasks.append(task)
+                var results: [(Int, Device)] = []
+                results.reserveCapacity(baseDevices.count)
+                for await pair in group {
+                    results.append(pair)
+                }
+                return results
             }
-
-            // Collect all enriched devices in parallel
-            for task in fetchTasks {
-                let device = await task.value
-                devices.append(device)
+            if Task.isCancelled {
+                return DiscoveryAttempt(devices: [], errorMessage: "usbmux discovery cancelled")
             }
+            let devices = enrichedByIndex.sorted(by: { $0.0 < $1.0 }).map(\.1)
 
             return DiscoveryAttempt(devices: devices, errorMessage: nil)
         } catch {
@@ -1285,28 +1281,6 @@ class DeviceManager: ObservableObject {
     func disconnect() async {
         await sessionController.endSession()
         connectionState = .disconnected
-    }
-
-    // MARK: Developer Mode Check
-    func checkDeveloperMode(for device: Device) async -> Bool {
-        do {
-            var args = ["-m", "pymobiledevice3", "developer", "dvt", "ls"]
-            let connection = await MainActor.run {
-                TunneldManager.shared.locationConnectionArguments(for: device.id)
-            }
-            args.append(contentsOf: connection)
-            args.append("/")
-
-            let output = try await runPython(arguments: args, timeout: 15.0)
-            return !output.contains("DeveloperModeError")
-        } catch {
-            // F-08: the probe now throws on non-zero exit, and the thrown error
-            // carries the subprocess's stderr tail — a `DeveloperModeError` there
-            // is still evidence Developer Mode is off. Any other failure is not
-            // proof that Developer Mode is off.
-            let text = "\(error) \(error.localizedDescription)"
-            return !text.contains("DeveloperModeError")
-        }
     }
 
     // MARK: Python Command Execution

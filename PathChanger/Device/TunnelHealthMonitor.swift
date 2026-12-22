@@ -96,6 +96,33 @@ protocol TunnelEndpointProbing {
     func isReachable(host: String, port: Int, timeoutSeconds: Double) async -> Bool
 }
 
+/// Narrow connection seam confined to `NWConnectionEndpointProber.probeQueue` so unit tests
+/// can deterministically test cancellation of a pending probe without depending on external routing.
+protocol EndpointProbeConnection: AnyObject {
+    var onStateUpdate: ((NWConnection.State) -> Void)? { get set }
+    func start(on queue: DispatchQueue)
+    func cancel()
+}
+
+private final class LiveEndpointProbeConnection: EndpointProbeConnection {
+    private let connection: NWConnection
+
+    init(host: String, port: NWEndpoint.Port) {
+        self.connection = NWConnection(
+            to: NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: port),
+            using: .tcp
+        )
+    }
+
+    var onStateUpdate: ((NWConnection.State) -> Void)? {
+        get { connection.stateUpdateHandler }
+        set { connection.stateUpdateHandler = newValue }
+    }
+
+    func start(on queue: DispatchQueue) { connection.start(queue: queue) }
+    func cancel() { connection.cancel() }
+}
+
 /// TCP reachability probe built on Network.framework.
 ///
 /// Opens a connection to the endpoint and lets the TCP handshake be the probe — no
@@ -103,47 +130,91 @@ protocol TunnelEndpointProbing {
 /// or the timeout, whichever comes first. All completion paths run on one serial queue
 /// so the continuation is resumed exactly once.
 struct NWConnectionEndpointProber: TunnelEndpointProbing {
-    func isReachable(host: String, port: Int, timeoutSeconds: Double) async -> Bool {
-        // UInt16(port) traps on out-of-range input (a corrupt RSD port, a negative
-        // Int); the checked conversion refuses it as unreachable instead.
-        guard let nwPortValue = UInt16(exactly: port),
-              let nwPort = NWEndpoint.Port(rawValue: nwPortValue) else {
-            return false
+    private static let probeQueue = DispatchQueue(label: "com.pathchanger.tunnelhealth.endpointprobe")
+    private let makeConnection: @Sendable (String, NWEndpoint.Port) -> any EndpointProbeConnection
+
+    init(
+        makeConnection: @escaping @Sendable (String, NWEndpoint.Port) -> any EndpointProbeConnection = { host, port in
+            LiveEndpointProbeConnection(host: host, port: port)
         }
+    ) {
+        self.makeConnection = makeConnection
+    }
 
-        let connection = NWConnection(
-            to: NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: nwPort),
-            using: .tcp
-        )
-        let probeQueue = DispatchQueue(label: "com.pathchanger.tunnelhealth.endpointprobe")
+    private final class ProbeGate: @unchecked Sendable {
+        private let connection: any EndpointProbeConnection
+        private var continuation: CheckedContinuation<Bool, Never>?
+        private var finished = false
+        private var cancelledBeforeStart = false
+        private var timeoutItem: DispatchWorkItem?
 
-        return await withCheckedContinuation { continuation in
-            var completed = false
-            func complete(_ reachable: Bool) {
-                guard !completed else { return }
-                completed = true
+        init(connection: any EndpointProbeConnection) { self.connection = connection }
+
+        func attach(_ continuation: CheckedContinuation<Bool, Never>, timeoutSeconds: Double) {
+            if cancelledBeforeStart || finished {
+                finished = true
                 connection.cancel()
-                continuation.resume(returning: reachable)
+                continuation.resume(returning: false)
+                return
             }
-
-            connection.stateUpdateHandler = { state in
+            self.continuation = continuation
+            connection.onStateUpdate = { [weak self] state in
                 switch state {
                 case .ready:
-                    complete(true)
-                case .failed, .waiting:
-                    complete(false)
-                case .setup, .preparing, .cancelled:
+                    self?.complete(true)
+                case .failed, .waiting, .cancelled:
+                    self?.complete(false)
+                case .setup, .preparing:
                     break
                 @unknown default:
                     break
                 }
             }
+            let item = DispatchWorkItem { [weak self] in self?.complete(false) }
+            timeoutItem = item
+            NWConnectionEndpointProber.probeQueue.asyncAfter(deadline: .now() + timeoutSeconds, execute: item)
+            connection.start(on: NWConnectionEndpointProber.probeQueue)
+        }
 
-            probeQueue.asyncAfter(deadline: .now() + timeoutSeconds) {
-                complete(false)
+        func cancel() {
+            cancelledBeforeStart = true
+            complete(false)
+        }
+
+        func complete(_ reachable: Bool) {
+            guard !finished else { return }
+            finished = true
+            timeoutItem?.cancel()
+            timeoutItem = nil
+            connection.onStateUpdate = nil
+            connection.cancel()
+            continuation?.resume(returning: reachable)
+            continuation = nil
+        }
+    }
+
+    func isReachable(host: String, port: Int, timeoutSeconds: Double) async -> Bool {
+        // UInt16(port) traps on out-of-range input (a corrupt RSD port, a negative
+        // Int); the checked conversion refuses it as unreachable instead.
+        guard !Task.isCancelled,
+              let nwPortValue = UInt16(exactly: port),
+              let nwPort = NWEndpoint.Port(rawValue: nwPortValue) else {
+            return false
+        }
+
+        let connection = makeConnection(host, nwPort)
+        let gate = ProbeGate(connection: connection)
+
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                Self.probeQueue.async {
+                    gate.attach(continuation, timeoutSeconds: timeoutSeconds)
+                }
             }
-
-            connection.start(queue: probeQueue)
+        } onCancel: {
+            Self.probeQueue.async {
+                gate.cancel()
+            }
         }
     }
 }
@@ -241,6 +312,7 @@ class TunnelHealthMonitor: ObservableObject {
         // Perform ping by checking tunnel info availability
         let startTime = Date()
         let pingSuccessful = await checkTunnelConnectivity()
+        guard !Task.isCancelled else { return }
         let latencyMs = Date().timeIntervalSince(startTime) * 1000
 
         // Record metrics
@@ -299,7 +371,12 @@ class TunnelHealthMonitor: ObservableObject {
             port: tunnelInfo.rsdPort,
             timeoutSeconds: endpointProbeTimeout
         )
+        recordEndpointProbeOutcome(reachable: reachable, tunnelInfo: tunnelInfo)
+        return reachable
+    }
 
+    private func recordEndpointProbeOutcome(reachable: Bool, tunnelInfo: TunnelInfo) {
+        guard !Task.isCancelled else { return }
         if reachable {
             lastSuccessfulEndpointProbeAt = ContinuousClock.now
         } else {
@@ -309,8 +386,6 @@ class TunnelHealthMonitor: ObservableObject {
                 category: .device
             )
         }
-
-        return reachable
     }
 
     private func evaluateHealthStatus(latencyMs: Double, pingSuccess: Bool) {
