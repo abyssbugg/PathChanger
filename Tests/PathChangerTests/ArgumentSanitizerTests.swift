@@ -221,6 +221,10 @@ final class ArgumentSanitizerTests: XCTestCase {
         XCTAssertNil(ArgumentSanitizer.parseIPv6Address("invalid"))
         XCTAssertNil(ArgumentSanitizer.parseIPv6Address("192.0.2.1"))
         XCTAssertNil(ArgumentSanitizer.parseIPv6Address(""))
+        XCTAssertNil(ArgumentSanitizer.parseIPv6Address("fe80::1%"))
+        XCTAssertNil(ArgumentSanitizer.parseIPv6Address("fe80::1%%en0"))
+        XCTAssertNil(ArgumentSanitizer.parseIPv6Address("fe80::1%en0%eth0"))
+        XCTAssertNil(ArgumentSanitizer.parseIPv6Address("fe80::1%en0%extra"))
     }
 
     // MARK: - Port Validation Tests
@@ -255,9 +259,31 @@ final class ArgumentSanitizerTests: XCTestCase {
 
     // MARK: - Path Traversal Prevention Tests
 
-    func testPathTraversalPrevention() {
+    func testPathTraversalPrevention() throws {
         XCTAssertThrowsError(try ArgumentSanitizer.sanitizeSubprocessArgs(["arg1", "../../../etc/passwd"]))
         XCTAssertThrowsError(try ArgumentSanitizer.sanitizeSubprocessArgs(["arg1", "..\\..\\..\\windows\\system32"]))
+        XCTAssertThrowsError(try ArgumentSanitizer.sanitizeSubprocessArgs(["arg1", ".."])) { error in
+            guard case ValidationError.pathTraversalAttempt("..") = error else {
+                return XCTFail("Expected pathTraversalAttempt for bare '..', got \(error)")
+            }
+        }
+        XCTAssertThrowsError(try ArgumentSanitizer.sanitizeSubprocessArgs(["arg1", "foo/.."])) { error in
+            guard case ValidationError.pathTraversalAttempt("foo/..") = error else {
+                return XCTFail("Expected pathTraversalAttempt for trailing '/..', got \(error)")
+            }
+        }
+        XCTAssertThrowsError(try ArgumentSanitizer.sanitizeSubprocessArgs(["arg1", "/.."])) { error in
+            guard case ValidationError.pathTraversalAttempt("/..") = error else {
+                return XCTFail("Expected pathTraversalAttempt for '/..', got \(error)")
+            }
+        }
+        XCTAssertThrowsError(try ArgumentSanitizer.sanitizeSubprocessArgs(["arg1", "foo\\.."])) { error in
+            guard case ValidationError.pathTraversalAttempt("foo\\..") = error else {
+                return XCTFail("Expected pathTraversalAttempt for trailing '\\..', got \(error)")
+            }
+        }
+        // Benign double-dot inside a filename is not path traversal.
+        XCTAssertEqual(try ArgumentSanitizer.sanitizeSubprocessArgs(["foo..bar"]), ["foo..bar"])
     }
 
     // MARK: - Safe Arguments Tests
