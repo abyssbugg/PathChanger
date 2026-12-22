@@ -128,7 +128,7 @@ xcodebuild archive \
 
 ```bash
 # Option A: Using codesign command (manual inside-out signing; avoids Apple-deprecated --deep
-# for signing — note that build-app-bundle.sh still passes --deep and has not yet been migrated to inside-out signing)
+# for signing — matches build-app-bundle.sh, which signs Sparkle components and the outer app inside-out since PR #28 / ef4261e)
 set -euo pipefail
 IDENTITY="Developer ID Application: Your Name (TEAM_ID)"
 APP="./PathChanger.xcarchive/Products/Applications/PathChanger.app"
