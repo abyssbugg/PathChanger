@@ -564,6 +564,21 @@ class DeferredResultsAreBoundToTheirHelper(unittest.TestCase):
         self.assertEqual(self.sessions(), [])
         self.assertEqual(lb._unrecorded_location_results, {})
 
+    def test_a_stale_helpers_connection_close_does_not_erase_a_successors_session(self):
+        lb._write_helper_record(self.path, self.sock_path, TEST_AUTH, "helper-b")
+        lb._record_location_result(self.path, set_request(request_id="r-b"), dict(OK_SET))
+        lb._device_connection_closed(self.path, UDID, helper_id="helper-a")
+        self.assertEqual([s["request_id"] for s in self.sessions()], ["r-b"],
+                         "helper A's disconnect erased helper B's active session")
+
+    def test_a_stale_helpers_fresh_mutation_does_not_modify_a_successors_record(self):
+        lb._write_helper_record(self.path, self.sock_path, TEST_AUTH, "helper-b")
+        lb._record_location_result(self.path, set_request(request_id="r-b"), dict(OK_SET))
+        resp = self.send_over_socket("helper-a", set_request(cmd="clear_location", request_id="c-a"))
+        self.assertEqual(resp["code"], "OWNERSHIP_RECORD_FAILED")
+        self.assertEqual([s["request_id"] for s in self.sessions()], ["r-b"])
+        self.assertEqual(lb._unrecorded_location_results, {})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1883,20 +1883,38 @@ def _replace_helper_record(record_path: str, record: dict) -> None:
 
 
 # AUDIT-13: a set_location/clear_location whose helper.json write failed, keyed by
-# (record_path, device digest). The next command for that device, under its command lock,
-# writes it again with the time it was applied. A newer successful result for the device
-# replaces it; a newer failure never replaces a pending success (PR 27 review). When the
-# device's connection closes, a pending set is marked ended: it is written as a result,
-# never as a held session.
+# (record_path, normalized helper_id, device digest). The next command for that device,
+# under its command lock, writes it again with the time it was applied — only while
+# helper.json still names that producing helper_id (PR 27 review round 2). A newer
+# successful result for the device replaces it; a newer failure never replaces a pending
+# success (PR 27 review). When the device's connection closes, a pending set is marked
+# ended: it is written as a result, never as a held session.
 _unrecorded_location_results: dict = {}
 
 
-def _keep_unrecorded_result(key, request: dict, response: dict, completed_at: float) -> None:
+def _normalize_helper_id(helper_id: Optional[str]) -> Optional[str]:
+    return helper_id.lower() if isinstance(helper_id, str) else None
+
+
+def _record_matches_helper(record: dict, helper_id: Optional[str]) -> bool:
+    if helper_id is None:
+        return True
+    recorded = record.get("helper_id")
+    return isinstance(recorded, str) and recorded.lower() == helper_id.lower()
+
+
+def _pending_result_key(record_path: str, udid: str, helper_id: Optional[str] = None):
+    return (record_path, _normalize_helper_id(helper_id), _device_id_digest({"udid": udid}))
+
+
+def _keep_unrecorded_result(
+    key, request: dict, response: dict, completed_at: float, helper_id: Optional[str] = None
+) -> None:
     existing = _unrecorded_location_results.get(key)
     if response.get("success") or existing is None or not existing["response"].get("success"):
         _unrecorded_location_results[key] = {
             "request": request, "response": response,
-            "completed_at": completed_at, "session_ended": False,
+            "completed_at": completed_at, "session_ended": False, "helper_id": helper_id,
         }
 
 
@@ -1905,22 +1923,24 @@ def _pending_success(key) -> bool:
     return pending is not None and bool(pending["response"].get("success"))
 
 
-def _device_connection_closed(record_path: str, udid: str) -> None:
+def _device_connection_closed(record_path: str, udid: str, helper_id: Optional[str] = None) -> None:
     """The device's connection closed, so the location it held ended."""
-    pending = _unrecorded_location_results.get((record_path, _device_id_digest({"udid": udid})))
+    pending = _unrecorded_location_results.get(_pending_result_key(record_path, udid, helper_id))
     if pending is not None:
         pending["session_ended"] = True
     try:
-        _forget_device_sessions(record_path, udid)
+        _forget_device_sessions(record_path, udid, helper_id=helper_id)
     except Exception:
         pass
 
 
-def _retry_unrecorded_location_result(record_path: str, request: dict) -> None:
+def _retry_unrecorded_location_result(
+    record_path: str, request: dict, helper_id: Optional[str] = None
+) -> None:
     udid = request.get("udid")
     if not isinstance(udid, str) or not udid:
         return
-    key = (record_path, _device_id_digest(request))
+    key = _pending_result_key(record_path, udid, helper_id)
     pending = _unrecorded_location_results.get(key)
     if pending is None:
         return
@@ -1928,9 +1948,12 @@ def _retry_unrecorded_location_result(record_path: str, request: dict) -> None:
         _record_location_result(
             record_path, pending["request"], pending["response"],
             completed_at=pending["completed_at"], holds_session=not pending["session_ended"],
+            helper_id=pending.get("helper_id"),
         )
     except Exception:
         return
+    # Pop both after a successful write AND after a helper_id mismatch (returning False):
+    # once a successor owns helper.json, this helper's stale result must be discarded.
     _unrecorded_location_results.pop(key, None)
 
 
@@ -1962,18 +1985,28 @@ def _device_id_digest(request: dict) -> str:
 def _record_location_result(
     record_path: str, request: dict, response: dict,
     completed_at: Optional[float] = None, holds_session: bool = True,
-) -> None:
+    helper_id: Optional[str] = None,
+) -> bool:
     """Atomically persist bounded provider results and active-session ownership.
 
     ``completed_at`` is when the device applied the command (a replay passes the original
     time). ``holds_session`` is False for a set whose connection has since closed: it is
-    recorded as a result and the device holds no session."""
+    recorded as a result and the device holds no session. When ``helper_id`` is given, the
+    update runs only while helper.json still names that helper; returns False otherwise."""
     if completed_at is None:
         completed_at = time.time()
-    _update_helper_record(
-        record_path,
-        lambda record: _apply_location_result(record, request, response, completed_at, holds_session),
-    )
+    applied = True
+
+    def apply_if_owned(record: dict):
+        nonlocal applied
+        if not _record_matches_helper(record, helper_id):
+            applied = False
+            return False
+        _apply_location_result(record, request, response, completed_at, holds_session)
+        return True
+
+    _update_helper_record(record_path, apply_if_owned)
+    return applied
 
 
 def _apply_location_result(
@@ -2042,11 +2075,13 @@ def _apply_location_result(
     record["recent_results"] = recent_results[-64:]
 
 
-def _forget_device_sessions(record_path: str, udid: str) -> None:
+def _forget_device_sessions(record_path: str, udid: str, helper_id: Optional[str] = None) -> None:
     """Drop a device's held session: its connection closed, so the location ended."""
     digest = hashlib.sha256(udid.encode()).hexdigest()
 
     def forget(record: dict) -> bool:
+        if not _record_matches_helper(record, helper_id):
+            return False
         remaining = [
             session for session in record.get("active_sessions", [])
             if session.get("device_id_sha256") != digest
@@ -2068,27 +2103,31 @@ def _record_acknowledged_clear(record_path: str, request: dict, response: dict) 
 
 
 async def _execute_validated_socket_command(
-    connection: DeviceConnection, request: dict, record_path: str
+    connection: DeviceConnection, request: dict, record_path: str,
+    helper_id: Optional[str] = None,
 ) -> dict:
     """Run one validated socket command and persist its durable record, as one unit.
 
-    Callers hold the per-UDID command lock across this whole sequence so the device
-    mutation and the helper.json update cannot interleave with another client's
-    command for the same device.
+    Callers hold the per-UDID command lock for every device command except those in
+    ``_COMMANDS_OUTSIDE_COMMAND_LOCK`` (e.g. ``ddi_mount``, which writes no helper record
+    and serializes itself on ``_ddi_mount_locks``), so device mutations and helper.json
+    updates cannot interleave with another client's command for the same device.
     """
-    _retry_unrecorded_location_result(record_path, request)
+    _retry_unrecorded_location_result(record_path, request, helper_id=helper_id)
     response = await process_command(connection, request)
     if isinstance(request.get("request_id"), str):
         response["request_id"] = request["request_id"]
     if _is_session_generation(request.get("session_generation")):
         response["session_generation"] = request["session_generation"]
     if request.get("cmd") in {"set_location", "clear_location"}:
-        key = (record_path, _device_id_digest(request))
+        key = _pending_result_key(record_path, request["udid"], helper_id)
         completed_at = time.time()
         try:
-            _record_location_result(record_path, request, response, completed_at=completed_at)
+            applied = _record_location_result(
+                record_path, request, response, completed_at=completed_at, helper_id=helper_id
+            )
         except Exception as record_error:
-            _keep_unrecorded_result(key, request, response, completed_at)
+            _keep_unrecorded_result(key, request, response, completed_at, helper_id=helper_id)
             response = {
                 "success": False,
                 "error": f"Failed to persist helper session ownership: {record_error}",
@@ -2099,11 +2138,22 @@ async def _execute_validated_socket_command(
                 "ownership_record_may_be_stale": True,
             }
         else:
-            if response.get("success") or not _pending_success(key):
+            if not applied:
+                _unrecorded_location_results.pop(key, None)
+                response = {
+                    "success": False,
+                    "error": "Failed to persist helper session ownership: helper record belongs to another helper",
+                    "code": "OWNERSHIP_RECORD_FAILED",
+                    "request_id": request.get("request_id"),
+                    "session_generation": request.get("session_generation"),
+                    "location_may_be_active": request["cmd"] == "set_location",
+                    "ownership_record_may_be_stale": True,
+                }
+            elif response.get("success") or not _pending_success(key):
                 _unrecorded_location_results.pop(key, None)
             else:
                 # A failure was recorded; the earlier success still owns the device.
-                _retry_unrecorded_location_result(record_path, request)
+                _retry_unrecorded_location_result(record_path, request, helper_id=helper_id)
     return response
 
 
@@ -2189,11 +2239,11 @@ async def _handle_socket_client(
                                 and request.get("cmd") not in _COMMANDS_OUTSIDE_COMMAND_LOCK):
                             async with connection.command_lock(udid):
                                 response = await _execute_validated_socket_command(
-                                    connection, request, record_path
+                                    connection, request, record_path, helper_id=helper_id
                                 )
                         else:
                             response = await _execute_validated_socket_command(
-                                connection, request, record_path
+                                connection, request, record_path, helper_id=helper_id
                             )
                     if isinstance(request, dict) and isinstance(request.get("request_id"), str):
                         response["request_id"] = request["request_id"]
@@ -2360,7 +2410,7 @@ def main():
             record_file = args.record_file
 
             def forget_sessions(udid):
-                _device_connection_closed(record_file, udid)
+                _device_connection_closed(record_file, udid, helper_id=helper_id)
 
             connection.on_connection_closed = forget_sessions
             loop.run_until_complete(_serve_unix_socket(
