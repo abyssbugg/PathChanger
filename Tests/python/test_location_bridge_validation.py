@@ -579,6 +579,22 @@ class DeferredResultsAreBoundToTheirHelper(unittest.TestCase):
         self.assertEqual([s["request_id"] for s in self.sessions()], ["r-b"])
         self.assertEqual(lb._unrecorded_location_results, {})
 
+    def test_ddi_mount_does_not_replay_unrecorded_results_outside_command_lock(self):
+        self.break_writes()
+        resp = self.send_over_socket("helper-a", set_request(request_id="r-a"))
+        self.assertEqual(resp["code"], "OWNERSHIP_RECORD_FAILED")
+        self.assertEqual(len(lb._unrecorded_location_results), 1)
+        lb.json.dump = self.saved[1]
+        mount_req = {"cmd": "ddi_mount", "udid": UDID, "request_id": "m1", "session_generation": 1}
+        self.assertTrue(self.send_over_socket("helper-a", mount_req)["success"])
+        self.assertEqual(self.sessions(), [], "ddi_mount wrote helper.json outside command_lock")
+        self.assertEqual(len(lb._unrecorded_location_results), 1,
+                         "ddi_mount drained pending results outside command_lock")
+        # A subsequent locked command still reconciles the pending result cleanly.
+        self.assertTrue(self.send_over_socket("helper-a", status_request("p1"))["success"])
+        self.assertEqual([s["request_id"] for s in self.sessions()], ["r-a"])
+        self.assertEqual(lb._unrecorded_location_results, {})
+
 
 if __name__ == "__main__":
     unittest.main()
