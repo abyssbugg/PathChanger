@@ -6513,18 +6513,28 @@ final class MeasuredTransportRecordTests: XCTestCase {
 
 @MainActor
 final class AppStateSharedBridgeIsolationTests: XCTestCase {
-    func testAppStateWithoutBackgroundServicesDoesNotOverwriteSharedBridgeTransportProvider() {
-        let previous = PersistentLocationBridge.shared.connectTransportProvider
-        defer { PersistentLocationBridge.shared.connectTransportProvider = previous }
-        var sentinelCalled = false
+    func testAppStateWithoutBackgroundServicesDoesNotOverwriteSharedBridgeCallbacks() {
+        let previousProvider = PersistentLocationBridge.shared.connectTransportProvider
+        let previousReplaced = PersistentLocationBridge.shared.onReplacedHelperLocationEnded
+        defer {
+            PersistentLocationBridge.shared.connectTransportProvider = previousProvider
+            PersistentLocationBridge.shared.onReplacedHelperLocationEnded = previousReplaced
+        }
+        var providerSentinelCalled = false
         PersistentLocationBridge.shared.connectTransportProvider = { _ in
-            sentinelCalled = true
+            providerSentinelCalled = true
             return .usb
+        }
+        var replacedSentinelCalled = false
+        PersistentLocationBridge.shared.onReplacedHelperLocationEnded = { _ in
+            replacedSentinelCalled = true
         }
         _ = AppState(startBackgroundServices: false, locationInjector: FakeLocationInjector())
         _ = AppState(startBackgroundServices: false, locationInjector: ScriptedLocationInjector())
         let probe = Device(id: "00008130-0011223344556677", displayName: "Probe", connectionType: .usb)
         XCTAssertEqual(PersistentLocationBridge.shared.connectTransportProvider?(probe), .usb)
-        XCTAssertTrue(sentinelCalled, "Non-background AppState must not overwrite PersistentLocationBridge.shared.connectTransportProvider")
+        PersistentLocationBridge.shared.onReplacedHelperLocationEnded?("sentinel")
+        XCTAssertTrue(providerSentinelCalled, "Non-background AppState must not overwrite PersistentLocationBridge.shared.connectTransportProvider")
+        XCTAssertTrue(replacedSentinelCalled, "Non-background AppState must not overwrite PersistentLocationBridge.shared.onReplacedHelperLocationEnded")
     }
 }

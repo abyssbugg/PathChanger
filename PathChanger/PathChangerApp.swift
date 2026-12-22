@@ -1135,10 +1135,6 @@ class AppState: ObservableObject, LocationTerminationHandling {
             self.tunnelBecameLive()
         }
 
-        self.managedLocationSessionSource.onReplacedHelperLocationEnded = { [weak self] text in
-            self?.replacedHelperLocationEnded(text)
-        }
-
         device.onLocationSessionLoss = { [weak self] event in
             self?.handleLocationSessionLoss(event)
         }
@@ -4257,7 +4253,13 @@ extension AppState {
         effectiveBackgroundServices: Bool,
         ddiDeviceManager: DeviceManager
     ) {
-        guard explicit ?? effectiveBackgroundServices else { return }
+        let wireShared = explicit ?? effectiveBackgroundServices
+        if (managedLocationSessionSource as AnyObject) !== PersistentLocationBridge.shared || wireShared {
+            managedLocationSessionSource.onReplacedHelperLocationEnded = { [weak self] text in
+                self?.replacedHelperLocationEnded(text)
+            }
+        }
+        guard wireShared else { return }
         PersistentLocationBridge.shared.connectTransportProvider = { [weak ddiDeviceManager] device in
             ddiDeviceManager?.helperConnectTransport(for: device.id)
         }
