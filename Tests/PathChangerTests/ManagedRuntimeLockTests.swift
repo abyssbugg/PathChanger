@@ -491,3 +491,243 @@ final class RuntimeRebuildGuardRound3Tests: XCTestCase {
         await arrival.value
     }
 }
+
+/// PR 24 review round 4 (coderabbit): direct recovery bursts defer during a runtime rebuild,
+/// a rebuild that begins mid-burst aborts immediately without burning retries or the recovery
+/// budget, `PersistentLocationBridge.start()` preserves `ManagedRuntimeChangeError`, and Clear
+/// reports the rebuild refusal instead of telling the user to quit and reopen PathChanger.
+@MainActor
+final class RuntimeRebuildGuardRound4Tests: XCTestCase {
+    private let deviceID = "00008130-0011223344556677"
+    private let held = LocationCoordinate(latitude: 35.6762, longitude: 139.6503)
+    private var phone: Device {
+        Device(id: deviceID, displayName: "Owner iPhone", connectionType: .wifi,
+               productType: "iPhone17,1", productVersion: "27.2", deviceName: "Owner iPhone")
+    }
+    private let oneAttempt = ReconnectionStrategy(
+        maxAttempts: 1, initialDelaySeconds: 0, maxDelaySeconds: 0, backoffMultiplier: 1, jitterFactor: 0
+    )
+
+    private final class QuietDeviceManager: DeviceManager {
+        override func refreshDevices() async {}
+    }
+
+    private final class StubManagedSessionSource: ManagedLocationSessionSource {
+        var adoptedHelperID: UUID? { nil }
+        var adoptedHelperSessions: [ManagedLocationHelperSession] { [] }
+        var hasRecordedHeldSessions: Bool
+        var isHelperRunning: Bool
+        var startError: Error?
+
+        init(isHelperRunning: Bool = true, hasRecordedHeldSessions: Bool = false, startError: Error? = nil) {
+            self.isHelperRunning = isHelperRunning
+            self.hasRecordedHeldSessions = hasRecordedHeldSessions
+            self.startError = startError
+        }
+
+        func deviceConnectionStatus(_ deviceId: String, transport: LocationTransport) async -> HelperConnectionStatus {
+            .notConnected("test")
+        }
+        func start() async throws {
+            if let startError { throw startError }
+        }
+        func refreshAdoptedHelperSessions() async throws {}
+        func shutdownHelper() async throws {}
+        func clearLocationOverDeviceConnection(_ deviceId: String, transport: LocationTransport, sessionGeneration: UInt64?) async throws {}
+        func disconnectDevice(_ deviceId: String, transport: LocationTransport) async -> Bool { true }
+    }
+
+    private func waitFor(_ condition: @MainActor () async -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(5)
+        while !(await condition()) {
+            guard Date() < deadline else { XCTFail("timed out"); throw CancellationError() }
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+    }
+
+    private func makeAppState(
+        injector: FakeLocationInjector,
+        managedSource: (any ManagedLocationSessionSource)? = nil,
+        sleeper: ControlledReconnectSleeper = ControlledReconnectSleeper(),
+        clock: ReconnectTestClock? = nil
+    ) -> AppState {
+        let clock = clock ?? ReconnectTestClock()
+        let deviceManager = QuietDeviceManager(startBackgroundServices: false)
+        deviceManager.connectionMode = .wifi
+        let state = AppState(
+            startBackgroundServices: false,
+            locationInjector: injector,
+            managedLocationSessionSource: managedSource ?? StubManagedSessionSource(),
+            deviceManager: deviceManager,
+            automaticReconnect: AutomaticReconnectEnvironment(
+                isEnabled: true, sleeper: sleeper, now: { clock.now }, burstStrategy: oneAttempt
+            )
+        )
+        state.device.availableDevices = [phone]
+        state.device.wifiDirectDeviceIds = [deviceID]
+        state.device.selectedDevice = phone
+        addTeardownBlock { @MainActor in
+            let stop = Task { @MainActor in await state.stopAutomaticReconnect(reason: "test teardown") }
+            let deadline = Date().addingTimeInterval(5)
+            while Date() < deadline {
+                let pending = await injector.pendingApplicationCount()
+                guard state.isAwaitingAutomaticReconnect || pending > 0 else { break }
+                await injector.cancelNextApplication()
+                try? await Task.sleep(nanoseconds: 2_000_000)
+            }
+            await stop.value
+        }
+        return state
+    }
+
+    private func seedHeldLocation(on coordinator: LocationSessionCoordinator) throws {
+        let session = LocationSessionIdentity(stableDeviceID: deviceID, transport: .wifi,
+                                              endpointClass: .direct, generation: 1)
+        coordinator.select(held, mode: .teleport)
+        coordinator.connectionReady(session)
+        let request = try coordinator.beginApplication()
+        XCTAssertNil(coordinator.accept(LocationInjectionReceipt.accepted(
+            request: request, endpointClass: .direct,
+            session: LocationBridgeSession(sessionID: UUID(), generation: 1),
+            outcome: .applied, completedAt: Date(timeIntervalSince1970: 1_789_000_000)
+        )))
+    }
+
+    func testDirectRecoveryDefersDuringARuntimeRebuild() async throws {
+        let injector = FakeLocationInjector()
+        let state = makeAppState(injector: injector)
+        try seedHeldLocation(on: state.locationSessionCoordinator)
+        state.locationSessionCoordinator.connectionLost(reason: "Tunnel health lost")
+        let rebuild = await RuntimeRebuildHold.begin(self)
+        var establishCalls = 0
+
+        state.startLocationRecovery(strategy: oneAttempt) { _, _ in
+            establishCalls += 1
+            return LocationSessionIdentity(stableDeviceID: self.deviceID, transport: .wifi,
+                                           endpointClass: .direct, generation: 2)
+        }
+        for _ in 0..<20 { try? await Task.sleep(nanoseconds: 2_000_000) }
+        XCTAssertEqual(establishCalls, 0, "direct recovery burst must defer while the runtime is rebuilt")
+
+        await rebuild.end()
+        state.startLocationRecovery(strategy: oneAttempt) { _, _ in
+            establishCalls += 1
+            return LocationSessionIdentity(stableDeviceID: self.deviceID, transport: .wifi,
+                                           endpointClass: .direct, generation: 2)
+        }
+        try await waitFor { await injector.pendingApplicationCount() == 1 }
+        XCTAssertEqual(establishCalls, 1, "recovery runs once the rebuild finishes")
+    }
+
+    private actor RecordingSleeper: RecoverySleeping {
+        private(set) var delays: [TimeInterval] = []
+        func sleep(seconds: TimeInterval) async throws { delays.append(seconds) }
+    }
+
+    func testMidBurstRuntimeRebuildAbortsImmediatelyWithoutSpendingAttempts() async throws {
+        let injector = FakeLocationInjector()
+        let coordinator = LocationSessionCoordinator(injector: injector)
+        try seedHeldLocation(on: coordinator)
+        coordinator.connectionLost(reason: "Tunnel health lost")
+        let sleeper = RecordingSleeper()
+        let threeAttempts = ReconnectionStrategy(
+            maxAttempts: 3, initialDelaySeconds: 1, maxDelaySeconds: 1, backoffMultiplier: 1, jitterFactor: 0
+        )
+        var attempts = 0
+
+        let result = await coordinator.recover(strategy: threeAttempts, sleeper: sleeper) { _, _ in
+            attempts += 1
+            throw ManagedRuntimeChangeError(message: ManagedRuntimeChangeGate.refusalMessage)
+        }
+        XCTAssertEqual(attempts, 1, "a runtime-change refusal must abort the burst on attempt 1")
+        let sleeps = await sleeper.delays
+        XCTAssertTrue(sleeps.isEmpty, "must not sleep between retry attempts after a runtime-change refusal")
+        XCTAssertNotEqual(result, .recoveryExhausted, "must not be reported as an exhausted burst")
+    }
+
+    func testMidBurstRuntimeRebuildInAutomaticReconnectSpendsNoBudgetAndRetriesAfterRebuild() async throws {
+        let injector = FakeLocationInjector()
+        let sleeper = ControlledReconnectSleeper()
+        let clock = ReconnectTestClock()
+        let state = makeAppState(injector: injector, sleeper: sleeper, clock: clock)
+        try seedHeldLocation(on: state.locationSessionCoordinator)
+
+        state.device.wifiDirectDeviceIds = []
+        state.device.selectedDevice = nil
+        state.device.onLocationSessionLoss?(.selectedDeviceLost(stableDeviceID: deviceID))
+        try await waitFor { await sleeper.pendingCount() == 1 }
+
+        // Phone returns and starts burst 1; a rebuild begins mid-burst and refuses the apply.
+        state.device.wifiDirectDeviceIds = [deviceID]
+        try await waitFor { await injector.pendingApplicationCount() == 1 }
+        let rebuild = await RuntimeRebuildHold.begin(self)
+        await injector.failNextApplication(with: ManagedRuntimeChangeError(message: ManagedRuntimeChangeGate.refusalMessage))
+
+        // Must enter the 5s rebuild-recheck wait instead of spending burst 1 and sleeping 60s.
+        try await waitFor { await sleeper.recordedRequests() == [60, TunnelAutoReconnector.runtimeChangeRecheckSeconds] }
+        await rebuild.end()
+        await sleeper.releaseOldest()
+        try await waitFor { await injector.pendingApplicationCount() == 1 }
+
+        // All 10 real bursts of the budget must remain available after the deferred burst.
+        for burst in 1...AutoReconnectBudget.maxBursts {
+            XCTAssertNil(state.automaticReconnectExhaustion, "budget must not exhaust before real burst \(burst)")
+            if await injector.pendingApplicationCount() == 0 {
+                state.device.onTunnelActiveChanged?(true)
+                try await waitFor { await injector.pendingApplicationCount() == 1 }
+            }
+            let waitsBefore = await sleeper.recordedRequests().count
+            await injector.failNextApplication(code: FakeLocationInjector.genericFailureCode)
+            try await waitFor {
+                let waitsNow = await sleeper.recordedRequests().count
+                let pending = await injector.pendingApplicationCount()
+                return waitsNow > waitsBefore || pending > 0 || !state.isAwaitingAutomaticReconnect
+            }
+        }
+        try await waitFor { !state.isAwaitingAutomaticReconnect }
+        XCTAssertEqual(state.automaticReconnectExhaustion, .bursts)
+    }
+
+    func testClearDuringRuntimeRebuildWithRecordedHeldSessionsReportsRebuildRefusal() async throws {
+        let injector = FakeLocationInjector()
+        await injector.setClearError(LocationInjectionError.noHeldSession("no held session on this Mac"))
+        let source = StubManagedSessionSource(
+            isHelperRunning: false,
+            hasRecordedHeldSessions: true,
+            startError: ManagedRuntimeChangeError(message: ManagedRuntimeChangeGate.refusalMessage)
+        )
+        let state = makeAppState(injector: injector, managedSource: source)
+        try seedHeldLocation(on: state.locationSessionCoordinator)
+
+        await state.clearLocation()
+
+        let status = try XCTUnwrap(state.statusMessage)
+        XCTAssertTrue(status.contains(ManagedRuntimeChangeGate.refusalMessage), "expected rebuild refusal, got: \(status)")
+        XCTAssertFalse(status.contains("Quit and reopen"), "must not tell the user to quit during a rebuild: \(status)")
+        XCTAssertEqual(
+            state.locationSessionCoordinator.state.application,
+            .failed(ManagedRuntimeChangeGate.refusalMessage),
+            "unconfirmed clear during rebuild must record the rebuild refusal and stay unresolved"
+        )
+    }
+
+    func testPersistentLocationBridgeStartPreservesManagedRuntimeChangeError() async throws {
+        let root = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
+            .appendingPathComponent("pathchanger-bridge-rebuild-\(UUID().uuidString.prefix(8))")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let controller = ManagedLocationHelperController(
+            paths: ManagedLocationHelperPaths(baseDirectory: root.appendingPathComponent("helper", isDirectory: true)),
+            pythonPath: root.appendingPathComponent("python3").path,
+            bridgePath: root.appendingPathComponent("location_bridge.py").path
+        )
+        let bridge = PersistentLocationBridge(helperController: controller)
+        _ = await RuntimeRebuildHold.begin(self)
+        do {
+            try await bridge.start()
+            XCTFail("bridge.start() must throw during a runtime rebuild")
+        } catch let error as ManagedRuntimeChangeError {
+            XCTAssertEqual(error.errorDescription, ManagedRuntimeChangeGate.refusalMessage)
+        }
+    }
+}
