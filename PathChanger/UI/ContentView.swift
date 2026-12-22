@@ -428,6 +428,7 @@ struct ContentView: View {
     @State private var searchExpanded = false
     /// The opened field's focus comes from the button's click or key, one run loop later.
     @State private var searchFocusRequested = false
+    @State private var searchFocusAttempt = 0
     @State private var showErrorDialog = false
     @State private var cardOpen = false
     @State private var savedOpen = false
@@ -490,7 +491,7 @@ struct ContentView: View {
                         .accessibilitySortPriority(1) // UI-008: VoiceOver reads the panel and cards before the map
                 }
             }
-            .background(Organic.bg)
+            .background(Organic.bg).withToasts().disabled(showSettings).accessibilityHidden(showSettings).allowsHitTesting(!showSettings)
 
             if showSettings {
                 OrganicSettingsSheet(isPresented: $showSettings)
@@ -511,6 +512,7 @@ struct ContentView: View {
             updateCoach()
         }
         .mirrorsSettingsPanel($showSettings, flag: $appState.isSettingsPanelShown)
+        .onChange(of: showSettings) { _, isShown in if isShown { searchFocused = false; searchExpanded = false; searchFocusRequested = false } }
         .onDisappear { appState.isSettingsPanelShown = false }
         .onChange(of: selectedMode) { oldMode, newMode in
             if newMode != .settings {
@@ -525,13 +527,15 @@ struct ContentView: View {
             savedOpen = false
             coachOpen = false
         }
-        .onChange(of: appState.locationPresentation.desiredCoordinate) { _, _ in
-            syncCoordFields()
-        }
+        .onChange(of: appState.locationPresentation.desiredCoordinate) { _, _ in syncCoordFields() }
+        .onChange(of: appState.locationSearchFocusRequest) { _, _ in applySearchFocus(
+            SearchFocusPolicy.resolveFocusRequest(showSettings: showSettings, isSettingsPanelShown: appState.isSettingsPanelShown,
+                                                  isSearchCollapsed: locationRowPlan.searchCollapsed, isSearchExpanded: searchExpanded)) }
+        .onChange(of: locationRowPlan.searchCollapsed) { _, collapsed in applySearchFocus(
+            SearchFocusPolicy.resolveLayoutTransition(isSearchCollapsed: collapsed, isSearchExpanded: searchExpanded, isSearchFocused: searchFocused,
+                                                      searchFocusRequested: searchFocusRequested, isSettingsOpen: showSettings || appState.isSettingsPanelShown)) }
         .collectsMapOverlayFrames()
-        .sheet(isPresented: $appState.showOnboarding) {
-            OnboardingView()
-        }
+        .sheet(isPresented: $appState.showOnboarding) { OnboardingView() }
         .onChange(of: appState.showOnboarding) { _, _ in updateCoach() }
         .sheet(isPresented: $showErrorDialog) {
             if let error = currentError {
@@ -570,7 +574,6 @@ struct ContentView: View {
                 showErrorDialog = true
             }
         }
-        .withToasts()
     }
 
     private var mapChrome: some View {
@@ -618,9 +621,7 @@ struct ContentView: View {
                 }
             }
 
-            if coachOpen && !cardOpen && !savedOpen {
-                coachToast
-            }
+            if coachOpen && !cardOpen && !savedOpen { coachToast }
         }
     }
 
@@ -635,8 +636,7 @@ struct ContentView: View {
     private var locationPanel: some View {
         let plan = locationRowPlan
 #if DEBUG
-        MapOverlayFrames.locationRow = LocationRowRecord(rowWidth: locationRowWidth, widths: locationRowWidths,
-                                                         searchFocused: searchFocused, plan: plan)
+        MapOverlayFrames.locationRow = LocationRowRecord(rowWidth: locationRowWidth, widths: locationRowWidths, searchFocused: searchFocused, plan: plan)
 #endif
         let expanded = plan.searchCollapsed && searchExpanded
         return ZStack(alignment: .leading) {
@@ -662,10 +662,9 @@ struct ContentView: View {
             if expanded {
                 // WIN-2 step 5: the field opens over its own section (and the modes beside it), never over status.
                 searchBarPanel
-                    .frame(width: min(LocationPanelMetrics.searchBaseWidth, max(LocationPanelMetrics.collapsedSearchWidth,
-                                      locationRowWidth - locationRowWidths.width(of: plan.status) - LocationPanelMetrics.sectionGap)))
+                    .frame(width: min(LocationPanelMetrics.searchBaseWidth, max(LocationPanelMetrics.collapsedSearchWidth, locationRowWidth - locationRowWidths.width(of: plan.status) - LocationPanelMetrics.sectionGap)))
                     .accessibilitySortPriority(3)
-                    .onAppear { DispatchQueue.main.async { searchFocused = true } }
+                    .onAppear { deliverDeferredSearchFocus() }
             }
         }
         .frame(maxWidth: .infinity)
@@ -696,10 +695,7 @@ struct ContentView: View {
                         .reportsWidth { locationRowWidths.status[form.rawValue] = $0 }
                 }
             }
-            .fixedSize()
-            .frame(width: 0, height: 0, alignment: .topLeading)
-            .hidden()
-            .accessibilityHidden(true)
+            .fixedSize().frame(width: 0, height: 0, alignment: .topLeading).hidden().accessibilityHidden(true)
         }
         .allowsHitTesting(false)
     }
@@ -707,18 +703,25 @@ struct ContentView: View {
     /// Escape or losing focus closes the opened field (WIN-2 step 5); the typed text stays in the search service.
     private func collapseSearch() { searchExpanded = false }
 
-    private var searchBarPanel: some View {
-        searchField
-            .padding(LocationPanelMetrics.inset)
-            .locationSection("locationBar.search")
+    private func applySearchFocus(_ action: SearchFocusPolicy.FocusRequestResult) {
+        if action.shouldRequestFocus { searchFocusRequested = true }; if action.shouldExpand { searchExpanded = true }
+        if action.shouldFocusImmediately { deliverDeferredSearchFocus() }
     }
 
+    private func deliverDeferredSearchFocus() {
+        searchFocusAttempt &+= 1; let attempt = searchFocusAttempt
+        DispatchQueue.main.async {
+            let step = SearchFocusPolicy.resolveDeferredFocusAttempt(showSettings: showSettings, isSettingsPanelShown: appState.isSettingsPanelShown, isSearchFocused: searchFocused)
+            if step.shouldClearPendingRequest { searchFocusRequested = false }; if step.shouldCollapseSearch { collapseSearch() }
+            if step.shouldFocus { searchFocusRequested = true; searchFocused = true; DispatchQueue.main.async { if searchFocusAttempt == attempt { searchFocusRequested = false } } }
+        }
+    }
+
+    private var searchBarPanel: some View { searchField.padding(LocationPanelMetrics.inset).locationSection("locationBar.search") }
+
     private func modeBarPanel(iconOnly: Bool) -> some View {
-        modePill(iconOnly: iconOnly)
-            .recordsMapOverlayFrame("modeGroup")
-            .padding(.horizontal, LocationPanelMetrics.inset)
-            .locationSection("locationBar.modes")
-            .recordsMapOverlayFrame(iconOnly ? "locationModes.iconOnly" : "locationModes.labelled")
+        modePill(iconOnly: iconOnly).recordsMapOverlayFrame("modeGroup").padding(.horizontal, LocationPanelMetrics.inset)
+            .locationSection("locationBar.modes").recordsMapOverlayFrame(iconOnly ? "locationModes.iconOnly" : "locationModes.labelled")
     }
 
     /// The status section in one of its forms; `records` is false for the measuring copies.
@@ -747,19 +750,16 @@ struct ContentView: View {
             TextField(L10n.Accessibility.searchPlaceholder, text: $searchService.searchText)
                 .textFieldStyle(.plain)
                 .font(Organic.body(12.5, weight: .medium))
-                .onChange(of: searchService.searchText) { _, newValue in
-                    showSearchResults = !newValue.isEmpty
-                }
+                .onChange(of: searchService.searchText) { _, newValue in showSearchResults = !newValue.isEmpty }
                 .onSubmit { commitSearch() }
                 .accessibilityLabel(L10n.Accessibility.search)
                 .focused($searchFocused)
                 .onExitCommand { collapseSearch() }
                 .onChange(of: searchFocused) { _, focused in
                     // Owner decision (2026-12-06): no focus when the window opens, only from a click or a key.
-                    let requested = searchFocusRequested
-                    searchFocusRequested = false
-                    if focused, !requested, !SearchFocusPolicy.acceptsFocus(during: NSApp.currentEvent?.type) { searchFocused = false }
-                    if !focused { collapseSearch() }
+                    let change = SearchFocusPolicy.resolveFocusChange(focused: focused, wasRequested: searchFocusRequested, currentEvent: NSApp.currentEvent?.type)
+                    if change.shouldClearPendingRequest { searchFocusRequested = false }
+                    if change.shouldRejectFocus { searchFocused = false }; if change.shouldCollapseSearch { collapseSearch() }
                 }
             if searchService.isSearching {
                 ProgressView().controlSize(.mini)
@@ -949,7 +949,7 @@ struct ContentView: View {
                 .shadow(color: Organic.shadow.opacity(0.08), radius: 3, y: 1)
         }
         .buttonStyle(.plain)
-        .help(cardOpen || savedOpen ? "Hide panel" : "Show \(selectedMode.cardTitle) panel")
+        .help(PanelHandlePresentation.label(cardOpen: cardOpen, savedOpen: savedOpen, modeTitle: selectedMode.cardTitle)).accessibilityLabel(PanelHandlePresentation.label(cardOpen: cardOpen, savedOpen: savedOpen, modeTitle: selectedMode.cardTitle))
     }
 
     private var coachToast: some View {

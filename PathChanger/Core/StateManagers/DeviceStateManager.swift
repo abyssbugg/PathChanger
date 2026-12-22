@@ -497,3 +497,30 @@ final class DeviceStateManager: ObservableObject {
         }
     }
 }
+
+// MARK: - Connection Status (moved from PathChangerApp.swift)
+
+enum ConnectionStatus {
+    case disconnected
+    case connecting
+    case connected
+    case error
+
+    var color: Color {
+        switch self {
+        case .disconnected: return .gray
+        case .connecting: return .yellow
+        case .connected: return .green
+        case .error: return .red
+        }
+    }
+
+    var text: String {
+        switch self {
+        case .disconnected: return "Disconnected"
+        case .connecting: return "Connecting..."
+        case .connected: return "Connected"
+        case .error: return "Error"
+        }
+    }
+}

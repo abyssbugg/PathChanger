@@ -415,8 +415,8 @@ enum TunnelProcessTerminator {
         sendSignal: SignalSending = .system
     ) {
         guard pid > 1, isAlive(), sendSignal.send(pid, SIGTERM) == 0 else { return }
-        let deadline = Date().addingTimeInterval(termGrace)
-        while isAlive(), Date() < deadline {
+        let deadline = ContinuousClock.now.advanced(by: BoundedProcessRunner.deadlineDuration(seconds: termGrace))
+        while isAlive(), ContinuousClock.now < deadline {
             usleep(20_000)
         }
         if isAlive() {
@@ -455,9 +455,9 @@ enum TunnelProcessTerminator {
     }
 
     private static func waitForExit(isAlive: () -> Bool, timeout: TimeInterval) async -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
+        let deadline = ContinuousClock.now.advanced(by: BoundedProcessRunner.deadlineDuration(seconds: timeout))
         while isAlive() {
-            guard Date() < deadline else { return false }
+            guard ContinuousClock.now < deadline else { return false }
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
         return true
@@ -1058,11 +1058,10 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
     }
 
     /// Start the tunnel in the preferred mode. There is no fallback to another mode.
-    func startTunnel(deviceId: String? = nil) async {
-        await startTunnel(deviceId: deviceId, visibilityWait: deviceVisibilityWait)
-    }
+    func startTunnel(deviceId: String? = nil) async { await startTunnel(deviceId: deviceId, visibilityWait: deviceVisibilityWait) }
 
     private func startTunnel(deviceId: String?, visibilityWait: DeviceVisibilityWait) async {
+        if let refusal = ManagedRuntimeChangeGate.refusal("Tunnel start") { lastError = refusal; return } // nothing changes
         // An explicit Start is the only thing that lifts Stop's hold.
         isStoppedByUser = false
         // P6: a deliberate Start also ends the Stop's disconnect outcome and its Retry budget.
@@ -1362,6 +1361,7 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
 
     /// Restart tunnel
     func restartTunnel() async {
+        if let refusal = ManagedRuntimeChangeGate.refusal("Tunnel restart") { lastError = refusal; return } // the live tunnel stays up
         let deviceId = lastStartDeviceId ?? currentHelperConnection?.deviceId
         stopTunnel()
         _ = await helperStop?.task.value
@@ -1491,12 +1491,10 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
         // Still this Start's to finish: no Stop and no newer Start since it began.
         let isCurrent = { self.connectAttempt == attempt && self.stateMachine.currentState == .starting }
         defer { if connectAttempt == attempt { isWaitingForDevice = false } }
-        if mode == .usb {
-            guard await usbmuxReportsUSB(for: deviceId) else {
-                guard isCurrent() else { return true }
-                lastError = "USB is not visible to this Mac. Use a data cable, unlock the phone, and tap Trust. Wi‑Fi is still available — choose Wi‑Fi to use it."
-                return false
-            }
+        if mode == .usb, let refusal = Self.usbStartRefusal(await usbmuxReportsUSB(for: deviceId)) {
+            guard isCurrent() else { return true }
+            lastError = refusal
+            return false
         }
         // A Stop during the usbmux probe overtook this Start: claim nothing.
         guard isCurrent() else { return true }
@@ -1507,7 +1505,7 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
         // bumped the attempt) while this Start was suspended on it.
         guard isCurrent() else { return true }
         connector.resumeLocationCommands(for: deviceId)
-        let deadline = Date().addingTimeInterval(wait.timeout)
+        let deadline = ContinuousClock.now.advanced(by: BoundedProcessRunner.deadlineDuration(seconds: wait.timeout))
         // Once any attempt shows the phone answering while usbmuxd does not list it, a
         // later attempt that only missed Bonjour must not bring back the "not reachable"
         // advice (review 2026-11-02-173842 issue 3).
@@ -1538,7 +1536,7 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
                 guard isCurrent() else { return true }
                 let message = Self.wifiGaveUpMessage(detail: detail)
                 if message == Self.wifiUnlistedByUsbmuxMessage { phoneAnsweredUnlisted = true }
-                guard Date() < deadline else {
+                guard ContinuousClock.now < deadline else {
                     // The refresh advice wins: it is the fix for any address. Otherwise an
                     // earlier attempt's proof that the phone answers is kept.
                     lastError = phoneAnsweredUnlisted && message == Self.wifiDeviceNotReachableMessage
@@ -1639,37 +1637,19 @@ class TunneldManager: ObservableObject, TunnelQuitControlling, TunnelReconnectCo
 
     /// True only when usbmux lists a USB attachment (not Network).
     func isUSBDeviceConnected() async -> Bool {
-        await usbmuxReportsUSB(for: nil)
+        await usbmuxReportsUSB(for: nil) == .usb
     }
 
     /// Parses `usbmux list` JSON per device instead of substring-matching: a USB
     /// attachment for ANY phone must not satisfy a check for THIS one. With no
     /// deviceId, any USB attachment counts (the pill's generic USB indicator).
-    private func usbmuxReportsUSB(for deviceId: String?) async -> Bool {
-        do {
-            let output = try await runCommand(python3Path, arguments: [
-                "-m", "pymobiledevice3", "usbmux", "list"
-            ])
-            guard let jsonStart = output.firstIndex(of: "["),
-                  let jsonEnd = output.lastIndex(of: "]"),
-                  let jsonData = String(output[jsonStart...jsonEnd]).data(using: .utf8),
-                  let devices = try? JSONSerialization.jsonObject(with: jsonData) as? [[String: Any]] else {
-                return false
-            }
-            for device in devices {
-                if let wanted = deviceId {
-                    let udid = device["UniqueDeviceID"] as? String ?? device["Identifier"] as? String
-                    guard udid == wanted else { continue }
-                }
-                if let type = device["ConnectionType"] as? String,
-                   type.caseInsensitiveCompare("USB") == .orderedSame {
-                    return true
-                }
-            }
-            return false
-        } catch {
-            return false
-        }
+    private func usbmuxReportsUSB(for deviceId: String?) async -> USBProbe {
+        let result = await BoundedProcessRunner(timeout: AppSettings.shared.commandTimeout).runSeparatingStreams(
+            executable: python3Path, arguments: ["-m", "pymobiledevice3", "usbmux", "list"])
+        if let event = Self.usbmuxSecurityEvent(result) { Logger.error(event, category: .security) }
+        let probe = Self.usbmuxProbe(result, for: deviceId)
+        if case .failed(let reason) = probe { Logger.error("[Tunnel] USB check failed: \(reason)", category: .device) }
+        return probe
     }
 
     // MARK: - Private Methods

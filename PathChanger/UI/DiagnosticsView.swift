@@ -508,8 +508,9 @@ struct DiagnosticsSheet: View {
                 .help(
                     isAnyInstallActive
                         ? "Wait for the managed runtime rebuild to finish before closing Diagnostics"
-                        : "Close Diagnostics"
+                        : L10n.Accessibility.closeDiagnostics
                 )
+                .accessibilityLabel(L10n.Accessibility.closeDiagnostics)
             }
             .padding(.horizontal)
             .padding(.top, 12)

@@ -1,3 +1,4 @@
+import CryptoKit
 import XCTest
 @testable import PathChanger
 
@@ -211,6 +212,40 @@ final class PersistentBridgeLifecycleTests: XCTestCase {
 
             helper.touch("die")
             if case .success = await inFlight.value { XCTFail("the held command fails when its helper dies") }
+        } catch {
+            await tearDown(helper)
+            throw error
+        }
+        await tearDown(helper)
+    }
+
+    /// AUDIT-03: cancelling a command while the helper is working on it is the caller's
+    /// cancel, not a helper failure: CancellationError passes through unchanged and the
+    /// healthy helper stays adopted for the next command.
+    func testCancellingACommandInFlightRethrowsCancellationAndKeepsTheHelper() async throws {
+        let helper = try makeFakeHelper("inflight-cancel")
+        do {
+            try await helper.bridge.start()
+            let helperID = try XCTUnwrap(helper.bridge.adoptedHelperID)
+            helper.touch("hold-next-command")
+            let inFlight = Task { @MainActor () -> Result<Bool, Error> in
+                do { return .success(try await helper.bridge.ping()) } catch { return .failure(error) }
+            }
+            let held = await helper.waitFor("holding")
+            XCTAssertTrue(held, "the helper holds the command")
+            inFlight.cancel()
+            guard case .failure(let error) = await inFlight.value else {
+                return XCTFail("a command cancelled in flight must not report success")
+            }
+            XCTAssertTrue(error is CancellationError, "cancellation passes through unchanged, got \(error)")
+            XCTAssertTrue(helper.bridge.isRunning, "a cancel does not invalidate the helper")
+            XCTAssertEqual(helper.bridge.adoptedHelperID, helperID)
+
+            let sentBefore = helper.commands().count
+            let pinged = try await helper.bridge.ping()
+            XCTAssertTrue(pinged, "the next command goes through the same helper")
+            XCTAssertEqual(helper.commands().count, sentBefore + 1)
+            XCTAssertEqual(helper.bridge.adoptedHelperID, helperID, "no new helper was launched")
         } catch {
             await tearDown(helper)
             throw error
@@ -486,5 +521,292 @@ final class DeadBridgeMachineryTests: XCTestCase {
         let app = try productionLines("PathChanger/PathChangerApp.swift")
         XCTAssertFalse(hits([#"func clearLocation\(reconcilingConnection"#], in: app).isEmpty,
                        "the live AppState Clear is missing")
+    }
+}
+
+/// PR 12 review (BL-003, BL-005): cancellation versus helper failure, and what a
+/// cancelled set_location the helper already applied reports.
+final class CancelledHelperCommandTests: XCTestCase {
+    private typealias ClientError = ManagedLocationHelperClient.ClientError
+    private let deviceID = "00008130-0011223344556677"
+
+    func testAReadOrWriteFailingAfterTheCallerCancelledIsACancellation() {
+        XCTAssertTrue(ClientError.failure(.readFailed(EBADF), cancelled: true) is CancellationError)
+        XCTAssertTrue(ClientError.failure(.writeFailed(EPIPE), cancelled: true) is CancellationError)
+        guard case .readFailed(EBADF)? = ClientError.failure(.readFailed(EBADF), cancelled: false) as? ClientError else {
+            return XCTFail("an uncancelled read failure stays a helper failure")
+        }
+    }
+
+    private func record(withResultFor requestID: UUID, generation: UInt64) throws -> ManagedLocationHelperRecord {
+        let json: [String: Any] = [
+            "protocol_version": 1, "helper_id": UUID().uuidString, "pid": 4242,
+            "socket_path": "/x/s", "python_path": "/x/p", "python_sha256": "a", "bridge_path": "/x/b",
+            "bridge_sha256": "b", "token_sha256": "c", "active_sessions": [],
+            "recent_results": [[
+                "cmd": "set_location",
+                "device_id_sha256": ManagedLocationHelperSession.deviceIDHash(deviceID),
+                "request_id": requestID.uuidString, "session_generation": generation,
+                "success": true, "physical_transport": "network", "requested_transport": "wifi",
+                "actual_channel": "usbmuxDirect", "endpoint_class": "direct",
+                "coordinate": ["latitude": 35.0, "longitude": 139.0], "completed_at": 1.0
+            ]]
+        ]
+        let data = try JSONSerialization.data(withJSONObject: json)
+        return try JSONDecoder().decode(ManagedLocationHelperRecord.self, from: data)
+    }
+
+    func testACancelledSetLocationReportsWhatTheHelperRecorded() async throws {
+        let requestID = UUID()
+        let journal = try record(withResultFor: requestID, generation: 7)
+        let reads = ReadCounter()
+        let lookup = Task {
+            withUnsafeCurrentTask { $0?.cancel() }  // the caller is cancelled (Stop)
+            return await CancelledCommandReconciliation.recordedResponse(
+                deviceID: deviceID, requestID: requestID, generation: 7,
+                // A read in the cancelled caller's task fails, as the real socket read does.
+                readRecord: { Task.isCancelled ? nil : (await reads.next() < 2 ? nil : journal) },
+                sleep: { _ in }
+            )
+        }
+        let response = await lookup.value
+        XCTAssertEqual(response?.success, true, "the helper applied it; the app must say so")
+        XCTAssertEqual(response?.request_id, requestID)
+        let count = await reads.count
+        XCTAssertEqual(count, 3, "read until the helper's record shows the result")
+    }
+
+    func testNothingRecordedInTimeLeavesTheCancellation() async {
+        let reads = ReadCounter()
+        let response = await CancelledCommandReconciliation.recordedResponse(
+            deviceID: deviceID, requestID: UUID(), generation: 7,
+            readRecord: { _ = await reads.next(); return nil },
+            sleep: { _ in }
+        )
+        XCTAssertNil(response)
+        let count = await reads.count
+        XCTAssertEqual(count, CancelledCommandReconciliation.attempts, "bounded")
+    }
+
+    /// PR 12 review round 2 (cubic 4977131377, CodeRabbit 4977159560): a read can stall for the
+    /// helper client's ping timeout (5 s), and ten of them held the command slot for about 50 s.
+    /// One deadline bounds the whole reconciliation, a stalled read included.
+    func testAStalledRecordReadIsCutByOneDeadlineForTheWholeReconciliation() async {
+        let reads = ReadCounter()
+        let start = ProcessInfo.processInfo.systemUptime
+        let response = await CancelledCommandReconciliation.recordedResponse(
+            deviceID: deviceID, requestID: UUID(), generation: 7,
+            readRecord: {
+                _ = await reads.next()
+                try? await Task.sleep(nanoseconds: 2_000_000_000)  // the helper accepts but does not answer
+                return nil
+            },
+            sleep: { _ in }
+        )
+        let elapsed = ProcessInfo.processInfo.systemUptime - start
+        XCTAssertNil(response)
+        XCTAssertLessThan(elapsed, 3, "the reconciliation is bounded as a whole, not per read")
+    }
+
+    /// PR 12 review round 2 (CodeRabbit 4977159574): a cancelled set_location the helper recorded
+    /// returns to its cancelled caller, and the refresh's ping in that task was cancelled at once,
+    /// discarding the healthy helper. The confirmation runs outside the caller's cancellation.
+    func testTheConfirmationDoesNotInheritTheCallersCancellation() async throws {
+        let acknowledgement = try XCTUnwrap(LocationProviderAcknowledgement(
+            requestID: UUID(), sessionGeneration: 7, physicalTransport: .wifi,
+            channel: .nativeRSD, endpointClass: .remoteServiceDiscovery
+        ))
+        let confirmation = Task { @MainActor () -> Result<LocationProviderAcknowledgement, Error> in
+            withUnsafeCurrentTask { $0?.cancel() }  // the caller is cancelled (Stop)
+            do {
+                return .success(try await PersistentLocationBridge.confirmingAfterAcknowledgement(acknowledgement) {
+                    // The refresh's ping fails at once in a cancelled task, as the real socket does.
+                    try Task.checkCancellation()
+                })
+            } catch {
+                return .failure(error)
+            }
+        }
+        guard case .success(let returned) = await confirmation.value else {
+            return XCTFail("the confirmation saw the caller's cancellation")
+        }
+        XCTAssertEqual(returned, acknowledgement)
+    }
+
+    /// PR 12 review round 3 (CodeRabbit 4979642646): a Stop while the last record read of a
+    /// timed-out command finishes normally, without the result, is the cancellation. It must
+    /// not fall through to the failure that discards the healthy helper.
+    func testAStopDuringTheLastRecordReadOfATimedOutCommandIsTheCancellation() async {
+        let reads = ReadCounter()
+        let outcome = await Task { @MainActor in
+            await TimedOutCommandReconciliation.reconcile(read: {
+                if await reads.next() == TimedOutCommandReconciliation.attempts - 1 {
+                    withUnsafeCurrentTask { $0?.cancel() }  // Stop; the read itself returns normally
+                }
+                return nil
+            }, sleep: { _ in })
+        }.value
+        guard case .cancelled = outcome else {
+            return XCTFail("a Stop during the last read must keep the helper, got \(outcome)")
+        }
+        let count = await reads.count
+        XCTAssertEqual(count, TimedOutCommandReconciliation.attempts)
+    }
+
+    func testATimedOutCommandWithNothingRecordedAndNoStopStillFails() async {
+        let reads = ReadCounter()
+        let outcome = await Task { @MainActor in
+            await TimedOutCommandReconciliation.reconcile(read: {
+                _ = await reads.next()
+                return nil
+            }, sleep: { _ in })
+        }.value
+        guard case .failed = outcome else {
+            return XCTFail("nothing recorded and no Stop is a failed reconciliation, got \(outcome)")
+        }
+        let count = await reads.count
+        XCTAssertEqual(count, TimedOutCommandReconciliation.attempts, "bounded")
+    }
+}
+
+private actor ReadCounter {
+    private(set) var count = 0
+    func next() -> Int {
+        defer { count += 1 }
+        return count
+    }
+}
+
+/// BLOCKER 2026-12-10: Start failed with "Location helper adoption evidence does not match: bridge_path" whenever the
+/// app ran from a path under a symlink (/tmp -> /private/tmp; Gatekeeper App Translocation under /private/var/folders).
+/// The helper records `os.path.realpath` of its interpreter and of itself, so the app must resolve its launch inputs
+/// the same way, and still refuse a helper that names another bridge.
+@MainActor
+final class LocationHelperAdoptionPathTests: XCTestCase {
+    private var root: URL!
+    private var sleeper: Process?
+
+    override func setUpWithError() throws {
+        // The app is handed the symlinked path; the helper records the real one under /private.
+        root = URL(fileURLWithPath: "/tmp", isDirectory: true)
+            .appendingPathComponent("pathchanger-realpath-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let resolved = try XCTUnwrap(Self.realPath(root.path))
+        XCTAssertTrue(resolved.hasPrefix("/private/"), "harness: /tmp does not lead into /private here: \(resolved)")
+    }
+
+    override func tearDownWithError() throws {
+        if let sleeper {
+            if sleeper.isRunning { sleeper.terminate() }
+            TestProcessWatchdog.waitUntilExit(sleeper)
+        }
+        try TestDirectoryCleanup.remove(root, createdAt: root)
+    }
+
+    func testAHelperRecordingTheRealPathsOfASymlinkedLaunchIsAdopted() async throws {
+        let controller = try makeController()
+        try writeRecord(pythonPath: try XCTUnwrap(Self.realPath(python.path)),
+                        bridgePath: try XCTUnwrap(Self.realPath(bridge.path)))
+        let error = await refreshError(controller)
+        XCTAssertNil(error as? ManagedLocationHelperRecord.AdoptionError,
+                     "the helper this app launched from a symlinked path was refused: \(String(describing: error))")
+        // Past the evidence check the refresh dials the recorded socket, which nothing serves here.
+        XCTAssertTrue(error is ManagedLocationHelperClient.ClientError,
+                      "harness: expected the socket dial to fail after adoption, got \(String(describing: error))")
+    }
+
+    func testAHelperRecordingAnotherBridgeOrPythonIsStillRefused() async throws {
+        let controller = try makeController()
+        // Same contents, another file: only the path differs, so only the path can refuse it.
+        let otherBridge = root.appendingPathComponent("other_location_bridge.py")
+        let otherPython = root.appendingPathComponent("other_python3")
+        try FileManager.default.copyItem(at: bridge, to: otherBridge)
+        try FileManager.default.copyItem(at: python, to: otherPython)
+        let realPython = try XCTUnwrap(Self.realPath(python.path))
+        let realBridge = try XCTUnwrap(Self.realPath(bridge.path))
+        let recordedPaths: [String: (python: String, bridge: String)] = [
+            "bridge_path": (realPython, try XCTUnwrap(Self.realPath(otherBridge.path))),
+            "python_path": (try XCTUnwrap(Self.realPath(otherPython.path)), realBridge)
+        ]
+        for (field, paths) in recordedPaths {
+            try writeRecord(pythonPath: paths.python, bridgePath: paths.bridge)
+            let error = await refreshError(controller)
+            XCTAssertEqual(error as? ManagedLocationHelperRecord.AdoptionError, .evidenceMismatch(field),
+                           "a helper naming another \(field) was not refused: \(String(describing: error))")
+        }
+    }
+
+    func testLaunchInputsResolveLikePythonsRealpath() throws {
+        let file = root.appendingPathComponent("location_bridge.py")
+        try Data("bridge stand-in".utf8).write(to: file)
+        let link = root.appendingPathComponent("linked_bridge.py")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
+        let real = try XCTUnwrap(Self.realPath(file.path))
+        XCTAssertEqual(ManagedLocationHelperController.canonicalLaunchInputPath(file.path), real)
+        XCTAssertEqual(ManagedLocationHelperController.canonicalLaunchInputPath(link.path), real)
+        // A missing file keeps the earlier form; hashing it then fails as before.
+        let missing = root.appendingPathComponent("missing.py").path
+        XCTAssertEqual(ManagedLocationHelperController.canonicalLaunchInputPath(missing),
+                       URL(fileURLWithPath: missing).resolvingSymlinksInPath().standardizedFileURL.path)
+    }
+
+    private var paths: ManagedLocationHelperPaths {
+        ManagedLocationHelperPaths(baseDirectory: root.appendingPathComponent("helper", isDirectory: true))
+    }
+
+    private var python: URL { root.appendingPathComponent("python3") }
+    private var bridge: URL { root.appendingPathComponent("location_bridge.py") }
+
+    private func makeController() throws -> ManagedLocationHelperController {
+        try Data("python stand-in".utf8).write(to: python)
+        try Data("bridge stand-in".utf8).write(to: bridge)
+        return ManagedLocationHelperController(paths: paths, pythonPath: python.path, bridgePath: bridge.path)
+    }
+
+    /// The record `scripts/location_bridge.py` writes, naming a live stand-in process.
+    private func writeRecord(pythonPath: String, bridgePath: String) throws {
+        let token = try paths.prepare()
+        if sleeper == nil {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/sleep")
+            process.arguments = ["60"]
+            process.standardInput = FileHandle.nullDevice
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            try TestProcessWatchdog.run(process, seconds: 60, label: "adoption-path stand-in helper")
+            sleeper = process
+        }
+        func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+        let record: [String: Any] = [
+            "protocol_version": 1,
+            "helper_id": UUID().uuidString,
+            "pid": Int(try XCTUnwrap(sleeper).processIdentifier),
+            "socket_path": paths.socketURL.path,
+            "python_path": pythonPath,
+            "python_sha256": hex(try Data(contentsOf: URL(fileURLWithPath: pythonPath))),
+            "bridge_path": bridgePath,
+            "bridge_sha256": hex(try Data(contentsOf: URL(fileURLWithPath: bridgePath))),
+            "token_sha256": hex(Data(token.utf8)),
+            "active_sessions": [],
+            "recent_results": []
+        ]
+        try JSONSerialization.data(withJSONObject: record).write(to: paths.recordURL, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0o600)],
+                                              ofItemAtPath: paths.recordURL.path)
+    }
+
+    private func refreshError(_ controller: ManagedLocationHelperController) async -> Error? {
+        do {
+            _ = try await controller.refreshConnection()
+            return nil
+        } catch {
+            return error
+        }
+    }
+
+    private static func realPath(_ path: String) -> String? {
+        guard let resolved = realpath(path, nil) else { return nil }
+        defer { free(resolved) }
+        return String(cString: resolved)
     }
 }

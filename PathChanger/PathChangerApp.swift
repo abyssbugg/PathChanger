@@ -309,7 +309,7 @@ struct PathChangerApp: App {
 
             CommandMenu("Location") {
                 Button("Set Location...") {
-                    appState.showLocationInput = true
+                    appState.requestLocationSearchFocus()
                 }
                 .appShortcut(.setLocation)
                 .disabled(!appState.acceptsWindowShortcuts)
@@ -393,45 +393,6 @@ protocol LocationTerminationHandling: AnyObject {
 enum LocationQuitDialogText {
     static func messageKey(preservedLocationEndsAfterQuit: Bool) -> String {
         preservedLocationEndsAfterQuit ? "quit.location.message.endsAfterQuit" : "quit.location.message"
-    }
-}
-
-enum TunnelQuitStopResult: Equatable, Sendable {
-    case stopped
-    case failed(String)
-}
-
-/// Tunnel teardown used by the quit flow. `TunneldManager.shared` is the only
-/// production conformer; tests substitute a fake.
-@MainActor
-protocol TunnelQuitControlling: AnyObject {
-    /// Stops the tunnel and returns only after its process has exited.
-    func stopTunnelForQuit() async -> TunnelQuitStopResult
-    /// Keeps the tunnel running past app exit for a preserved location session.
-    func retainTunnelForPreservedLocation()
-    /// The close Stop Tunnel started for `deviceId`; true once the helper confirmed it.
-    func pendingHelperStop(for deviceId: String) -> Task<Bool, Never>?
-    /// An explicit user action (Reconnect, or a Move while Stop's latch is not set) lifts a previous Stop's block.
-    func resumeLocationCommands(for deviceId: String)
-    /// G5 H6/D5: one user Retry Disconnect for Stop's held connection; the outcome after it, or nil
-    /// when this controller has no Stop outcome to retry. Never clears Stop's latch.
-    func retryStopDisconnectForHeldLocation() async -> StopDisconnectStatus?
-    /// D6: what Stop's (or the last Retry's) disconnect established; nil when this controller has none.
-    var stopDisconnectOutcome: StopDisconnectStatus? { get }
-}
-
-extension TunnelQuitControlling {
-    func retryStopDisconnectForHeldLocation() async -> StopDisconnectStatus? { nil }
-    var stopDisconnectOutcome: StopDisconnectStatus? { nil }
-}
-
-extension TunneldManager {
-    var isStopDisconnectUnconfirmed: Bool { stopDisconnect?.isUnconfirmed ?? false }
-    var stopDisconnectOutcome: StopDisconnectStatus? { stopDisconnect }
-
-    func retryStopDisconnectForHeldLocation() async -> StopDisconnectStatus? {
-        await retryStopDisconnect()
-        return stopDisconnect
     }
 }
 
@@ -851,7 +812,17 @@ class AppState: ObservableObject, LocationTerminationHandling {
     @Published private(set) var lastJoystickHeadingDegrees: Double?
 
     // MARK: UI State
-    @Published var showLocationInput: Bool = false
+    /// AUDIT-18: Location › Set Location… (⌘L) asks the window to focus the location search. The
+    /// window observes this token and moves focus on every change; each request is a new value, so
+    /// a repeated ⌘L is seen. It replaces a flag the menu set and nothing read.
+    @Published private(set) var locationSearchFocusRequest: Int = 0
+
+    /// Asks the window to focus the location search, never behind the Settings panel.
+    func requestLocationSearchFocus() {
+        guard acceptsWindowShortcuts else { return }
+        locationSearchFocusRequest &+= 1
+    }
+
     /// The centred in-window Settings panel is shown (ContentView owns it). The joystick's
     /// arrow keys and the window's location and simulation shortcuts never act behind it
     /// (review 2026-11-04 round 2 issue 8).
@@ -1002,6 +973,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
     private var joystickStartTask: Task<Void, Never>?
     /// A Teleport or single Jump hop started by Move is still applying.
     private var isOneShotMoveInFlight = false
+    private var stopSimulationEpoch: UInt64 = 0  // a user Stop or quit during a wait wins (BL-004)
     /// A Move is waiting on a Developer Disk Image check or mount that was not cached.
     private var isPreparingDeviceForLocation = false
     /// A route or stop run is running (from Move until it ends). The Move button
@@ -1013,6 +985,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
     private var joystickDeliveryID: UUID?
     private let automaticRecoveryEnabled: Bool
     private var locationRecoveryTask: Task<Void, Never>?
+    private var lastLocationRecoveryResult: LocationSessionTransitionError?
     private var bridgeEventTask: Task<Void, Never>?
     private var persistentBridgeEventTask: Task<Void, Never>?
     private var tunnelReconnectTask: Task<Void, Never>?
@@ -1473,6 +1446,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
 
     /// Start the selected tunnel mode against the selected device, when available.
     func startSelectedTunnel() async {
+        guard !refusedWhileRuntimeChanges("Start Tunnel") else { return }
         // An explicit Start lifts a Stop's hold on automatic reconnect; a wait that is
         // already running keeps waiting (the phone may come back through this Start).
         liftAutomaticReconnectHoldByUser()
@@ -1530,6 +1504,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
     /// hold on automatic reconnect; whatever reapplies afterwards follows the automatic
     /// reconnect's own rules. A second click while one runs waits for it.
     func reconnectTunnel() async {
+        guard !refusedWhileRuntimeChanges("Reconnect") else { return }
         if let tunnelReconnectTask {
             await tunnelReconnectTask.value
             return
@@ -1854,10 +1829,12 @@ class AppState: ObservableObject, LocationTerminationHandling {
     /// as unconfirmed, never as an ended connection (review 2026-11-02-163337 issue 2).
     private func endUnheldLocationSession(_ session: LocationSessionIdentity) async -> UnheldClearOutcome {
         let deviceID = session.stableDeviceID
+        var startError: Error?
         if !managedLocationSessionSource.isHelperRunning {
             do {
                 try await managedLocationSessionSource.start()
             } catch {
+                startError = error
                 Logger.error(
                     "[Clear] No session on this Mac; starting or adopting the location helper failed: " +
                     LogRedaction.redactingDeviceIdentifiers(error.localizedDescription),
@@ -1866,6 +1843,10 @@ class AppState: ObservableObject, LocationTerminationHandling {
             }
         }
         guard managedLocationSessionSource.isHelperRunning else {
+            if let refusal = startError as? ManagedRuntimeChangeError,
+               managedLocationSessionSource.hasRecordedHeldSessions {
+                return .failed(refusal.message, status: "Unable to clear location. " + refusal.message)
+            }
             if managedLocationSessionSource.hasRecordedHeldSessions {
                 Logger.error(
                     "[Clear] No session on this Mac and the location helper, whose record lists a held session, " +
@@ -1970,14 +1951,9 @@ class AppState: ObservableObject, LocationTerminationHandling {
     // MARK: Simulation Control
 
     func startSimulation() async {
+        guard !refusedWhileRuntimeChanges("Move") else { return }
         guard canStartSimulation else {
-            let reason: String
-            switch moveBlockedByClear {
-            case .clearInProgress: reason = "a Clear is in progress"
-            case .clearUnresolved: reason = "the last Clear is unconfirmed"
-            case nil: reason = "the selected device is not ready"
-            }
-            Logger.info("[Move] Not started (\(activeMode)): \(reason)", category: .session)
+            Logger.info("[Move] Not started (\(activeMode)): \(moveNotStartedReason)", category: .session)
             return
         }
         // A one-shot Move (Teleport, one Jump hop) still applying: a second click raced
@@ -2053,10 +2029,10 @@ class AppState: ObservableObject, LocationTerminationHandling {
         case .teleport(let coordinate):
             // A one-shot Move replaces any engine still running (latest intent wins)
             // instead of racing it on the device.
-            if isMovementEngineRunning { await stopSimulation() }
-            isPaused = false
-            isOneShotMoveInFlight = true
+            isOneShotMoveInFlight = true  // a second Move during the wait is refused (BL-006)
             defer { isOneShotMoveInFlight = false }
+            guard await awaitUnwindingEngine(for: activeMode, endingRunningEngine: true) else { return }
+            isPaused = false
             await applyPlannedLocation(coordinate, mode: activeMode)
         case .route:
             // Only Two-Spot and Multi-Spot plan routes, and they run stop by stop above.
@@ -2617,6 +2593,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
     }
 
     func stopSimulation() async {
+        stopSimulationEpoch &+= 1
         simulationTask?.cancel()
         joystickTask?.cancel()
         // A joystick start still in flight must not apply its start point after Stop.
@@ -2822,17 +2799,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
         // finishing its last apply at the bridge: wait for it, so the new run never
         // overlaps it (the race the one-shot path hit). A cancelled run returns promptly:
         // pauses, countdowns and road fetches end on cancellation. A Clear meanwhile wins.
-        if let unwinding = unwindingEngineTask {
-            isAwaitingEngineUnwind = true
-            await unwinding.value
-            isAwaitingEngineUnwind = false
-            if unwindingEngineTask == unwinding { unwindingEngineTask = nil }
-            guard canBeginLocationOperation, activeMode == mode,
-                  !isMovementEngineRunning, stopRun == nil else {
-                Logger.info("[Move] Not started: a Clear, a mode change or another Move came first", category: .session)
-                return
-            }
-        }
+        guard await awaitUnwindingEngine(for: mode) else { return }
         let settings = stopTravelSettings(for: mode)
         // One path for Jump, Two-Spot and Multi-Spot (owner rule 2026-11-03): the Move
         // goes to the next stop not yet reached, from the held location. Stop, Pause, an
@@ -3363,9 +3330,11 @@ class AppState: ObservableObject, LocationTerminationHandling {
         isPaused = false
         isSimulating = false
         await locationBridge.setQueueStrategy(.latestWins)
-        guard locationClearTask == nil,
+        // The ended run's last apply finishes first; the checks after it read fresh state.
+        guard await awaitUnwindingEngine(for: .joystick),
+              locationClearTask == nil,
               operationGeneration == locationOperationGeneration else { return }
-
+        let start = targetLocation ?? currentLocation ?? start  // where the ended run left the phone (BL-007)
         guard await applyPlannedLocation(start, mode: .joystick) != nil,
               operationGeneration == locationOperationGeneration,
               engagementID == joystickEngagementID,
@@ -3628,6 +3597,11 @@ class AppState: ObservableObject, LocationTerminationHandling {
             Logger.info("[Recovery] Not started: Stop latch active", category: .session)
             return
         }
+        guard !ManagedRuntimeChangeGate.isChanging else {
+            Logger.info("[Recovery] Deferred: managed runtime change in progress", category: .session)
+            return
+        }
+        lastLocationRecoveryResult = nil
         let strategy = strategy ?? ReconnectionStrategy.default
         // The same Developer Disk Image gate as every Move (`applyPlannedLocation`): a
         // phone that rebooted while away has none mounted, and the reapply would then be
@@ -3656,6 +3630,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
                 prepareSession: prepareSession
             )
             self.locationRecoveryTask = nil
+            self.lastLocationRecoveryResult = result
             self.reportLocationRecoveryResult(result)
         }
     }
@@ -3670,6 +3645,12 @@ class AppState: ObservableObject, LocationTerminationHandling {
             // the location. Clear or Reapply location is the user's explicit next step.
             cancelAutomaticReconnect(reason: "previous connection close unconfirmed")
             lastError = Self.transportCloseUnconfirmedText
+            return
+        }
+        if result == .runtimeChanging {
+            armAutomaticReconnectIfEligible(afterFailedBurst: false)
+            statusMessage = isAwaitingAutomaticReconnect
+                ? Self.automaticReconnectWaitingText : ManagedRuntimeChangeGate.refusalMessage
             return
         }
         if result == .recoveryExhausted {
@@ -4078,34 +4059,21 @@ class AppState: ObservableObject, LocationTerminationHandling {
         }
         var failedBursts = initialFailures
         var lastBurstEnded = initialBurstEnd
+        var skipNextWake = false
+        var retriedWithoutRuntimeChange = false
         while !Task.isCancelled {
             if automaticReconnectBudgetExhausted() { return }
-            let wake = await automaticReconnectWaiter.wait(
-                timeout: cappedToAutomaticReconnectBudget(
-                    AutoReconnectSchedule.fallbackDelay(afterFailedBursts: failedBursts)
-                ),
-                sleeper: automaticReconnect.sleeper
-            )
-            guard wake != .cancelled, !Task.isCancelled else { return }
-            // P0-4: a wait the budget cut short ends here, before any spacing wait.
-            if automaticReconnectBudgetExhausted() { return }
-            // The spacing between bursts holds unless the tunnel is live again, the
-            // strongest sign the phone is back (other signals stay pending meanwhile).
-            if wake != .tunnelLive, let lastBurstEnded {
-                let earliest = lastBurstEnded.addingTimeInterval(
-                    AutoReconnectSchedule.spacing(afterFailedBursts: failedBursts)
-                )
-                let remaining = earliest.timeIntervalSince(automaticReconnect.now())
-                if remaining > 0 {
-                    let spacingEnd = await automaticReconnectWaiter.wait(
-                        timeout: cappedToAutomaticReconnectBudget(remaining),
-                        sleeper: automaticReconnect.sleeper,
-                        endingOn: [.tunnelLive]
-                    )
-                    guard spacingEnd != .cancelled else { return }
-                }
+            let wake: AutoReconnectWaiter.Wake
+            if skipNextWake {
+                skipNextWake = false
+                wake = .reachable
+            } else {
+                guard let next = await waitForAutomaticReconnectWake(
+                    failedBursts: failedBursts, lastBurstEnded: lastBurstEnded
+                ) else { return }
+                wake = next
             }
-            guard !Task.isCancelled else { return }
+            guard await ManagedRuntimeChangeGate.waitUntilUnchanged(sleeper: automaticReconnect.sleeper, budgetEnded: automaticReconnectBudgetExhausted, cappedToBudget: cappedToAutomaticReconnectBudget) else { return }
             if automaticReconnectBudgetExhausted() { return }
             let decision = automaticReconnectDecision()
             guard case .wait(let current) = decision, current == deviceID else {
@@ -4122,33 +4090,19 @@ class AppState: ObservableObject, LocationTerminationHandling {
                 return
             }
 
-            Logger.info(
-                "[AutoReconnect] \(wake.logText); reconnecting (burst \(failedBursts + 1))",
-                category: .session
-            )
-            automaticReconnectWaiter.discardPendingSignal()
-            automaticReconnectBudget?.recordBurst()
-            if locationRecoveryTask == nil {
-                startLocationRecovery(strategy: automaticReconnect.burstStrategy, establishSession: establishRecoverySession)
-            }
-            guard let burst = locationRecoveryTask else {
-                Logger.info("[AutoReconnect] Stopped waiting: no burst could start", category: .session)
+            switch await runOneAutomaticReconnectBurst(wake: wake, failedBursts: failedBursts) {
+            case .reconnected, .stopped:
                 return
+            case .deferredByRuntimeChange:
+                let canSkip = ManagedRuntimeChangeGate.isChanging || !retriedWithoutRuntimeChange
+                retriedWithoutRuntimeChange = !ManagedRuntimeChangeGate.isChanging
+                skipNextWake = canSkip
+            case .failed:
+                retriedWithoutRuntimeChange = false
+                automaticReconnectBudget?.recordBurst()
+                lastBurstEnded = automaticReconnect.now()
+                failedBursts += 1
             }
-            await withTaskCancellationHandler {
-                await burst.value
-            } onCancel: {
-                burst.cancel()
-            }
-            guard !Task.isCancelled else { return }
-            if locationSessionCoordinator.state.application.isActive {
-                Logger.info("[AutoReconnect] Reconnected; the held location is applied again", category: .session)
-                statusMessage = L10n.text("status.reconnected", "Reconnected — the location is applied again")
-                automaticReconnectBudget = nil
-                return
-            }
-            lastBurstEnded = automaticReconnect.now()
-            failedBursts += 1
         }
     }
 
@@ -4235,6 +4189,31 @@ class AppState: ObservableObject, LocationTerminationHandling {
     }
 }
 
+extension AppState {
+    /// Waits for the engine task last ended (Stop, an edit, a mode change) to unwind: its
+    /// last apply may still be at the bridge, and a new Move must never overlap it on the
+    /// device (AUDIT-04: Teleport and the joystick start used to race it). A cancelled run
+    /// returns promptly. False when a Clear, a mode change or another Move came first.
+    /// `endingRunningEngine` first ends an engine still running (a one-shot Move's latest
+    /// intent wins instead of racing it).
+    private func awaitUnwindingEngine(for mode: AppMode, endingRunningEngine: Bool = false) async -> Bool {
+        if endingRunningEngine, isMovementEngineRunning { await stopSimulation() }
+        guard let unwinding = unwindingEngineTask else { return true }
+        let generation = locationOperationGeneration, stopEpoch = stopSimulationEpoch, modeEpoch = simulation.modeChangeEpoch
+        isAwaitingEngineUnwind = true
+        await unwinding.value
+        isAwaitingEngineUnwind = false
+        if unwindingEngineTask == unwinding { unwindingEngineTask = nil }
+        guard canBeginLocationOperation, activeMode == mode, generation == locationOperationGeneration,
+              stopEpoch == stopSimulationEpoch, modeEpoch == simulation.modeChangeEpoch,
+              !isMovementEngineRunning, stopRun == nil else {
+            Logger.info("[Move] Not started: a Clear, a mode change or another Move came first", category: .session)
+            return false
+        }
+        return true
+    }
+}
+
 /// Resumes a continuation with the first value only.
 @MainActor
 private final class ResumeOnce {
@@ -4250,35 +4229,62 @@ private final class ResumeOnce {
     }
 }
 
+extension AppState {
+    /// Why `canStartSimulation` refused a Move, for the log.
+    private var moveNotStartedReason: String {
+        switch moveBlockedByClear {
+        case .clearInProgress: return "a Clear is in progress"
+        case .clearUnresolved: return "the last Clear is unconfirmed"
+        case nil: return "the selected device is not ready"
+        }
+    }
+
+    private enum AutomaticReconnectBurstOutcome { case reconnected, failed, deferredByRuntimeChange, stopped }
+
+    private func waitForAutomaticReconnectWake(failedBursts: Int, lastBurstEnded: Date?) async -> AutoReconnectWaiter.Wake? {
+        let timeout = cappedToAutomaticReconnectBudget(AutoReconnectSchedule.fallbackDelay(afterFailedBursts: failedBursts))
+        let wake = await automaticReconnectWaiter.wait(timeout: timeout, sleeper: automaticReconnect.sleeper)
+        guard wake != .cancelled, !Task.isCancelled, !automaticReconnectBudgetExhausted() else { return nil }
+        if wake != .tunnelLive, let lastBurstEnded {
+            let earliest = lastBurstEnded.addingTimeInterval(AutoReconnectSchedule.spacing(afterFailedBursts: failedBursts))
+            let remaining = earliest.timeIntervalSince(automaticReconnect.now())
+            if remaining > 0 {
+                let end = await automaticReconnectWaiter.wait(
+                    timeout: cappedToAutomaticReconnectBudget(remaining), sleeper: automaticReconnect.sleeper, endingOn: [.tunnelLive]
+                )
+                guard end != .cancelled else { return nil }
+            }
+        }
+        return wake
+    }
+
+    private func runOneAutomaticReconnectBurst(wake: AutoReconnectWaiter.Wake, failedBursts: Int) async -> AutomaticReconnectBurstOutcome {
+        Logger.info("[AutoReconnect] \(wake.logText); reconnecting (burst \(failedBursts + 1))", category: .session)
+        automaticReconnectWaiter.discardPendingSignal()
+        if locationRecoveryTask == nil {
+            startLocationRecovery(strategy: automaticReconnect.burstStrategy, establishSession: establishRecoverySession)
+        }
+        guard let burst = locationRecoveryTask else {
+            if ManagedRuntimeChangeGate.isChanging { return .deferredByRuntimeChange }
+            Logger.info("[AutoReconnect] Stopped waiting: no burst could start", category: .session)
+            return .stopped
+        }
+        await withTaskCancellationHandler { await burst.value } onCancel: { burst.cancel() }
+        guard !Task.isCancelled else { return .stopped }
+        if locationSessionCoordinator.state.application.isActive {
+            Logger.info("[AutoReconnect] Reconnected; the held location is applied again", category: .session)
+            statusMessage = L10n.text("status.reconnected", "Reconnected — the location is applied again")
+            automaticReconnectBudget = nil
+            return .reconnected
+        }
+        return lastLocationRecoveryResult == .runtimeChanging ? .deferredByRuntimeChange : .failed
+    }
+}
+
 // MARK: - Connection Status
 
 /// A Clear that keeps Move blocked: one still running, or one PathChanger could not confirm.
 enum LocationClearBlock: Equatable {
     case clearInProgress
     case clearUnresolved
-}
-
-enum ConnectionStatus {
-    case disconnected
-    case connecting
-    case connected
-    case error
-
-    var color: Color {
-        switch self {
-        case .disconnected: return .gray
-        case .connecting: return .yellow
-        case .connected: return .green
-        case .error: return .red
-        }
-    }
-
-    var text: String {
-        switch self {
-        case .disconnected: return "Disconnected"
-        case .connecting: return "Connecting..."
-        case .connected: return "Connected"
-        case .error: return "Error"
-        }
-    }
 }

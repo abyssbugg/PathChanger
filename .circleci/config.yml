@@ -17,6 +17,8 @@ executors:
       TEST_RUNNER_PATHCHANGER_RUN_DEVICE_TESTS: "0"
       TEST_RUNNER_PATHCHANGER_RUN_PRIVILEGED_TESTS: "0"
       TEST_RUNNER_PATHCHANGER_MANAGED_RUNTIME_PRESENT: "0"
+      # The MapKit attribution test fails (never skips) here when the Legal link is missing.
+      TEST_RUNNER_PATHCHANGER_REQUIRE_MAPKIT_ATTRIBUTION: "1"
 
 commands:
   restore-spm:
