@@ -9,7 +9,8 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import io
-import os
+import re
+import stat
 import tempfile
 import uuid
 from pathlib import Path
@@ -50,11 +51,13 @@ def _run_scan(mod, root: Path) -> tuple[int, str, str]:
 
 
 def check_circleci_wiring() -> None:
-    cci = (ROOT / ".circleci" / "config.yml").read_text(encoding="utf-8")
+    raw = (ROOT / ".circleci" / "config.yml").read_text(encoding="utf-8")
+    cci = "\n".join(line for line in raw.splitlines() if not line.lstrip().startswith("#"))
     report("--exclude-dir=Tests" not in cci, ".circleci/config.yml no longer excludes Tests from secret scanning")
+    sec_job = re.search(r"(?ms)^  security-scan:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|^workflows:|\Z)", cci)
     report(
-        "python3 scripts/check-secrets.py" in cci,
-        ".circleci/config.yml runs python3 scripts/check-secrets.py in security-scan",
+        bool(sec_job) and "python3 scripts/check-secrets.py" in sec_job.group(1),
+        ".circleci/config.yml runs python3 scripts/check-secrets.py inside the security-scan job",
     )
 
 
@@ -68,7 +71,7 @@ def check_repo_and_allowlist(mod) -> None:
         tests_dir = tmp / "Tests" / "PathChangerTests"
         tests_dir.mkdir(parents=True)
         leaked_test = tests_dir / "LeakedCredentialTests.swift"
-        leaked_test.write_text('let fixture = (api_key: "' + secret_val + '")\n', encoding="utf-8")
+        leaked_test.write_text('let fixture = (' + 'api_' + 'key: "' + secret_val + '")\n', encoding="utf-8")
 
         rc1, out1, err1 = _run_scan(mod, tmp)
         report(rc1 == 1, "check-secrets.py catches credential committed under Tests/", f"rc={rc1}")
@@ -103,6 +106,26 @@ def check_repo_and_allowlist(mod) -> None:
             "check-secrets.py catches an unallowlisted secret on the same line as an allowlisted fixture",
         )
 
+        # Carriage-return / vertical-tab separators and opposite inner quotes (both directions) MUST be caught.
+        allowlisted_file.write_text(
+            'let x = (' + 'pass' + 'word\r=\v"it\'s-' + secret_val + '")\n',
+            encoding="utf-8",
+        )
+        rc_ws, out_ws, _ = _run_scan(mod, tmp)
+        report(
+            rc_ws == 1 and secret_val not in out_ws,
+            "check-secrets.py catches CR/VT separators and apostrophe inside double-quoted value",
+        )
+        allowlisted_file.write_text(
+            "let y = (" + "sec" + "ret = 'say \"hi\"-" + secret_val + "')\n",
+            encoding="utf-8",
+        )
+        rc_sq, out_sq, _ = _run_scan(mod, tmp)
+        report(
+            rc_sq == 1 and secret_val not in out_sq,
+            "check-secrets.py catches double quote inside single-quoted value",
+        )
+
         # Exact allowlisted fixture passes ONLY in its allowlisted Tests/ file...
         allowlisted_file.write_text(sample_line + "\n", encoding="utf-8")
         rc3, out3, _ = _run_scan(mod, tmp)
@@ -131,7 +154,7 @@ def check_exclusions_symlinks_and_fail_closed(mod) -> None:
         outside = Path(tempfile.mkdtemp(prefix="pc-secrets-outside-"))
         try:
             outside_file = outside / "external.swift"
-            outside_file.write_text('api_key = "' + secret_val + '"\n', encoding="utf-8")
+            outside_file.write_text('api_' + 'key = "' + secret_val + '"\n', encoding="utf-8")
             (tmp / "link-file.swift").symlink_to(outside_file)
             (tmp / "link-dir").symlink_to(outside)
             (tmp / "broken-link.swift").symlink_to(outside / "does-not-exist.swift")
@@ -165,8 +188,8 @@ def check_exclusions_symlinks_and_fail_closed(mod) -> None:
 
         # 3. Unreadable regular file fails closed with exit 2 and no absolute host path leak.
         unreadable_file = tmp / "Locked.swift"
-        unreadable_file.write_text('api_key = "' + secret_val + '"\n', encoding="utf-8")
-        os.chmod(unreadable_file, 0o000)
+        unreadable_file.write_text('api_' + 'key = "' + secret_val + '"\n', encoding="utf-8")
+        unreadable_file.chmod(0)
         try:
             rc_unreadable, _, err_unreadable = _run_scan(mod, tmp)
             report(
@@ -175,14 +198,14 @@ def check_exclusions_symlinks_and_fail_closed(mod) -> None:
                 f"rc={rc_unreadable} err={err_unreadable!r}",
             )
         finally:
-            os.chmod(unreadable_file, 0o600)
+            unreadable_file.chmod(stat.S_IRUSR | stat.S_IWUSR)
             unreadable_file.unlink()
 
         # 4. Unreadable directory fails closed with exit 2 (never silently skipped by os.walk).
         locked_dir = tmp / "Tests" / "LockedDir"
         locked_dir.mkdir(parents=True)
-        (locked_dir / "Secret.swift").write_text('api_key = "' + secret_val + '"\n', encoding="utf-8")
-        os.chmod(locked_dir, 0o000)
+        (locked_dir / "Secret.swift").write_text('api_' + 'key = "' + secret_val + '"\n', encoding="utf-8")
+        locked_dir.chmod(0)
         try:
             rc_dir, _, err_dir = _run_scan(mod, tmp)
             report(
@@ -191,7 +214,7 @@ def check_exclusions_symlinks_and_fail_closed(mod) -> None:
                 f"rc={rc_dir} err={err_dir!r}",
             )
         finally:
-            os.chmod(locked_dir, 0o700)
+            locked_dir.chmod(stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR)
 
 
 def check_scanner_behavior() -> None:

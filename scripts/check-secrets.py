@@ -33,9 +33,11 @@ INCLUDED_SUFFIXES = frozenset({
 })
 EXCLUDED_DIRS = frozenset({".git", ".build"})
 
-# Exact parity with the previous CircleCI security-scan regex, capturing kind and value.
+# Exact parity (and superset for opposite inner quotes) with the previous CircleCI
+# security-scan regex, including horizontal/non-newline whitespace (\r, \f, \v).
 SECRET_RE = re.compile(
-    r"(api[_-]?key|secret|password|token)[ \t]*[:=][ \t]*(['\"])([^'\"]+)\2"
+    r"(api[_-]?key|secret|password|token)[ \t\r\f\v]*[:=][ \t\r\f\v]*"
+    r"(?:'([^'\n]+)'|\"([^\"\n]+)\"|['\"]([^'\"\n]+)['\"])"
 )
 
 # Narrow per-file allowlist restricted strictly to synthetic fixtures under Tests/.
@@ -72,17 +74,22 @@ def _relative_label(raw_path: str | None, root_resolved: Path) -> str:
 
 
 def _scan_file(file_path: Path, rel_posix: str) -> tuple[list[tuple[str, int]], str | None]:
+    hits: list[tuple[str, int]] = []
     try:
-        content = file_path.read_text(encoding="utf-8", errors="surrogateescape")
+        # Stream line by line with newline="\n" so large files never exhaust memory
+        # and embedded \r/\f/\v characters cannot split a secret assignment across lines.
+        with file_path.open("r", encoding="utf-8", errors="surrogateescape", newline="\n") as handle:
+            for lineno, line in enumerate(handle, start=1):
+                for match in SECRET_RE.finditer(line):
+                    kind = match.group(1)
+                    value = match.group(2) if match.group(2) is not None else (
+                        match.group(3) if match.group(3) is not None else match.group(4)
+                    )
+                    if not is_allowlisted_test_fixture(rel_posix, kind, value):
+                        hits.append((rel_posix, lineno))
+                        break
     except OSError as exc:
         return [], f"{rel_posix}: {type(exc).__name__}"
-    hits: list[tuple[str, int]] = []
-    for lineno, line in enumerate(content.splitlines(), start=1):
-        for match in SECRET_RE.finditer(line):
-            kind, value = match.group(1), match.group(3)
-            if not is_allowlisted_test_fixture(rel_posix, kind, value):
-                hits.append((rel_posix, lineno))
-                break
     return hits, None
 
 
