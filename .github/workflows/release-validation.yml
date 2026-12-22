@@ -132,13 +132,14 @@ jobs:
       run: |
         set -euo pipefail
         KEYCHAIN_PATH="$RUNNER_TEMP/pathchanger-signing.keychain-db"
-        CERTIFICATE_PATH="$RUNNER_TEMP/developer-id-application.p12"
-        trap 'rm -f "$CERTIFICATE_PATH"' EXIT
 
         # F-04: randomly generated per-run keychain password (was the
         # predictable run_id-run_attempt pair).
-        # AUDIT-05: create the decoded .p12 and temporary keychain 0600 atomically.
+        # AUDIT-05: create the decoded .p12 exclusively via mktemp under umask 077
+        # so reused runners cannot leave a stale permissive file or symlink.
         umask 077
+        CERTIFICATE_PATH="$(mktemp "$RUNNER_TEMP/developer-id-application.p12.XXXXXX")"
+        trap 'rm -f "$CERTIFICATE_PATH"' EXIT
         KEYCHAIN_PASSWORD="$(openssl rand -hex 16)"
 
         printf "%s" "$MACOS_CERTIFICATE_P12_BASE64" | base64 --decode > "$CERTIFICATE_PATH"
@@ -252,13 +253,17 @@ jobs:
         DMG_PATH="build/PathChanger-${VERSION}.dmg"
         NOTARY_PROFILE="pathchanger-notary"
 
-        # AUDIT-05: store credentials into the temporary signing keychain over a private
-        # PTY so the app-specific password never appears in process argv (`ps`).
-        python3 scripts/store-notary-credentials.py \
+        # AUDIT-05: pipe the app-specific password via builtin printf into stdin with
+        # env -u so the secret never appears in argv (`ps`) or the helper's environment,
+        # then unset it immediately before notarytool submit / stapler run.
+        printf '%s\n' "$APPLE_APP_SPECIFIC_PASSWORD" | \
+          env -u APPLE_APP_SPECIFIC_PASSWORD python3 scripts/store-notary-credentials.py \
+          --password-stdin \
           --profile "$NOTARY_PROFILE" \
           --apple-id "$APPLE_ID" \
           --team-id "$APPLE_TEAM_ID" \
           --keychain "$SIGNING_KEYCHAIN_PATH"
+        unset APPLE_APP_SPECIFIC_PASSWORD
 
         xcrun notarytool submit "$DMG_PATH" \
           --keychain "$SIGNING_KEYCHAIN_PATH" \

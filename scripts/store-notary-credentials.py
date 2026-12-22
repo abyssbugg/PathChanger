@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Store Apple notarytool credentials into a keychain profile without passing the password on argv.
 
-Reads APPLE_APP_SPECIFIC_PASSWORD from the environment and feeds it to
-`xcrun notarytool store-credentials` over a private controlling PTY (new session
-via `os.setsid()` + `TIOCSCTTY`, echo disabled) so macOS `getpass(3)` reads from
-our PTY rather than any parent `/dev/tty`, and the credential never appears in
+Reads the app-specific password either from stdin (`--password-stdin`, preferred so
+the secret is never present in this helper's process environment) or from
+`APPLE_APP_SPECIFIC_PASSWORD` (popped immediately from `os.environ`), and feeds it to
+`/usr/bin/xcrun notarytool store-credentials` over a private controlling PTY (new
+session via `os.setsid()` + `TIOCSCTTY`, echo disabled) so macOS `getpass(3)` reads
+from our PTY rather than any parent `/dev/tty`, and the credential never appears in
 process listings (`ps`) or CI logs.
 """
 
@@ -17,13 +19,16 @@ import os
 import pty
 import re
 import select
-import subprocess
+# Invokes hardcoded /usr/bin/xcrun with shell=False.
+import subprocess  # nosec B404
 import sys
 import termios
 import time
+from typing import Callable, TextIO
 
 ENV_VAR = "APPLE_APP_SPECIFIC_PASSWORD"
 PROMPT_RE = re.compile(r"password[^:\r\n]*:\s*$", re.IGNORECASE)
+MAX_PROMPT_WINDOW = 4096
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -33,9 +38,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--team-id", required=True, help="Apple Developer Team ID")
     parser.add_argument("--keychain", required=True, help="Path to unlocked temporary keychain")
     parser.add_argument("--timeout", type=float, default=120.0, help="Seconds to wait before failing closed")
-    # Test seam: override the executable and optional leading args (default: xcrun notarytool store-credentials).
-    parser.add_argument("--command", default="xcrun", help=argparse.SUPPRESS)
-    parser.add_argument("--command-arg", action="append", default=None, help=argparse.SUPPRESS)
+    parser.add_argument(
+        "--password-stdin",
+        action="store_true",
+        help="Read the single-line app-specific password from stdin instead of the environment",
+    )
     return parser.parse_args(argv)
 
 
@@ -67,36 +74,79 @@ def _flush_sanitized(pending: str, secret: str, final: bool = False) -> str:
     return sanitized
 
 
-def run_store_credentials(args: argparse.Namespace) -> int:
-    password = os.environ.get(ENV_VAR, "")
-    if not password or "\n" in password or "\r" in password:
-        print(f"ERROR: {ENV_VAR} must be set to a single-line non-empty value", file=sys.stderr)
-        return 1
+def _read_password(password_stdin: bool, stdin_stream: TextIO | None) -> str:
+    # Always pop the environment secret immediately so it does not linger in this process's env.
+    env_secret = os.environ.pop(ENV_VAR, "")
+    if password_stdin:
+        stream = sys.stdin if stdin_stream is None else stdin_stream
+        raw = stream.read()
+        if raw.endswith("\r\n"):
+            return raw[:-2]
+        if raw.endswith("\n"):
+            return raw[:-1]
+        return raw
+    return env_secret
 
-    if args.command_arg is not None:
-        cmd = [args.command, *args.command_arg]
-    else:
-        cmd = [args.command, "notarytool", "store-credentials"]
-    cmd.extend([
-        args.profile,
-        "--apple-id", args.apple_id,
-        "--team-id", args.team_id,
-        "--keychain", args.keychain,
-    ])
+
+def run_store_credentials(
+    args: argparse.Namespace,
+    *,
+    stdin_stream: TextIO | None = None,
+    _popen: Callable[..., subprocess.Popen] | None = None,
+) -> int:
+    password = _read_password(args.password_stdin, stdin_stream)
+    if not password or "\n" in password or "\r" in password:
+        source = "stdin (--password-stdin)" if args.password_stdin else ENV_VAR
+        print(f"ERROR: {source} must provide a single-line non-empty value", file=sys.stderr)
+        return 1
 
     child_env = {k: v for k, v in os.environ.items() if k != ENV_VAR}
     master_fd, slave_fd = pty.openpty()
     try:
         _disable_pty_echo(slave_fd)
-        proc = subprocess.Popen(
-            cmd,
-            stdin=slave_fd,
-            stdout=slave_fd,
-            stderr=slave_fd,
-            env=child_env,
-            preexec_fn=_attach_controlling_tty,
-            close_fds=True,
-        )
+        if _popen is None:
+            # Hardcoded /usr/bin/xcrun executable, shell=False.
+            proc = subprocess.Popen(  # nosec B603
+                [
+                    "/usr/bin/xcrun",
+                    "notarytool",
+                    "store-credentials",
+                    args.profile,
+                    "--apple-id",
+                    args.apple_id,
+                    "--team-id",
+                    args.team_id,
+                    "--keychain",
+                    args.keychain,
+                ],
+                stdin=slave_fd,
+                stdout=slave_fd,
+                stderr=slave_fd,
+                env=child_env,
+                preexec_fn=_attach_controlling_tty,
+                close_fds=True,
+            )
+        else:
+            proc = _popen(
+                [
+                    "/usr/bin/xcrun",
+                    "notarytool",
+                    "store-credentials",
+                    args.profile,
+                    "--apple-id",
+                    args.apple_id,
+                    "--team-id",
+                    args.team_id,
+                    "--keychain",
+                    args.keychain,
+                ],
+                stdin=slave_fd,
+                stdout=slave_fd,
+                stderr=slave_fd,
+                env=child_env,
+                preexec_fn=_attach_controlling_tty,
+                close_fds=True,
+            )
     except Exception:
         os.close(master_fd)
         os.close(slave_fd)
@@ -125,11 +175,13 @@ def run_store_credentials(args: argparse.Namespace) -> int:
                 if not chunk:
                     break
                 text = chunk.decode("utf-8", errors="replace")
-                collected += text
                 out_buffer = _flush_sanitized(out_buffer + text, password, final=False)
-                if not sent_password and PROMPT_RE.search(collected):
-                    os.write(master_fd, (password + "\n").encode("utf-8"))
-                    sent_password = True
+                if not sent_password:
+                    collected = (collected + text)[-MAX_PROMPT_WINDOW:]
+                    if PROMPT_RE.search(collected):
+                        os.write(master_fd, (password + "\n").encode("utf-8"))
+                        sent_password = True
+                        collected = ""
             elif proc.poll() is not None:
                 break
         return proc.wait(timeout=5)
