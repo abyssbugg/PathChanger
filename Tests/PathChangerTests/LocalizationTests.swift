@@ -563,13 +563,26 @@ final class Audit18ForgetPauseAndSingletonGuardTests: XCTestCase {
             contentsOf: repoRoot.appendingPathComponent("PathChanger/UI/OrganicSettingsSheet.swift"),
             encoding: .utf8
         )
+        guard let forgetStart = sheet.range(of: "let forgetBlocked = ForgetDeviceAvailability.disabledReason("),
+              let forgetEnd = sheet.range(of: ".help(forgetBlocked", range: forgetStart.upperBound..<sheet.endIndex) else {
+            return XCTFail("Could not locate Forget button block in OrganicSettingsSheet.swift")
+        }
+        let forgetBlock = String(sheet[forgetStart.lowerBound..<forgetEnd.upperBound])
         XCTAssertTrue(
-            sheet.contains("appState.forgetSelectedDevice()"),
+            forgetBlock.contains("applicationInFlight: appState.isLocationApplicationInFlight"),
+            "Forget availability check must pass appState.isLocationApplicationInFlight"
+        )
+        XCTAssertTrue(
+            forgetBlock.contains("Button(\"Forget\") { appState.forgetSelectedDevice() }"),
             "Settings Forget button must call appState.forgetSelectedDevice() instead of only nil-ing selectedDevice"
         )
         XCTAssertTrue(
-            sheet.contains("appState.isLocationApplicationInFlight"),
-            "Settings Forget button must stay disabled while a location application is in flight"
+            forgetBlock.contains(".disabled(appState.selectedDevice == nil || forgetBlocked != nil)"),
+            "Settings Forget button must be disabled whenever forgetBlocked is non-nil"
+        )
+        XCTAssertEqual(
+            ForgetDeviceAvailability.disabledReason(applicationInFlight: true, locationHeld: false, tunnelBusy: false),
+            "Wait for the location update to finish before forgetting this iPhone"
         )
     }
 
