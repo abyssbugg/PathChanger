@@ -126,17 +126,7 @@ jobs:
       - checkout
       - run:
           name: Check for Secrets
-          command: |
-            set -euo pipefail
-            set +e
-            grep -rlE "(api[_-]?key|secret|password|token)[[:space:]]*[:=][[:space:]]*['\"][^'\"]+['\"]" \
-              --include="*.swift" --include="*.json" --include="*.plist" --include="*.py" --include="*.sh" \
-              --include="*.yml" --include="*.yaml" --include="*.entitlements" \
-              --exclude-dir=.git --exclude-dir=.build --exclude-dir=Tests .
-            GREP_RC=$?
-            set -e
-            if [ "$GREP_RC" -eq 0 ]; then echo "Potential secrets detected in the files listed above (values not printed)"; exit 1; fi
-            if [ "$GREP_RC" -gt 1 ]; then echo "Secret scan grep failed (rc=$GREP_RC)" >&2; exit 1; fi
+          command: python3 scripts/check-secrets.py
       - run:
           name: Check for Sensitive Data
           command: python3 scripts/check-sensitive-data.py
