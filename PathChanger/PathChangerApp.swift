@@ -211,44 +211,6 @@ struct LocationStatusPresentation: Equatable {
     }
 }
 
-/// How the map marks the location (PRODUCT_REQUIREMENTS 5.2): spoofed when the device
-/// holds it (a current applied receipt), uncertain when it was applied but the session
-/// that holds it is lost or not confirmed, staged when it is only planned and nothing was
-/// sent, such as the last spot a Clear left behind.
-struct LocationMarker: Equatable {
-    enum Style: Equatable {
-        case spoofed
-        case uncertain
-        case staged
-    }
-
-    let coordinate: LocationCoordinate
-    let style: Style
-
-    var accessibilityLabel: String {
-        switch style {
-        case .spoofed: return "Spoofed location"
-        case .uncertain: return "Location uncertain"
-        case .staged: return "Staged location"
-        }
-    }
-
-    /// The applied point when there is one; else the last acknowledged point the phone may
-    /// still hold (uncertain); else the start a Clear staged (where the next Move leaves
-    /// from, also once a Two-Spot destination is picked); else the selected point. Nil when
-    /// there is nothing to mark.
-    static func resolve(
-        applied: LocationCoordinate?,
-        uncertain: LocationCoordinate? = nil,
-        stagedStart: LocationCoordinate?,
-        desired: LocationCoordinate?
-    ) -> LocationMarker? {
-        if let applied { return LocationMarker(coordinate: applied, style: .spoofed) }
-        if let uncertain { return LocationMarker(coordinate: uncertain, style: .uncertain) }
-        return (stagedStart ?? desired).map { LocationMarker(coordinate: $0, style: .staged) }
-    }
-}
-
 @main
 struct PathChangerApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
@@ -361,39 +323,6 @@ struct PathChangerApp: App {
         }
     }
 
-}
-
-// MARK: - Quit Policy
-
-enum LocationQuitChoice: Equatable, Sendable {
-    case clearAndQuit
-    case preserveAndQuit
-    case cancel
-}
-
-enum LocationQuitPreparationResult: Equatable, Sendable {
-    case terminate
-    case cancel
-    case failed(String)
-    /// Fix A: Clear and Quit's Clear was not sent (no connection); the phone may keep the spoofed location.
-    case clearNotSent(String)
-}
-
-@MainActor
-protocol LocationTerminationHandling: AnyObject {
-    var requiresLocationQuitDecision: Bool { get }
-    /// The held location rides a connection that ends shortly after PathChanger quits, so
-    /// Preserve and Quit cannot keep it (the Quit dialog says so).
-    var preservedLocationEndsAfterQuit: Bool { get }
-    func prepareForQuitWithoutLocation() async -> LocationQuitPreparationResult
-    func prepareForQuit(_ choice: LocationQuitChoice) async -> LocationQuitPreparationResult
-}
-
-/// The Quit dialog's message for a held location.
-enum LocationQuitDialogText {
-    static func messageKey(preservedLocationEndsAfterQuit: Bool) -> String {
-        preservedLocationEndsAfterQuit ? "quit.location.message.endsAfterQuit" : "quit.location.message"
-    }
 }
 
 // MARK: - App State
@@ -989,6 +918,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
     private var bridgeEventTask: Task<Void, Never>?
     private var persistentBridgeEventTask: Task<Void, Never>?
     private var tunnelReconnectTask: Task<Void, Never>?
+    private var deviceSelectionTask: Task<Void, Never>?
     /// Automatic reconnect (PRODUCT_REQUIREMENTS §7.3): waits for a lost phone and runs
     /// one bounded recovery burst when it is visible again (or on a slow fallback timer).
     private let automaticReconnect: AutomaticReconnectEnvironment
@@ -1218,50 +1148,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
             .store(in: &cancellables)
 
         device.onDeviceSelected = { [weak self] selected in
-            guard let self else { return }
-            self.stopTunnelReconnectIfAnotherPhoneIsSelected(selected)
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                if await self.restorePublishedManagedLocationSession(for: selected) {
-                    return
-                }
-                // The selection may have moved on during the restore probe: only the
-                // phone still selected may publish a ready session.
-                guard self.selectedDevice?.id == selected.id else { return }
-
-                let transport: LocationTransport = selected.connectionType == .usb ? .usb : .wifi
-                let endpointClass: LocationEndpointClass = .unresolved
-                if case .ready(let current) = self.locationSessionCoordinator.state.connection {
-                    if current.stableDeviceID == selected.id,
-                       current.transport == transport {
-                        return
-                    }
-
-                    switch self.locationSessionCoordinator.state.application {
-                    case .applying, .active, .clearing:
-                        let reason = current.stableDeviceID == selected.id
-                            ? "Device transport changed during an active location operation"
-                            : "Selected device changed during an active location operation"
-                        self.locationSessionCoordinator.connectionLost(reason: reason)
-                        return
-                    case .idle, .uncertain, .lost, .failed:
-                        break
-                    }
-                }
-
-                let generation: UInt64
-                if case .ready(let current) = self.locationSessionCoordinator.state.connection {
-                    generation = current.generation &+ 1
-                } else {
-                    generation = (self.locationSessionCoordinator.state.lastAcknowledgedReceipt?.sessionGeneration ?? 0) &+ 1
-                }
-                self.locationSessionCoordinator.connectionReady(LocationSessionIdentity(
-                    stableDeviceID: selected.id,
-                    transport: transport,
-                    endpointClass: endpointClass,
-                    generation: generation
-                ))
-            }
+            self?.handleDeviceSelected(selected)
         }
 
 #if DEBUG
@@ -2310,6 +2197,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
         // helper's connection still carries.
         let transport: LocationTransport = device.connectionType == .usb ? .usb : .wifi
         let status = await managedLocationSessionSource.deviceConnectionStatus(device.id, transport: transport)
+        guard !Task.isCancelled else { return false }
         guard status == .connected else {
             Logger.info("[AppState] Not restoring a recorded location: \(status)", category: .device)
             // P0-5: shown Uncertain, unless this session started its own operation or a
@@ -3402,19 +3290,33 @@ class AppState: ObservableObject, LocationTerminationHandling {
     }
 
     func disengageJoystick() {
-        // A start still in flight applies its start point but does not engage.
+        // Cancel any in-flight start so it never engages later; never clobber another mode's
+        // active movement, pending application, or simulation flags (BL-012 / AUDIT-10).
+        let isJoystickMoving: Bool
+        switch locationSessionCoordinator.state.movement {
+        case .moving(.joystick), .paused(.joystick):
+            isJoystickMoving = true
+        case .idle, .moving, .paused, .completed:
+            isJoystickMoving = false
+        }
+        let hadJoystickActivity = joystickTask != nil || joystickStartTask != nil
+            || isStartingJoystick || isJoystickMoving
         joystickEngagementID &+= 1
+        joystickStartTask?.cancel()
+        joystickStartTask = nil
         joystickTask?.cancel()
         joystickTask = nil
         joystickDeliveryID = nil
-        if case .applying(let requestID, _) = locationSessionCoordinator.state.application {
+        simulation.resetJoystick()
+        joystickDirection = .zero
+        guard hadJoystickActivity else { return }
+        if case .applying(let requestID, _) = locationSessionCoordinator.state.application,
+           pendingApplications[requestID]?.mode == .joystick {
             _ = locationSessionCoordinator.cancelPendingApplication(requestID: requestID)
             pendingApplications.removeValue(forKey: requestID)
         }
         isSimulating = false
         isPaused = false
-        simulation.resetJoystick()
-        joystickDirection = .zero
         locationSessionCoordinator.completeMovement()
         statusMessage = L10n.text("status.joystickDisengaged", "Joystick disengaged; location held")
     }
@@ -3497,9 +3399,12 @@ class AppState: ObservableObject, LocationTerminationHandling {
             Task { await ddiPreparer.forget(udid: lostDeviceID) }
         }
         simulationTask?.cancel()
+        joystickEngagementID &+= 1
+        joystickStartTask?.cancel()
         joystickTask?.cancel()
         simulationTask = nil
         routePlaybackID = nil
+        joystickStartTask = nil
         joystickTask = nil
         joystickDeliveryID = nil
         isSimulating = false
@@ -3533,9 +3438,10 @@ class AppState: ObservableObject, LocationTerminationHandling {
                 }
                 return
             }
+            let snapshot = captureStopCloseSnapshot(heldDevice: heldDevice)
             Task { @MainActor [weak self] in
                 let ended = await close.value
-                guard let self else { return }
+                guard let self, self.isStopCloseStillCurrent(snapshot) else { return }
                 if ended {
                     self.locationSessionCoordinator.locationEndedByStop()
                     self.simulation.currentLocation = nil
@@ -3716,7 +3622,9 @@ class AppState: ObservableObject, LocationTerminationHandling {
     /// A confirmed close of the held device's connection ends the location; anything else keeps it.
     func retryStopDisconnect() async {
         let heldDevice = selectedDevice?.id
-        guard let outcome = await tunnelQuitController.retryStopDisconnectForHeldLocation() else { return }
+        let snapshot = captureStopCloseSnapshot(heldDevice: heldDevice)
+        guard let outcome = await tunnelQuitController.retryStopDisconnectForHeldLocation(),
+              isStopCloseStillCurrent(snapshot) else { return }
         switch outcome {
         case .nothingHeld:
             break
@@ -4211,6 +4119,84 @@ extension AppState {
             return false
         }
         return true
+    }
+
+    private func handleDeviceSelected(_ selected: Device) {
+        stopTunnelReconnectIfAnotherPhoneIsSelected(selected)
+        deviceSelectionTask?.cancel()
+        deviceSelectionTask = Task { @MainActor [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            if await self.restorePublishedManagedLocationSession(for: selected) {
+                return
+            }
+            // The selection may have moved on during the restore probe: only the
+            // phone still selected (and uncancelled task) may publish a ready session.
+            guard !Task.isCancelled, self.selectedDevice?.id == selected.id else { return }
+
+            let transport: LocationTransport = selected.connectionType == .usb ? .usb : .wifi
+            let endpointClass: LocationEndpointClass = .unresolved
+            if case .ready(let current) = self.locationSessionCoordinator.state.connection {
+                if current.stableDeviceID == selected.id,
+                   current.transport == transport {
+                    return
+                }
+                switch self.locationSessionCoordinator.state.application {
+                case .applying, .active, .clearing:
+                    let reason = current.stableDeviceID == selected.id
+                        ? "Device transport changed during an active location operation"
+                        : "Selected device changed during an active location operation"
+                    self.locationSessionCoordinator.connectionLost(reason: reason)
+                    return
+                case .idle, .uncertain, .lost, .failed:
+                    break
+                }
+            }
+
+            let generation: UInt64
+            if case .ready(let current) = self.locationSessionCoordinator.state.connection {
+                generation = current.generation &+ 1
+            } else {
+                generation = (self.locationSessionCoordinator.state.lastAcknowledgedReceipt?.sessionGeneration ?? 0) &+ 1
+            }
+            self.locationSessionCoordinator.connectionReady(LocationSessionIdentity(
+                stableDeviceID: selected.id,
+                transport: transport,
+                endpointClass: endpointClass,
+                generation: generation
+            ))
+        }
+    }
+
+    private func captureStopCloseSnapshot(heldDevice: String?) -> StopCloseSnapshot {
+        let readySession: LocationSessionIdentity?
+        if case .ready(let identity) = locationSessionCoordinator.state.connection {
+            readySession = identity
+        } else {
+            readySession = nil
+        }
+        return StopCloseSnapshot(
+            operationGeneration: locationOperationGeneration,
+            supersedeGeneration: locationSupersedeGeneration,
+            selectedDeviceID: heldDevice,
+            readySession: readySession,
+            receiptRequestID: locationSessionCoordinator.state.lastAcknowledgedReceipt?.requestID
+        )
+    }
+
+    private func isStopCloseStillCurrent(_ snapshot: StopCloseSnapshot) -> Bool {
+        let readySession: LocationSessionIdentity?
+        if case .ready(let identity) = locationSessionCoordinator.state.connection {
+            readySession = identity
+        } else {
+            readySession = nil
+        }
+        return snapshot.isStillCurrent(
+            operationGeneration: locationOperationGeneration,
+            supersedeGeneration: locationSupersedeGeneration,
+            selectedDeviceID: selectedDevice?.id,
+            readySession: readySession,
+            receiptRequestID: locationSessionCoordinator.state.lastAcknowledgedReceipt?.requestID
+        )
     }
 }
 

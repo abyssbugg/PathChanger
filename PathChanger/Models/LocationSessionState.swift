@@ -332,3 +332,105 @@ struct LocationApplicationRequest: Equatable, Sendable {
     /// first, and a bridge left behind made every reapply "stale" (review 2026-11-01).
     var sessionGeneration: UInt64? = nil
 }
+
+// MARK: - Quit Policy
+
+enum LocationQuitChoice: Equatable, Sendable {
+    case clearAndQuit
+    case preserveAndQuit
+    case cancel
+}
+
+enum LocationQuitPreparationResult: Equatable, Sendable {
+    case terminate
+    case cancel
+    case failed(String)
+    /// Fix A: Clear and Quit's Clear was not sent (no connection); the phone may keep the spoofed location.
+    case clearNotSent(String)
+}
+
+@MainActor
+protocol LocationTerminationHandling: AnyObject {
+    var requiresLocationQuitDecision: Bool { get }
+    /// The held location rides a connection that ends shortly after PathChanger quits, so
+    /// Preserve and Quit cannot keep it (the Quit dialog says so).
+    var preservedLocationEndsAfterQuit: Bool { get }
+    func prepareForQuitWithoutLocation() async -> LocationQuitPreparationResult
+    func prepareForQuit(_ choice: LocationQuitChoice) async -> LocationQuitPreparationResult
+}
+
+/// The Quit dialog's message for a held location.
+enum LocationQuitDialogText {
+    static func messageKey(preservedLocationEndsAfterQuit: Bool) -> String {
+        preservedLocationEndsAfterQuit ? "quit.location.message.endsAfterQuit" : "quit.location.message"
+    }
+}
+
+/// Captures session generations before an async Stop-close / Retry-Disconnect await so a
+/// late completion never clobbers a newer connection, Move, or Clear (BL-012 / AUDIT-10).
+struct StopCloseSnapshot: Equatable, Sendable {
+    let operationGeneration: UInt64
+    let supersedeGeneration: UInt64
+    let selectedDeviceID: String?
+    let readySession: LocationSessionIdentity?
+    let receiptRequestID: UUID?
+
+    func isStillCurrent(
+        operationGeneration: UInt64,
+        supersedeGeneration: UInt64,
+        selectedDeviceID: String?,
+        readySession: LocationSessionIdentity?,
+        receiptRequestID: UUID?
+    ) -> Bool {
+        guard operationGeneration == self.operationGeneration,
+              supersedeGeneration == self.supersedeGeneration,
+              selectedDeviceID == self.selectedDeviceID else {
+            return false
+        }
+        if let readySession, readySession != self.readySession {
+            return false
+        }
+        if let receiptRequestID, receiptRequestID != self.receiptRequestID {
+            return false
+        }
+        return true
+    }
+}
+
+/// The map pin for the location being simulated, separate from the target pin: spoofed when
+/// the device holds it (a current applied receipt), uncertain when it was applied but the
+/// session that holds it is lost or not confirmed, staged when it is only planned and
+/// nothing was sent, such as the last spot a Clear left behind.
+struct LocationMarker: Equatable {
+    enum Style: Equatable {
+        case spoofed
+        case uncertain
+        case staged
+    }
+
+    let coordinate: LocationCoordinate
+    let style: Style
+
+    var accessibilityLabel: String {
+        switch style {
+        case .spoofed: return "Spoofed location"
+        case .uncertain: return "Location uncertain"
+        case .staged: return "Staged location"
+        }
+    }
+
+    /// The applied point when there is one; else the last acknowledged point the phone may
+    /// still hold (uncertain); else the start a Clear staged (where the next Move leaves
+    /// from, also once a Two-Spot destination is picked); else the selected point. Nil when
+    /// there is nothing to mark.
+    static func resolve(
+        applied: LocationCoordinate?,
+        uncertain: LocationCoordinate? = nil,
+        stagedStart: LocationCoordinate?,
+        desired: LocationCoordinate?
+    ) -> LocationMarker? {
+        if let applied { return LocationMarker(coordinate: applied, style: .spoofed) }
+        if let uncertain { return LocationMarker(coordinate: uncertain, style: .uncertain) }
+        return (stagedStart ?? desired).map { LocationMarker(coordinate: $0, style: .staged) }
+    }
+}
