@@ -385,8 +385,24 @@ def bump_checks():
            "bump asks only for contents and pull-request write")
     uv_lock_path = ROOT / "scripts/requirements-uv.lock"
     uv_lock = uv_lock_path.read_text(encoding="utf-8") if uv_lock_path.exists() else ""
-    uv_install = next((l for l in text.splitlines() if "pip install" in l and "-r scripts/requirements-uv.lock" in l), "")
-    report("uv==0.13.10" in uv_lock and "--hash=sha256:" in uv_lock and
+    uv_non_comment = "\n".join(line for line in uv_lock.splitlines() if not line.lstrip().startswith("#"))
+    uv_lines = [line.split("#", 1)[0].strip() for line in re.sub(r"\\[ \t]*\n[ \t]*", " ", uv_non_comment).splitlines()]
+    uv_entries = [line for line in uv_lines if line]
+    uv_tokens = uv_entries[0].split() if len(uv_entries) == 1 else []
+    uv_trailing = uv_tokens[1:]
+    uv_hashes = [token.removeprefix("--hash=sha256:") for token in uv_trailing if token.startswith("--hash=sha256:")]
+    text_active = re.sub(
+        r"\\[ \t]*\n[ \t]*",
+        " ",
+        "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#")),
+    )
+    uv_install = next(
+        (line for line in text_active.splitlines() if "pip install" in line and "-r scripts/requirements-uv.lock" in line),
+        "",
+    )
+    report(len(uv_entries) == 1 and uv_tokens[0] == "uv==0.13.10" and bool(uv_hashes) and
+           all(token.startswith("--hash=sha256:") for token in uv_trailing) and
+           all(re.fullmatch(r"[0-9a-f]{64}", digest) for digest in uv_hashes) and
            all(flag in uv_install for flag in ("--isolated", "--require-hashes", "--only-binary :all:")),
            "bump uses the same uv as the committed lock, hash-checked, wheels only", uv_install.strip())
     compile_line = next((l for l in text.splitlines() if "uv pip compile" in l), "")
