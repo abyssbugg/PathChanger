@@ -1996,13 +1996,16 @@ final class TunneldManagerTests: XCTestCase {
     override func tearDown() async throws {
         // Clean up any running tunnels after each test, over the inert connector: teardown
         // blocks have already run, and this Stop must not reach the real bridge either.
+        // `stopTunnelForQuit()` awaits any in-flight helper disconnect or adopted-tunnel
+        // stop deterministically instead of sleeping a fixed 500 ms per test (BL-035).
         manager.deviceConnector = inertConnector
-        await manager.stopTunnel()
-
-        // Give it time to fully stop
-        try? await Task.sleep(nanoseconds: 500_000_000) // 500ms
+        let quitStopResult = await manager.stopTunnelForQuit()
+        XCTAssertEqual(quitStopResult, .stopped, "tearDown must confirm tunnel cleanup")
         // Other suites share this singleton and start with no connector, as before.
-        manager.deviceConnector = nil
+        if quitStopResult == .stopped {
+            manager.stopTunnel()
+            manager.deviceConnector = nil
+        }
         inertConnector = nil
 
         manager.settings = AppPreferences.store

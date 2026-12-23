@@ -97,7 +97,7 @@ jobs:
           command: |
             set -euo pipefail
             mkdir -p /tmp/scheme-gate
-            xcodebuild test -project PathChanger.xcodeproj -scheme PathChanger -configuration ReleaseTesting -destination 'platform=macOS,arch=arm64' -resultBundlePath /tmp/scheme-gate/SchemeGate.xcresult CODE_SIGN_IDENTITY=- 2>&1 | tee /tmp/scheme-gate/scheme-gate.log
+            xcodebuild test -project PathChanger.xcodeproj -scheme PathChanger -configuration ReleaseTesting -destination 'platform=macOS,arch=arm64' -test-timeouts-enabled YES -default-test-execution-time-allowance 120 -resultBundlePath /tmp/scheme-gate/SchemeGate.xcresult CODE_SIGN_IDENTITY=- 2>&1 | tee /tmp/scheme-gate/scheme-gate.log
             echo "Counts (managed-runtime tests are expected to be skipped here):"
             grep -E "Executed [0-9]+ tests?" /tmp/scheme-gate/scheme-gate.log | tail -n 1
       - store_artifacts:

@@ -11,6 +11,7 @@ tests off, on the committed PathChanger.xcodeproj (never a silently regenerated 
 from __future__ import annotations
 
 import re
+import shlex
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,12 +47,29 @@ def scheme_gate_checks(workflow: str, scheme: str, project: str) -> None:
     report(re.search(r"(?m)^\s+xcode: 27\.2\.0$", executor) is not None, "the mac executor pins Xcode 27.2 (Apple Silicon)")
     report(re.search(r"(?m)^\s*if:", job) is None, "the job is never skipped by a condition")
     report("continue-on-error" not in job and "|| true" not in job, "the job never hides a failure")
-    build = re.search(r"xcodebuild test\b(?:[^\n]*\\\n)*[^\n]*", job)
+    active_job = "\n".join(line for line in job.splitlines() if not line.lstrip().startswith("#"))
+    build = re.search(r"xcodebuild test\b(?:[^\n]*\\\n)*[^\n]*", active_job)
     command = build.group(0) if build else ""
     report(bool(command), "the job runs xcodebuild test")
     for part in ("-project PathChanger.xcodeproj", "-scheme PathChanger", "-configuration ReleaseTesting",
                  "-destination 'platform=macOS,arch=arm64'", "CODE_SIGN_IDENTITY=-"):
         report(part in command, f"xcodebuild test uses {part}", command[:200])
+    try:
+        lexer = shlex.shlex(re.sub(r"\\[ \t]*\n[ \t]*", " ", command), posix=True, punctuation_chars="|;&")
+        lexer.whitespace_split = True
+        tokens = list(lexer)
+    except ValueError:
+        tokens = []
+    cmd_tokens: list[str] = []
+    for token in tokens:
+        if token in ("|", "||", ";", "&", "&&"):
+            break
+        cmd_tokens.append(token)
+    pairs = list(zip(cmd_tokens, cmd_tokens[1:]))
+    report(("-test-timeouts-enabled", "YES") in pairs,
+           "xcodebuild test uses exact -test-timeouts-enabled YES", command[:200])
+    report(("-default-test-execution-time-allowance", "120") in pairs,
+           "xcodebuild test uses exact -default-test-execution-time-allowance 120", command[:200])
     configurations = re.findall(r"-configuration\s+(\S+)", job)
     report(configurations == ["ReleaseTesting"], "ReleaseTesting is the only configuration in the job", str(configurations))
     for name in OPT_INS:

@@ -366,7 +366,7 @@ final class GUIArrangementSnapshotTests: XCTestCase {
         for run in runs { await run.value }
         closeWindows()
         for suite in Set(suites) {
-            UserDefaults.standard.removePersistentDomain(forName: suite)
+            UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
             // removePersistentDomain empties the domain but leaves its plist behind.
             let plist = FileManager.default.homeDirectoryForCurrentUser
                 .appendingPathComponent("Library/Preferences/\(suite).plist")
