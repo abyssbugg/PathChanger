@@ -105,8 +105,87 @@ def a1_checks() -> None:
                f"CircleCI runs the required {name} job")
 
 
+def _strip_comment_lines(text: str) -> str:
+    """Drop whole-line '#' comments so static checks match active lines only."""
+    return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+
+
+def _parse_uv_lock_entries(lock_text: str) -> list[tuple[str, list[str], bool]]:
+    """Parse non-comment pip requirements, their --hash=sha256 digests, and token validity."""
+    joined = re.sub(r"\\[ \t]*\n[ \t]*", " ", _strip_comment_lines(lock_text))
+    entries: list[tuple[str, list[str], bool]] = []
+    for raw in joined.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        tokens = line.split()
+        spec = tokens[0]
+        trailing = tokens[1:]
+        only_sha256_flags = all(token.startswith("--hash=sha256:") for token in trailing)
+        hashes = [token.removeprefix("--hash=sha256:") for token in trailing if token.startswith("--hash=sha256:")]
+        entries.append((spec, hashes, only_sha256_flags))
+    return entries
+
+
+def tool_pin_checks() -> None:
+    """BL-033: CI tool installs are version- and checksum-pinned, never floating."""
+    bump_raw = (ROOT / ".github/workflows/pymobiledevice3-bump.yml").read_text(encoding="utf-8")
+    bump = re.sub(r"\\[ \t]*\n[ \t]*", " ", _strip_comment_lines(bump_raw))
+    uv_lock_path = ROOT / "scripts/requirements-uv.lock"
+    report(uv_lock_path.exists(), "scripts/requirements-uv.lock exists for uv hash pinning")
+    if uv_lock_path.exists():
+        entries = _parse_uv_lock_entries(uv_lock_path.read_text(encoding="utf-8"))
+        arm64_sha = "2a9ff188b442419c7aadebc445fcc1f287b25f99af50fa6d563b90cc0047b7cf"
+        valid_hashes = len(entries) == 1 and entries[0][2] and bool(entries[0][1]) and all(
+            re.fullmatch(r"[0-9a-f]{64}", digest) for digest in entries[0][1]
+        )
+        report(len(entries) == 1 and entries[0][0] == "uv==0.13.10" and valid_hashes,
+               "scripts/requirements-uv.lock parses solely as uv==0.13.10 with valid SHA-256 hashes")
+        report(len(entries) == 1 and arm64_sha in entries[0][1],
+               "scripts/requirements-uv.lock includes the macOS arm64 wheel SHA-256 on uv==0.13.10")
+    uv_line = next(
+        (line for line in bump.splitlines() if "pip install" in line and "-r scripts/requirements-uv.lock" in line),
+        "",
+    )
+    report(
+        bool(uv_line)
+        and "--require-hashes" in uv_line
+        and "--only-binary :all:" in uv_line
+        and "--isolated" in uv_line,
+        "pymobiledevice3-bump.yml installs uv with --isolated --require-hashes --only-binary :all:",
+        uv_line,
+    )
+    direct_uv = any(
+        "pip install" in line and re.search(r"""(?<![\w.-])uv(?=\s|$|[<>=!~'"])""", line)
+        for line in bump.splitlines()
+    )
+    report(not direct_uv, "pymobiledevice3-bump.yml never runs a direct pip install of uv (single- or multi-line)")
+
+    cci = _strip_comment_lines((ROOT / ".circleci/config.yml").read_text(encoding="utf-8"))
+    lint_job = re.search(r"(?ms)^  lint:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|^workflows:|\Z)", cci)
+    lint_text = lint_job.group(1) if lint_job else ""
+    report("brew install swiftlint" not in lint_text,
+           "CircleCI lint job does not run unpinned brew install swiftlint")
+    install_start = lint_text.find("name: Install SwiftLint")
+    run_start = lint_text.find("name: Run SwiftLint")
+    install_step = lint_text[install_start:run_start] if 0 <= install_start < run_start else ""
+    expected_sha = "c1e429b0599cf1b516f369a2d9ec04eaf0e436f3c12b637df8851fa52ff694d0"
+    report('SWIFTLINT_VERSION="0.65.1"' in install_step and "portable_swiftlint.zip" in install_step,
+           "CircleCI lint install step downloads pinned portable_swiftlint.zip 0.65.1")
+    verify_pos = install_step.find("shasum -a 256 -c -")
+    unzip_match = re.search(r"\bunzip\b", install_step)
+    report(
+        f'SWIFTLINT_SHA256="{expected_sha}"' in install_step
+        and "set -euo pipefail" in install_step
+        and verify_pos != -1
+        and unzip_match is not None
+        and unzip_match.start() > verify_pos,
+        "CircleCI SwiftLint install enforces set -euo pipefail and verifies the exact SHA-256 before unzip",
+    )
+
+
 def main() -> int:
-    for section in (self_tests, repository_checks, a1_checks):
+    for section in (self_tests, repository_checks, a1_checks, tool_pin_checks):
         try:
             section()
         except Exception as error:  # a crash is a failure, never a skip
