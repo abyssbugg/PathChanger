@@ -353,9 +353,17 @@ enum PythonPathResolver {
     /// poll-then-`readDataToEndOfFile` pattern that could deadlock at ~64 KiB and
     /// only ever sent SIGTERM. Injectable so tests never spawn an interpreter;
     /// production uses `BoundedProcessRunner`.
-    static var probeRunner: (_ executable: String, _ arguments: [String], _ timeout: TimeInterval) async -> BoundedSeparatedProcessResult = { executable, arguments, timeout in
+    typealias ProbeRunner = @Sendable (_ executable: String, _ arguments: [String], _ timeout: TimeInterval) async -> BoundedSeparatedProcessResult
+
+    private static let probeRunnerLock = NSLock()
+    private static var _probeRunner: ProbeRunner = { executable, arguments, timeout in
         await BoundedProcessRunner(timeout: timeout)
             .runSeparatingStreams(executable: executable, arguments: arguments)
+    }
+
+    static var probeRunner: ProbeRunner {
+        get { probeRunnerLock.withLock { _probeRunner } }
+        set { probeRunnerLock.withLock { _probeRunner = newValue } }
     }
 
     private static func checkPymobiledevice3Installation() async throws
@@ -365,7 +373,8 @@ enum PythonPathResolver {
         // warnings that must never contaminate the decode (F-08/F-14). A non-zero
         // exit, timeout, launch failure, or undecodable report all mean "not
         // installed" — the probe never silently accepts partial output.
-        let result = await probeRunner(path, ["-c", pymobiledevice3CapabilityProbeScript], 5)
+        let runner = probeRunner
+        let result = await runner(path, ["-c", pymobiledevice3CapabilityProbeScript], 5)
         guard result.termination == .exited(0),
               let data = result.stdout.data(using: .utf8),
               let report = try? JSONDecoder().decode(
@@ -385,7 +394,8 @@ enum PythonPathResolver {
     static func version() async -> String? {
         guard isAvailable else { return nil }
 
-        let result = await probeRunner(path, ["--version"], 5)
+        let runner = probeRunner
+        let result = await runner(path, ["--version"], 5)
         guard result.termination == .exited(0) else { return nil }
 
         let stdout = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)

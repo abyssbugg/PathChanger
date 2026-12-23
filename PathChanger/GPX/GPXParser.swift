@@ -5,8 +5,8 @@
 //  GPX file parsing and creation for route import/export
 //
 
+import Darwin
 import Foundation
-import CoreLocation
 
 // MARK: - GPX Data Models
 
@@ -62,18 +62,9 @@ struct GPXFile: Identifiable, Codable {
         return waypoints.count + trackPoints + routePoints
     }
 
-    /// Calculate total distance in meters
+    /// Calculate total distance in meters via the single geodesy source (`Geo`, BL-019).
     var totalDistance: Double {
-        let coords = allCoordinates
-        guard coords.count > 1 else { return 0 }
-
-        var distance: Double = 0
-        for i in 1..<coords.count {
-            let from = CLLocation(latitude: coords[i-1].latitude, longitude: coords[i-1].longitude)
-            let to = CLLocation(latitude: coords[i].latitude, longitude: coords[i].longitude)
-            distance += from.distance(from: to)
-        }
-        return distance
+        Geo.totalDistance(of: allCoordinates)
     }
 }
 
@@ -260,6 +251,7 @@ class GPXParser: NSObject {
     private var currentText: String = ""
     /// Length of `currentText`; kept separately so the cap check is O(1) per chunk (F-16).
     private var currentTextLength = 0
+    private var hasExplicitMetadataName = false
     private var parseError: Error?
 
     // ISO8601 date formatters for GPX timestamps (primary with fractional seconds, fallback without)
@@ -311,6 +303,7 @@ class GPXParser: NSObject {
         currentElement = ""
         currentText = ""
         currentTextLength = 0
+        hasExplicitMetadataName = false
         elementStack = []
         parseError = nil
         pointCount = 0
@@ -360,24 +353,35 @@ class GPXParser: NSObject {
     /// before it is read; the read itself stops one byte past the limit (a file that grew
     /// meanwhile is refused too).
     func parse(fileURL: URL) throws -> GPXFile {
-        // Special files — directories, devices, FIFOs — are refused from their type
-        // before any read: FileHandle on a FIFO would block waiting for a writer (F-16).
-        let values = try? fileURL.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
-        if values?.isRegularFile == false {
+        guard fileURL.isFileURL else {
             throw GPXParserError.notRegularFile
         }
-        let size = values?.fileSize
-        if let size, size > maximumFileBytes {
+        // Open non-blocking + O_CLOEXEC and fstat the opened descriptor so a local path
+        // swap to a FIFO or device cannot block or bypass the regular-file check (F-16 / BL-019).
+        let descriptor = Darwin.open(fileURL.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+        guard descriptor >= 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .ENOENT)
+        }
+        var fileStat = stat()
+        guard fstat(descriptor, &fileStat) == 0, (fileStat.st_mode & S_IFMT) == S_IFREG else {
+            Darwin.close(descriptor)
+            throw GPXParserError.notRegularFile
+        }
+        let size = Int(fileStat.st_size)
+        if size > maximumFileBytes {
+            Darwin.close(descriptor)
             throw GPXParserError.fileTooLarge(bytes: size, limit: maximumFileBytes)
         }
-        let handle = try FileHandle(forReadingFrom: fileURL)
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         defer { try? handle.close() }
         let data = try handle.read(upToCount: maximumFileBytes + 1) ?? Data()
         guard data.count <= maximumFileBytes else {
-            throw GPXParserError.fileTooLarge(bytes: max(size ?? 0, data.count), limit: maximumFileBytes)
+            throw GPXParserError.fileTooLarge(bytes: max(size, data.count), limit: maximumFileBytes)
         }
         var gpx = try parse(data: data)
-        gpx.name = fileURL.deletingPathExtension().lastPathComponent
+        if !hasExplicitMetadataName || gpx.name.isEmpty {
+            gpx.name = fileURL.deletingPathExtension().lastPathComponent
+        }
         return gpx
     }
 
@@ -470,7 +474,7 @@ extension GPXParser: XMLParserDelegate {
         case "name":
             switch parent {
             case "metadata", "gpx":
-                currentGPX?.name = text
+                recordMetadataName(text)
             case "author" where grandparent == "metadata":
                 currentGPX?.author = text
             case "wpt":
@@ -568,6 +572,12 @@ extension GPXParser: XMLParserDelegate {
         currentTextLength = 0
     }
 
+    private func recordMetadataName(_ text: String) {
+        guard !text.isEmpty else { return }
+        currentGPX?.name = text
+        hasExplicitMetadataName = true
+    }
+
     private var lastWaypointIndex: Int? {
         currentGPX?.waypoints.indices.last
     }
@@ -652,7 +662,7 @@ class GPXWriter {
 
         """
 
-        for coord in coordinates {
+        for coord in coordinates where coord.isValid {
             xml += "            <trkpt lat=\"\(coord.latitude)\" lon=\"\(coord.longitude)\"></trkpt>\n"
         }
 
@@ -712,12 +722,12 @@ class GPXWriter {
         xml += "\n    </metadata>\n"
 
         // Export waypoints
-        for waypoint in gpxFile.waypoints {
+        for waypoint in gpxFile.waypoints.filter({ $0.coordinate.isValid }) {
             xml += "    <wpt lat=\"\(waypoint.coordinate.latitude)\" lon=\"\(waypoint.coordinate.longitude)\">"
             if let name = waypoint.name {
                 xml += "\n        <name>\(escapeXML(name))</name>"
             }
-            if let ele = waypoint.elevation {
+            if let ele = waypoint.elevation, ele.isFinite {
                 xml += "\n        <ele>\(ele)</ele>"
             }
             xml += "\n    </wpt>\n"
@@ -731,9 +741,9 @@ class GPXWriter {
             }
             for segment in track.segments {
                 xml += "        <trkseg>\n"
-                for point in segment.points {
+                for point in segment.points.filter({ $0.coordinate.isValid }) {
                     xml += "            <trkpt lat=\"\(point.coordinate.latitude)\" lon=\"\(point.coordinate.longitude)\">"
-                    if let ele = point.elevation {
+                    if let ele = point.elevation, ele.isFinite {
                         xml += "<ele>\(ele)</ele>"
                     }
                     xml += "</trkpt>\n"
@@ -749,7 +759,7 @@ class GPXWriter {
             if let name = route.name {
                 xml += "        <name>\(escapeXML(name))</name>\n"
             }
-            for point in route.points {
+            for point in route.points.filter({ $0.coordinate.isValid }) {
                 xml += "        <rtept lat=\"\(point.coordinate.latitude)\" lon=\"\(point.coordinate.longitude)\">"
                 if let name = point.name {
                     xml += "<name>\(escapeXML(name))</name>"
