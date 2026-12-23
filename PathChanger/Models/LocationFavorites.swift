@@ -229,10 +229,14 @@ class LocationFavoritesManager: ObservableObject {
 
     @discardableResult
     private func loadPlaces() -> Bool {
-        guard let data = defaults.data(forKey: placesKey) else { return false }
-        let decoded = (try? JSONDecoder().decode([LossyFavoriteLocation].self, from: data)) ?? []
+        guard let data = defaults.data(forKey: placesKey),
+              let decoded = try? JSONDecoder().decode([LossyFavoriteLocation].self, from: data) else {
+            return false
+        }
         places = decoded.compactMap(\.value)
-        return true
+        // Return true for an intentionally empty array or valid places; recover built-ins
+        // if a non-empty blob contained only corrupt/invalid entries.
+        return decoded.isEmpty || !places.isEmpty
     }
 
     private func savePlaces() {

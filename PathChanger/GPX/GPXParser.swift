@@ -5,6 +5,7 @@
 //  GPX file parsing and creation for route import/export
 //
 
+import Darwin
 import Foundation
 
 // MARK: - GPX Data Models
@@ -250,6 +251,7 @@ class GPXParser: NSObject {
     private var currentText: String = ""
     /// Length of `currentText`; kept separately so the cap check is O(1) per chunk (F-16).
     private var currentTextLength = 0
+    private var hasExplicitMetadataName = false
     private var parseError: Error?
 
     // ISO8601 date formatters for GPX timestamps (primary with fractional seconds, fallback without)
@@ -301,6 +303,7 @@ class GPXParser: NSObject {
         currentElement = ""
         currentText = ""
         currentTextLength = 0
+        hasExplicitMetadataName = false
         elementStack = []
         parseError = nil
         pointCount = 0
@@ -350,24 +353,33 @@ class GPXParser: NSObject {
     /// before it is read; the read itself stops one byte past the limit (a file that grew
     /// meanwhile is refused too).
     func parse(fileURL: URL) throws -> GPXFile {
-        // Special files — directories, devices, FIFOs — are refused fail-closed from
-        // their type before any read: FileHandle on a FIFO would block (F-16 / BL-019).
-        let values = try fileURL.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
-        guard values.isRegularFile == true else {
+        guard fileURL.isFileURL else {
             throw GPXParserError.notRegularFile
         }
-        let size = values.fileSize
-        if let size, size > maximumFileBytes {
+        // Open non-blocking + O_CLOEXEC and fstat the opened descriptor so a local path
+        // swap to a FIFO or device cannot block or bypass the regular-file check (F-16 / BL-019).
+        let descriptor = Darwin.open(fileURL.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+        guard descriptor >= 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .ENOENT)
+        }
+        var fileStat = stat()
+        guard fstat(descriptor, &fileStat) == 0, (fileStat.st_mode & S_IFMT) == S_IFREG else {
+            Darwin.close(descriptor)
+            throw GPXParserError.notRegularFile
+        }
+        let size = Int(fileStat.st_size)
+        if size > maximumFileBytes {
+            Darwin.close(descriptor)
             throw GPXParserError.fileTooLarge(bytes: size, limit: maximumFileBytes)
         }
-        let handle = try FileHandle(forReadingFrom: fileURL)
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         defer { try? handle.close() }
         let data = try handle.read(upToCount: maximumFileBytes + 1) ?? Data()
         guard data.count <= maximumFileBytes else {
-            throw GPXParserError.fileTooLarge(bytes: max(size ?? 0, data.count), limit: maximumFileBytes)
+            throw GPXParserError.fileTooLarge(bytes: max(size, data.count), limit: maximumFileBytes)
         }
         var gpx = try parse(data: data)
-        if gpx.name.isEmpty || gpx.name == GPXParser.defaultName {
+        if !hasExplicitMetadataName || gpx.name.isEmpty {
             gpx.name = fileURL.deletingPathExtension().lastPathComponent
         }
         return gpx
@@ -462,7 +474,7 @@ extension GPXParser: XMLParserDelegate {
         case "name":
             switch parent {
             case "metadata", "gpx":
-                currentGPX?.name = text
+                recordMetadataName(text)
             case "author" where grandparent == "metadata":
                 currentGPX?.author = text
             case "wpt":
@@ -558,6 +570,12 @@ extension GPXParser: XMLParserDelegate {
 
         currentText = ""
         currentTextLength = 0
+    }
+
+    private func recordMetadataName(_ text: String) {
+        guard !text.isEmpty else { return }
+        currentGPX?.name = text
+        hasExplicitMetadataName = true
     }
 
     private var lastWaypointIndex: Int? {

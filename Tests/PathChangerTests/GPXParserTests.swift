@@ -745,6 +745,17 @@ final class GPXParserSafetyTests: XCTestCase {
             unnamedURL.deletingPathExtension().lastPathComponent
         )
 
+        let explicitUntitled = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <gpx version="1.1">
+          <metadata><name>\(GPXParser.defaultName)</name></metadata>
+          <trk><trkseg><trkpt lat="35.65" lon="139.70"></trkpt></trkseg></trk>
+        </gpx>
+        """
+        let untitledURL = try temporaryGPXFile(explicitUntitled)
+        defer { try? FileManager.default.removeItem(at: untitledURL) }
+        XCTAssertEqual(try GPXParser().parse(fileURL: untitledURL).name, GPXParser.defaultName)
+
         let whitespaceName = """
         <?xml version="1.0" encoding="UTF-8"?>
         <gpx version="1.1">
@@ -825,6 +836,18 @@ final class GPXParserSafetyTests: XCTestCase {
         let fresh = AppSettings(defaults: defaults)
         XCTAssertEqual(fresh.commandTimeout, AppConstants.Timeout.defaultCommandTimeout)
         XCTAssertNil(defaults.object(forKey: "commandTimeout"))
+
+        // Malformed non-numeric preference types (String/Bool) fall back to safe defaults and heal.
+        defaults.set("not-a-number", forKey: "commandTimeout")
+        defaults.set(true, forKey: "rateLimitCapacity")
+        defaults.set("bad", forKey: "rateLimitRefillRate")
+        let healed = AppSettings(defaults: defaults)
+        XCTAssertEqual(healed.commandTimeout, AppConstants.Timeout.defaultCommandTimeout)
+        XCTAssertEqual(defaults.double(forKey: "commandTimeout"), AppConstants.Timeout.defaultCommandTimeout)
+        XCTAssertEqual(healed.rateLimitCapacity, AppConstants.RateLimiting.tokenBucketCapacity)
+        XCTAssertEqual(defaults.integer(forKey: "rateLimitCapacity"), AppConstants.RateLimiting.tokenBucketCapacity)
+        XCTAssertEqual(healed.rateLimitRefillRate, AppConstants.RateLimiting.tokenRefillRate)
+        XCTAssertEqual(defaults.double(forKey: "rateLimitRefillRate"), AppConstants.RateLimiting.tokenRefillRate)
 
         // Out-of-range / non-finite persisted values clamp both in memory and in defaults on init.
         defaults.set(999.0, forKey: "commandTimeout")
@@ -913,5 +936,14 @@ final class GPXParserSafetyTests: XCTestCase {
         ])
         XCTAssertThrowsError(try manager.importFavorites(from: badImport), "importFavorites must reject invalid coordinates atomically")
         XCTAssertEqual(manager.favorites.count, 1, "failed import must not partially mutate favorites")
+
+        // All-corrupt persisted Places restores built-ins, whereas intentionally empty [] stays empty.
+        defaults.set(try JSONEncoder().encode([FavoriteLocation(name: "BadOnly", coordinate: invalid)]), forKey: "PathChanger.Places")
+        let recovered = LocationFavoritesManager(defaults: defaults)
+        XCTAssertFalse(recovered.places.isEmpty, "all-invalid persisted Places must restore built-ins")
+
+        defaults.set(try JSONEncoder().encode([FavoriteLocation]()), forKey: "PathChanger.Places")
+        let intentionallyEmpty = LocationFavoritesManager(defaults: defaults)
+        XCTAssertTrue(intentionallyEmpty.places.isEmpty, "intentionally empty Places array must stay empty")
     }
 }

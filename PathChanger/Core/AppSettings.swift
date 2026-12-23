@@ -69,39 +69,70 @@ class AppSettings: ObservableObject {
     init(defaults: UserDefaults = AppPreferences.store) {
         self.defaults = defaults
         Self.removeLegacyLocationSemantics(from: defaults)
+        self._commandTimeout = Self.loadDouble(
+            key: "commandTimeout",
+            defaultValue: AppConstants.Timeout.defaultCommandTimeout,
+            clamp: Self.clampCommandTimeout,
+            in: defaults
+        )
+        self._rateLimitCapacity = Self.loadInt(
+            key: "rateLimitCapacity",
+            defaultValue: AppConstants.RateLimiting.tokenBucketCapacity,
+            clamp: Self.clampRateLimitCapacity,
+            in: defaults
+        )
+        self._rateLimitRefillRate = Self.loadDouble(
+            key: "rateLimitRefillRate",
+            defaultValue: AppConstants.RateLimiting.tokenRefillRate,
+            clamp: Self.clampRateLimitRefillRate,
+            in: defaults
+        )
+    }
 
-        if defaults.object(forKey: "commandTimeout") != nil {
-            let saved = defaults.double(forKey: "commandTimeout")
-            let clamped = Self.clampCommandTimeout(saved)
-            self._commandTimeout = clamped
-            if saved != clamped {
-                defaults.set(clamped, forKey: "commandTimeout")
-            }
-        } else {
-            self._commandTimeout = AppConstants.Timeout.defaultCommandTimeout
+    private static func persistedNumber(forKey key: String, in defaults: UserDefaults) -> NSNumber? {
+        guard let number = defaults.object(forKey: key) as? NSNumber,
+              CFGetTypeID(number) != CFBooleanGetTypeID() else {
+            return nil
         }
+        return number
+    }
 
-        if defaults.object(forKey: "rateLimitCapacity") != nil {
-            let saved = defaults.integer(forKey: "rateLimitCapacity")
-            let clamped = Self.clampRateLimitCapacity(saved)
-            self._rateLimitCapacity = clamped
-            if saved != clamped {
-                defaults.set(clamped, forKey: "rateLimitCapacity")
-            }
-        } else {
-            self._rateLimitCapacity = AppConstants.RateLimiting.tokenBucketCapacity
+    private static func loadDouble(
+        key: String,
+        defaultValue: Double,
+        clamp: (Double) -> Double,
+        in defaults: UserDefaults
+    ) -> Double {
+        guard defaults.object(forKey: key) != nil else { return defaultValue }
+        guard let number = persistedNumber(forKey: key, in: defaults) else {
+            defaults.set(defaultValue, forKey: key)
+            return defaultValue
         }
+        let saved = number.doubleValue
+        let clamped = clamp(saved)
+        if saved != clamped {
+            defaults.set(clamped, forKey: key)
+        }
+        return clamped
+    }
 
-        if defaults.object(forKey: "rateLimitRefillRate") != nil {
-            let saved = defaults.double(forKey: "rateLimitRefillRate")
-            let clamped = Self.clampRateLimitRefillRate(saved)
-            self._rateLimitRefillRate = clamped
-            if saved != clamped {
-                defaults.set(clamped, forKey: "rateLimitRefillRate")
-            }
-        } else {
-            self._rateLimitRefillRate = AppConstants.RateLimiting.tokenRefillRate
+    private static func loadInt(
+        key: String,
+        defaultValue: Int,
+        clamp: (Int) -> Int,
+        in defaults: UserDefaults
+    ) -> Int {
+        guard defaults.object(forKey: key) != nil else { return defaultValue }
+        guard let number = persistedNumber(forKey: key, in: defaults) else {
+            defaults.set(defaultValue, forKey: key)
+            return defaultValue
         }
+        let saved = number.intValue
+        let clamped = clamp(saved)
+        if saved != clamped {
+            defaults.set(clamped, forKey: key)
+        }
+        return clamped
     }
 
     private static func clampCommandTimeout(_ value: Double) -> Double {
