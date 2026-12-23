@@ -18,6 +18,9 @@ enum LocationSessionTransitionError: Error, Equatable {
   /// the identity. The application phase stays `.clearing` for the caller to commit.
   case noHeldSession
   case beginApplicationDuringClearing
+  /// Another application request is already in flight (`pendingRequest != nil`) and the
+  /// caller did not explicitly opt in to superseding it (BL-023).
+  case applicationAlreadyInProgress
   case receiptNotApplied
   case applicationFailed
   case coordinateMismatch
@@ -95,7 +98,8 @@ final class LocationSessionCoordinator: ObservableObject {
   /// 2026-11-02-163337 issue 1).
   private(set) var lastClearTarget: LocationSessionIdentity?
   private var previousSession: LocationSessionIdentity?
-  private var pendingRequest: LocationApplicationRequest?
+  private var pendingRequest: LocationApplicationRequest? { didSet { if pendingRequest == nil { pendingRequestIsQueued = false } } }
+  fileprivate var pendingRequestIsQueued = false
   /// The application phase when the current run of `.applying` began; a cancelled
   /// application restores it.
   private var phaseBeforeApplying: LocationApplicationPhase?
@@ -131,14 +135,8 @@ final class LocationSessionCoordinator: ObservableObject {
   }
 
   /// The stable device of the session the last loss ended (the one `recover` reconnects).
-  var recoverableDeviceID: String? {
-    (previousSession ?? currentReadySession)?.stableDeviceID
-  }
-
-  /// Lifecycle and receipt events emitted by the configured injection adapter.
-  func events() async -> AsyncStream<LocationBridgeEvent> {
-    await injector.events()
-  }
+  var recoverableDeviceID: String? { (previousSession ?? currentReadySession)?.stableDeviceID }
+  func events() async -> AsyncStream<LocationBridgeEvent> { await injector.events() }
 
   // MARK: - Public API
 
@@ -148,19 +146,13 @@ final class LocationSessionCoordinator: ObservableObject {
     self.selectedMode = mode
   }
 
-  /// Begin application after connection is ready.
-  /// Throws typed errors if no ready session, desired location, or selected mode.
-  /// Throws beginApplicationDuringClearing if application state is clearing.
-  func beginApplication() throws -> LocationApplicationRequest {
-    try beginApplication(advancingEpoch: true)
+  func beginApplication(supersedingPending: Bool = false) throws -> LocationApplicationRequest {
+    try beginApplication(advancingEpoch: true, supersedingPending: supersedingPending)
   }
 
-  /// `advancingEpoch` is false only for the reapply inside `recover`: that apply is
-  /// part of the burst the epoch already belongs to, not a newer generation.
-  private func beginApplication(advancingEpoch: Bool) throws -> LocationApplicationRequest {
-    if case .clearing = state.application {
-      throw LocationSessionTransitionError.beginApplicationDuringClearing
-    }
+  private func beginApplication(advancingEpoch: Bool, supersedingPending: Bool = false) throws -> LocationApplicationRequest {
+    if case .clearing = state.application { throw LocationSessionTransitionError.beginApplicationDuringClearing }
+    if !supersedingPending, pendingRequest != nil { throw LocationSessionTransitionError.applicationAlreadyInProgress }
 
     guard let currentReadySession else {
       throw LocationSessionTransitionError.noReadySession
@@ -199,6 +191,7 @@ final class LocationSessionCoordinator: ObservableObject {
       self.phaseBeforeApplying = self.state.application
     }
     if advancingEpoch { locationEpoch &+= 1 }
+    self.pendingRequestIsQueued = false
     self.pendingRequest = request
     setApplicationPhase(.applying(requestID: request.id, coordinate: desiredLocation))
 
@@ -290,7 +283,9 @@ final class LocationSessionCoordinator: ObservableObject {
       if advancingEpoch { locationEpoch &+= 1 }
       return nil
     case .queued:
-      // .queued must not activate or acknowledge; leave applying/pending and return error
+      // .queued must not activate or acknowledge; leave applying/pending and mark as
+      // queued so a follow-up Move or Joystick step may explicitly supersede it (BL-023).
+      self.pendingRequestIsQueued = true
       return .receiptNotApplied
     case .failed(let code):
       // .failed must not activate; set application failed, consume pending
@@ -889,5 +884,15 @@ extension LocationSessionCoordinator {
     reconnectingRecoveryID = nil
     state.connection = .unavailable
     locationEpoch &+= 1
+  }
+
+  /// True while a non-queued application request is actively awaiting a reply (BL-023).
+  var hasActiveNonQueuedApplication: Bool {
+    pendingRequest != nil && !pendingRequestIsQueued
+  }
+
+  /// Identifier of a `.queued` pending request that a newer Move or Joystick step may supersede.
+  var queuedPendingRequestID: UUID? {
+    pendingRequestIsQueued ? pendingRequest?.id : nil
   }
 }
