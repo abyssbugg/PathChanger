@@ -6,6 +6,7 @@
 //  Provides secure, consistent environment variables for all process operations.
 //
 
+import Darwin
 import Foundation
 
 enum AppRuntimeEnvironment {
