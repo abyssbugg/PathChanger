@@ -14,9 +14,8 @@
 //  `RouteInterpolator` returns 0 for invalid input, whereas `RouteRecorder` assumes it has
 //  already filtered). Validate before calling if the result matters.
 //
-//  Note: `GPXParser` uses `CLLocation.distance(from:)` instead, which is
-//  ellipsoidal rather than spherical and therefore returns slightly different values for
-//  the same pair of points. Unifying those two is tracked separately.
+//  `GPXParser` also delegates `GPXFile.totalDistance` here so every distance
+//  calculation in the app shares this single geodesy implementation (BL-019).
 //
 
 import Foundation
