@@ -941,7 +941,8 @@ class AppState: ObservableObject, LocationTerminationHandling {
     }
     private static let waitingForLocationApplicationText = "The location is still applying. Press Move again when it finishes."
     private func refuseMoveWhileStandaloneApplicationPending() -> Bool {
-        guard !isMovementEngineRunning, unwindingEngineTask == nil, locationSessionCoordinator.hasActiveNonQueuedApplication else { return false }
+        guard !isMovementEngineRunning, unwindingEngineTask == nil, automaticReconnectTask == nil, locationRecoveryTask == nil,
+              locationSessionCoordinator.hasActiveNonQueuedApplication else { return false }
         statusMessage = Self.waitingForLocationApplicationText
         Logger.info("[Move] Not started (\(activeMode)): a location application is still awaiting its receipt", category: .session)
         return true
@@ -1820,12 +1821,12 @@ class AppState: ObservableObject, LocationTerminationHandling {
             Logger.info("[Move] Not started (\(activeMode)): a one-shot Move is still applying", category: .session)
             return
         }
-        guard !refuseMoveWhileStandaloneApplicationPending() else { return }
         // Stop Tunnel's latch refuses Move before it changes anything: only a Start lifts it (G5 H1(a)).
         guard !moveBlockedByStopLatch else {
             Logger.info("[Location] Move refused: Stop latch active", category: .session)
             return
         }
+        guard !refuseMoveWhileStandaloneApplicationPending() else { return }
         // Move is an explicit user action: it lifts a previous Stop Tunnel's block.
         if let selectedDevice {
             tunnelQuitController.resumeLocationCommands(for: selectedDevice.id)
