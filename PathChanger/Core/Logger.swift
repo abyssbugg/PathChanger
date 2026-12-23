@@ -5,6 +5,7 @@
 //  Enhanced structured logging utility with file logging support
 //
 
+import Darwin
 import Foundation
 import os.log
 
@@ -304,8 +305,7 @@ actor FileLogger {
 
             for file in logFiles {
                 let dest = exportDir.appendingPathComponent(file.lastPathComponent)
-                try fileManager.copyItem(at: file, to: dest)
-                try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: dest.path)
+                try Self.copyRegularFileOwnerOnly(from: file, to: dest)
             }
         } catch {
             try? fileManager.removeItem(at: exportRoot)
@@ -336,6 +336,39 @@ actor FileLogger {
             return nil
         }
         return archiveURL
+    }
+
+    private static func copyRegularFileOwnerOnly(from source: URL, to destination: URL) throws {
+        let srcFD = Darwin.open(source.path, O_RDONLY | O_NOFOLLOW)
+        guard srcFD >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { Darwin.close(srcFD) }
+        var st = stat()
+        guard fstat(srcFD, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { throw POSIXError(.EINVAL) }
+        let dstFD = Darwin.open(destination.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+        guard dstFD >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { Darwin.close(dstFD) }
+        guard fchmod(dstFD, 0o600) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EPERM) }
+        var buffer = [UInt8](repeating: 0, count: 65_536)
+        while true {
+            let count = Darwin.read(srcFD, &buffer, buffer.count)
+            if count == 0 { break }
+            if count < 0 {
+                if errno == EINTR { continue }
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            var offset = 0
+            while offset < count {
+                let wrote = buffer.withUnsafeBytes { raw -> Int in
+                    guard let base = raw.baseAddress else { return -1 }
+                    return Darwin.write(dstFD, base.advanced(by: offset), count - offset)
+                }
+                if wrote < 0 {
+                    if errno == EINTR { continue }
+                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                }
+                offset += wrote
+            }
+        }
     }
 
     private func openCurrentLogFile(day: String? = nil) {
@@ -603,7 +636,7 @@ enum LogRedaction {
     private static let bareCoordinatePairPattern: NSRegularExpression = {
         do {
             return try NSRegularExpression(
-                pattern: "(?<![\\w.+-])(?<!\\d:)(?:[+-]?(?:90\\.0{2,}|[0-8]?\\d\\.\\d{2,}))[ \\t]*,[ \\t]*(?:[+-]?(?:180\\.0{2,}|(?:1[0-7]\\d|[0-9]?\\d)\\.\\d{2,}))(?![\\w:%])(?!\\.\\d)"
+                pattern: "(?<![\\w.+-])(?<!\\d:)(?:[+-]?(?:90\\.0{2,}|[0-8]?\\d\\.\\d{2,}))[ \\t]*,[ \\t]*(?:[+-]?(?:180\\.0{2,}|(?:1[0-7]\\d|[0-9]?\\d)\\.\\d{2,}))(?![\\w:%-])(?!\\.\\d)"
             )
         } catch {
             preconditionFailure("Invalid bareCoordinatePairPattern regex: \(error)")

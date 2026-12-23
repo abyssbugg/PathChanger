@@ -210,14 +210,20 @@ final class LoggerSessionTests: XCTestCase {
     }
 
     func testSessionIdAccessIsThreadSafeUnderConcurrentReadsAndWrites() {
+        let seenLock = NSLock()
+        var seen: Set<String> = [Logger.sessionId]
         DispatchQueue.concurrentPerform(iterations: 200) { idx in
             if idx.isMultiple(of: 3) {
                 Logger.startNewSession()
             } else {
                 let current = Logger.sessionId
                 XCTAssertNotNil(UUID(uuidString: current))
+                seenLock.lock()
+                seen.insert(current)
+                seenLock.unlock()
             }
         }
+        XCTAssertGreaterThan(seen.count, 1, "startNewSession() must visibly rotate Logger.sessionId")
     }
 }
 
@@ -560,8 +566,8 @@ final class LogRedactionPrivacyTests: XCTestCase {
             "ts 2026-12-22 10:20:30.45, 50.60 at 12:34.56, 12.34"
         )
         XCTAssertEqual(
-            LogRedaction.redact("tokens 2026-01-12.34, 56.78 foo-35.67, 139.65 v12.50, 34.25 12.50, 34.25ms"),
-            "tokens 2026-01-12.34, 56.78 foo-35.67, 139.65 v12.50, 34.25 12.50, 34.25ms"
+            LogRedaction.redact("tokens 2026-01-12.34, 56.78 foo-35.67, 139.65 v12.50, 34.25 12.50, 34.25ms versions 12.50, 34.25-rc1"),
+            "tokens 2026-01-12.34, 56.78 foo-35.67, 139.65 v12.50, 34.25 12.50, 34.25ms versions 12.50, 34.25-rc1"
         )
     }
 
@@ -889,6 +895,7 @@ final class LoggerPrivacyIntegrationTests: XCTestCase {
         let body = String(source[fnStart.lowerBound..<fnEnd.lowerBound])
         XCTAssertFalse(body.contains("Task {"), "writeToFile must not spawn an unstructured Task per log line (BL-018)")
         XCTAssertFalse(body.contains("Task.detached"), "writeToFile must not spawn a detached Task per log line (BL-018)")
+        XCTAssertTrue(body.contains("fileLogQueue.yield("), "writeToFile must enqueue entries into fileLogQueue")
         XCTAssertTrue(source.contains("AsyncStream<LogEntry>.makeStream"), "File logging must funnel writes through a bounded AsyncStream consumer")
         XCTAssertTrue(source.contains("bufferingPolicy: .bufferingNewest("), "File log stream must use a bounded buffering policy")
     }
