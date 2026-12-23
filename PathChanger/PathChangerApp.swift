@@ -932,14 +932,27 @@ class AppState: ObservableObject, LocationTerminationHandling {
 
     private var lastClearNotSent = false
     private var canBeginLocationOperation: Bool { locationClearTask == nil && unresolvedClearSession == nil }
-    private var canEnterPlannedApplication: Bool {
-        canBeginLocationOperation && !locationSessionCoordinator.hasActiveNonQueuedApplication
-    }
+    private var canEnterPlannedApplication: Bool { canBeginLocationOperation && !locationSessionCoordinator.hasActiveNonQueuedApplication }
     private func beginCoordinatedApplication() throws -> LocationApplicationRequest {
-        let supersededQueuedID = locationSessionCoordinator.queuedPendingRequestID
-        let request = try locationSessionCoordinator.beginApplication(supersedingPending: supersededQueuedID != nil)
-        if let supersededQueuedID { pendingApplications.removeValue(forKey: supersededQueuedID) }
+        let superseded = locationSessionCoordinator.queuedPendingRequestID
+        let request = try locationSessionCoordinator.beginApplication(supersedingPending: superseded != nil)
+        if let superseded { pendingApplications.removeValue(forKey: superseded) }
         return request
+    }
+    private static let waitingForLocationApplicationText = "The location is still applying. Press Move again when it finishes."
+    private func refuseMoveWhileStandaloneApplicationPending() -> Bool {
+        guard !isMovementEngineRunning, unwindingEngineTask == nil, locationSessionCoordinator.hasActiveNonQueuedApplication else { return false }
+        statusMessage = Self.waitingForLocationApplicationText
+        Logger.info("[Move] Not started (\(activeMode)): a location application is still awaiting its receipt", category: .session)
+        return true
+    }
+    private func handleRejectedReceipt(_ receipt: LocationInjectionReceipt, request: LocationApplicationRequest, mode: AppMode, result: LocationSessionTransitionError?) {
+        let message = String(format: L10n.text("status.updateRejected", "Location update rejected: %@"), String(describing: result))
+        Logger.error("[Apply] Receipt rejected (\(mode)): \(String(describing: result)); gen=\(receipt.sessionGeneration) transport=\(receipt.transport) endpoint=\(receipt.endpointClass) outcome=\(receipt.outcome)", category: .session)
+        _ = locationSessionCoordinator.releaseRejectedPendingApplication(requestID: request.id, outcome: receipt.outcome, reason: message)
+        pendingApplications.removeValue(forKey: request.id)
+        isSimulating = locationSessionCoordinator.state.application.isActive
+        statusMessage = message
     }
     private func handleApplyFailure(_ error: Error, mode: AppMode, ownRequestID: UUID?) {
         guard error as? LocationSessionTransitionError != .applicationAlreadyInProgress else { return }
@@ -1807,6 +1820,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
             Logger.info("[Move] Not started (\(activeMode)): a one-shot Move is still applying", category: .session)
             return
         }
+        guard !refuseMoveWhileStandaloneApplicationPending() else { return }
         // Stop Tunnel's latch refuses Move before it changes anything: only a Start lifts it (G5 H1(a)).
         guard !moveBlockedByStopLatch else {
             Logger.info("[Location] Move refused: Stop latch active", category: .session)
@@ -1893,6 +1907,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
         trailEpoch: Int? = nil
     ) async -> LocationInjectionReceipt? {
         guard canEnterPlannedApplication else {
+            if locationSessionCoordinator.hasActiveNonQueuedApplication { statusMessage = Self.waitingForLocationApplicationText }
             Logger.info("[Apply] Skipped (\(mode)): Clear or active application in flight", category: .session)
             return nil
         }
@@ -2026,11 +2041,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
                 return nil
             }
 
-            Logger.error("[Apply] Receipt rejected (\(mode)): \(String(describing: result)); gen=\(receipt.sessionGeneration) transport=\(receipt.transport) endpoint=\(receipt.endpointClass) outcome=\(receipt.outcome)", category: .session)
-            _ = locationSessionCoordinator.cancelPendingApplication(requestID: request.id)
-            pendingApplications.removeValue(forKey: request.id)
-            isSimulating = currentLocation != nil
-            statusMessage = String(format: L10n.text("status.updateRejected", "Location update rejected: %@"), String(describing: result))
+            handleRejectedReceipt(receipt, request: request, mode: mode, result: result)
             return nil
         } catch {
             guard locationClearTask == nil,

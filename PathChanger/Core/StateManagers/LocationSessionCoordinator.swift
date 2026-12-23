@@ -895,4 +895,25 @@ extension LocationSessionCoordinator {
   var queuedPendingRequestID: UUID? {
     pendingRequestIsQueued ? pendingRequest?.id : nil
   }
+
+  /// Releases a pending request whose returned receipt failed validation (BL-023).
+  /// When the receipt reported `.applied`, the device may hold an unverified location,
+  /// so transition to `.uncertain` (keeping `lastAcknowledgedReceipt` as context)
+  /// instead of falsely restoring `.idle` or `.active`. Otherwise cancel cleanly.
+  @discardableResult
+  func releaseRejectedPendingApplication(
+    requestID: UUID,
+    outcome: LocationInjectionOutcome,
+    reason: String
+  ) -> LocationSessionTransitionError? {
+    if case .applied = outcome {
+      guard let pendingRequest else { return .noPendingRequest }
+      guard requestID == pendingRequest.id else { return .requestMismatch }
+      self.pendingRequest = nil
+      setApplicationPhase(.uncertain(lastReceipt: state.lastAcknowledgedReceipt, reason: reason))
+      locationEpoch &+= 1
+      return nil
+    }
+    return cancelPendingApplication(requestID: requestID)
+  }
 }

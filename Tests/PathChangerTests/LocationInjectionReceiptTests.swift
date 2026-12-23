@@ -407,6 +407,7 @@ final class LocationApplicationConcurrencyTests: XCTestCase {
         }
         XCTAssertEqual(pendingID, active.id)
         XCTAssertEqual(coord, first)
+        XCTAssertNotNil(state.statusMessage, "refused Move must give user feedback")
         let calls = await fake.calls()
         XCTAssertTrue(calls.isEmpty, "skipped concurrent Move must not call injector.apply")
 
@@ -419,11 +420,44 @@ final class LocationApplicationConcurrencyTests: XCTestCase {
         XCTAssertFalse(state.isLocationApplicationInFlight)
     }
 
+    func testAppStateFirstMoveInvalidAppliedReceiptBecomesUncertainNeverIdleAndAllowsFollowUpMove() async throws {
+        let fake = FakeLocationInjector()
+        let (state, session) = makeReadyAppState(fake: fake)
+
+        // First Move returns `.applied` for a mismatched coordinate: the phone may hold an
+        // unverified simulated location, so state must be `.uncertain` (never `.idle`),
+        // pending work must clear, and a follow-up Move must succeed (BL-023).
+        state.stageLocation(first, for: .teleport)
+        let badMove = Task { await state.startSimulation() }
+        await fake.waitUntilApplicationPending()
+        await fake.releaseNextApplication(
+            session: session,
+            outcome: .applied,
+            coordinateOverride: LocationCoordinate(latitude: 0, longitude: 0)
+        )
+        await badMove.value
+        XCTAssertFalse(state.isLocationApplicationInFlight)
+        XCTAssertFalse(state.locationSessionCoordinator.hasActiveNonQueuedApplication)
+        guard case .uncertain(let lastReceipt, _) = state.locationSessionCoordinator.state.application else {
+            return XCTFail("Expected .uncertain after invalid .applied receipt on first Move, got \(state.locationSessionCoordinator.state.application)")
+        }
+        XCTAssertNil(lastReceipt)
+        XCTAssertFalse(state.isSimulating)
+
+        state.stageLocation(second, for: .teleport)
+        let followUp = Task { await state.startSimulation() }
+        await fake.waitUntilApplicationPending()
+        await fake.releaseNextApplication(session: session, outcome: .applied)
+        await followUp.value
+        XCTAssertEqual(state.currentLocation, second)
+        XCTAssertFalse(state.isLocationApplicationInFlight)
+    }
+
     func testAppStateRejectedReceiptClearsPendingAndAllowsFollowUpMove() async throws {
         let fake = FakeLocationInjector()
         let (state, session) = makeReadyAppState(fake: fake)
 
-        // Establish a held location first so we also prove a rejected receipt preserves it.
+        // Establish a held location first.
         state.stageLocation(first, for: .teleport)
         let initial = Task { await state.startSimulation() }
         await fake.waitUntilApplicationPending()
@@ -431,8 +465,9 @@ final class LocationApplicationConcurrencyTests: XCTestCase {
         await initial.value
         XCTAssertEqual(state.currentLocation, first)
 
-        // Next Move receives a mismatched-coordinate receipt: coordinator rejects it, and
-        // applyPlannedLocation must clear that pending request so subsequent Moves are not wedged.
+        // Next Move receives a mismatched-coordinate `.applied` receipt: coordinator marks
+        // application `.uncertain` (retaining the prior acknowledged receipt as context without
+        // falsely claiming it is still `.active`), clears pending work, and allows follow-up Move.
         state.stageLocation(second, for: .teleport)
         let badMove = Task { await state.startSimulation() }
         await fake.waitUntilApplicationPending()
@@ -444,7 +479,10 @@ final class LocationApplicationConcurrencyTests: XCTestCase {
         await badMove.value
         XCTAssertFalse(state.isLocationApplicationInFlight, "rejected receipt must not leave application in flight")
         XCTAssertFalse(state.locationSessionCoordinator.hasActiveNonQueuedApplication)
-        XCTAssertEqual(state.currentLocation, first, "held location must survive a rejected Move")
+        guard case .uncertain(let lastReceipt, _) = state.locationSessionCoordinator.state.application else {
+            return XCTFail("Expected .uncertain after invalid .applied receipt, got \(state.locationSessionCoordinator.state.application)")
+        }
+        XCTAssertEqual(lastReceipt?.coordinate, first, "last acknowledged receipt stays as uncertain context")
 
         // Follow-up Move succeeds cleanly.
         let followUp = Task { await state.startSimulation() }
