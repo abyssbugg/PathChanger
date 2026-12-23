@@ -339,15 +339,19 @@ actor FileLogger {
     }
 
     private static func copyRegularFileOwnerOnly(from source: URL, to destination: URL) throws {
-        let srcFD = Darwin.open(source.path, O_RDONLY | O_NOFOLLOW)
+        let srcFD = Darwin.open(source.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard srcFD >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         defer { Darwin.close(srcFD) }
-        var st = stat()
-        guard fstat(srcFD, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { throw POSIXError(.EINVAL) }
-        let dstFD = Darwin.open(destination.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+        var fileStat = stat()
+        guard fstat(srcFD, &fileStat) == 0, (fileStat.st_mode & S_IFMT) == S_IFREG else { throw POSIXError(.EINVAL) }
+        let dstFD = Darwin.open(destination.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard dstFD >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         defer { Darwin.close(dstFD) }
         guard fchmod(dstFD, 0o600) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EPERM) }
+        try copyDescriptorBytes(from: srcFD, to: dstFD)
+    }
+
+    private static func copyDescriptorBytes(from srcFD: Int32, to dstFD: Int32) throws {
         var buffer = [UInt8](repeating: 0, count: 65_536)
         while true {
             let count = Darwin.read(srcFD, &buffer, buffer.count)
@@ -356,18 +360,23 @@ actor FileLogger {
                 if errno == EINTR { continue }
                 throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
             }
-            var offset = 0
-            while offset < count {
-                let wrote = buffer.withUnsafeBytes { raw -> Int in
-                    guard let base = raw.baseAddress else { return -1 }
-                    return Darwin.write(dstFD, base.advanced(by: offset), count - offset)
-                }
-                if wrote < 0 {
-                    if errno == EINTR { continue }
-                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-                }
-                offset += wrote
+            try writeAllBytes(buffer, count: count, to: dstFD)
+        }
+    }
+
+    private static func writeAllBytes(_ buffer: [UInt8], count: Int, to dstFD: Int32) throws {
+        var offset = 0
+        while offset < count {
+            let wrote = buffer.withUnsafeBytes { raw -> Int in
+                guard let base = raw.baseAddress else { return -1 }
+                return Darwin.write(dstFD, base.advanced(by: offset), count - offset)
             }
+            if wrote < 0 {
+                if errno == EINTR { continue }
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            guard wrote > 0 else { throw POSIXError(.EIO) }
+            offset += wrote
         }
     }
 

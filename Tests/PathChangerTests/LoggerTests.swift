@@ -210,8 +210,9 @@ final class LoggerSessionTests: XCTestCase {
     }
 
     func testSessionIdAccessIsThreadSafeUnderConcurrentReadsAndWrites() {
+        let initial = Logger.sessionId
         let seenLock = NSLock()
-        var seen: Set<String> = [Logger.sessionId]
+        var seen: Set<String> = [initial]
         DispatchQueue.concurrentPerform(iterations: 200) { idx in
             if idx.isMultiple(of: 3) {
                 Logger.startNewSession()
@@ -223,7 +224,9 @@ final class LoggerSessionTests: XCTestCase {
                 seenLock.unlock()
             }
         }
-        XCTAssertGreaterThan(seen.count, 1, "startNewSession() must visibly rotate Logger.sessionId")
+        let finalID = Logger.sessionId
+        seen.insert(finalID)
+        XCTAssertTrue(seen.count > 1 || finalID != initial, "startNewSession() must visibly rotate Logger.sessionId")
     }
 }
 
@@ -795,7 +798,9 @@ final class FileLoggerHardeningTests: XCTestCase {
         let unpack = await BoundedProcessRunner(timeout: 15).run(executable: "/usr/bin/ditto", arguments: ["-x", "-k", first.path, unpackDir.path])
         XCTAssertTrue(unpack.succeeded)
         let unpackedLogs = unpackDir.appendingPathComponent("PathChanger-Logs")
-        XCTAssertEqual(posixPermissions(of: unpackedLogs.appendingPathComponent("loose.log")), 0o600)
+        let unpackedLoose = unpackedLogs.appendingPathComponent("loose.log")
+        XCTAssertEqual(posixPermissions(of: unpackedLoose), 0o600)
+        XCTAssertEqual(try String(contentsOf: unpackedLoose, encoding: .utf8), "loose")
         XCTAssertFalse(FileManager.default.fileExists(atPath: unpackedLogs.appendingPathComponent("link.log").path))
     }
 
