@@ -305,6 +305,25 @@ final class PythonPathResolverTests: XCTestCase {
         }
     }
 
+    func testProbeRunnerAccessIsThreadSafeUnderConcurrentReadsAndWrites() async {
+        let original = PythonPathResolver.probeRunner
+        defer { PythonPathResolver.probeRunner = original }
+        DispatchQueue.concurrentPerform(iterations: 200) { idx in
+            if idx.isMultiple(of: 3) {
+                PythonPathResolver.probeRunner = { _, _, _ in
+                    BoundedSeparatedProcessResult(termination: .exited(0), stdout: "iter-\(idx)", stderr: "")
+                }
+            } else {
+                _ = PythonPathResolver.probeRunner
+            }
+        }
+        PythonPathResolver.probeRunner = { _, _, _ in
+            BoundedSeparatedProcessResult(termination: .exited(0), stdout: "bl018-sentinel", stderr: "")
+        }
+        let observed = await PythonPathResolver.probeRunner("/usr/bin/true", [], 1)
+        XCTAssertEqual(observed.stdout, "bl018-sentinel", "probeRunner setter must persist assigned closures")
+    }
+
     // MARK: - F-07: PEP 440-safe version floor
 
     /// Pre-release suffixes (`rc`/`a`/`b`/`dev`), post releases, epochs, and plain

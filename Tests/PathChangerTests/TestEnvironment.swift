@@ -5,6 +5,7 @@
 //  Shared test-environment helpers.
 //
 
+import Darwin
 import XCTest
 @testable import PathChanger
 
