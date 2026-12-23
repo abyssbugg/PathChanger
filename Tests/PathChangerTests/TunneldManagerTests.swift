@@ -2000,10 +2000,12 @@ final class TunneldManagerTests: XCTestCase {
         // stop deterministically instead of sleeping a fixed 500 ms per test (BL-035).
         manager.deviceConnector = inertConnector
         let quitStopResult = await manager.stopTunnelForQuit()
-        manager.stopTunnel()
         XCTAssertEqual(quitStopResult, .stopped, "tearDown must confirm tunnel cleanup")
         // Other suites share this singleton and start with no connector, as before.
-        if quitStopResult == .stopped { manager.deviceConnector = nil }
+        if quitStopResult == .stopped {
+            manager.stopTunnel()
+            manager.deviceConnector = nil
+        }
         inertConnector = nil
 
         manager.settings = AppPreferences.store
