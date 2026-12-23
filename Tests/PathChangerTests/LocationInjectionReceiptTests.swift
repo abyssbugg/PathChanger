@@ -314,3 +314,223 @@ final class LocationMayBeActiveTests: XCTestCase {
                        "the queue builds its failed receipt only through queuedFailure")
     }
 }
+
+// MARK: - BL-023 pending-application guard
+
+@MainActor
+final class LocationApplicationConcurrencyTests: XCTestCase {
+    private let first = LocationCoordinate(latitude: 37.7749, longitude: -122.4194)
+    private let second = LocationCoordinate(latitude: 35.6762, longitude: 139.6503)
+
+    func testBeginApplicationWhenPendingExistsThrowsWithoutOverwritingPending() throws {
+        let coordinator = LocationSessionCoordinator(injector: FakeLocationInjector())
+        let identity = LocationSessionIdentity(
+            stableDeviceID: "device-123", transport: .wifi, endpointClass: .direct, generation: 1
+        )
+        coordinator.connectionReady(identity)
+        coordinator.select(first, mode: .teleport)
+        let pending = try coordinator.beginApplication()
+
+        coordinator.select(second, mode: .teleport)
+        XCTAssertThrowsError(try coordinator.beginApplication()) { error in
+            XCTAssertEqual(error as? LocationSessionTransitionError, .applicationAlreadyInProgress)
+        }
+
+        guard case .applying(let activePendingID, let activeCoord) = coordinator.state.application else {
+            return XCTFail("Expected first pending request to remain applying, got \(coordinator.state.application)")
+        }
+        XCTAssertEqual(activePendingID, pending.id)
+        XCTAssertEqual(activeCoord, first)
+
+        let firstReceipt = LocationInjectionReceipt(
+            requestID: pending.id, session: UUID(), coordinate: first, transport: .wifi,
+            endpointClass: .direct, sessionGeneration: 1, completedAt: Date(), outcome: .applied
+        )
+        XCTAssertNil(coordinator.accept(firstReceipt), "Original pending request must still accept cleanly")
+        XCTAssertEqual(coordinator.state.lastAcknowledgedReceipt, firstReceipt)
+    }
+
+    func testBeginApplicationWhenSupersedingPendingReplacesPendingAndKeepsHeldWhileApplying() throws {
+        let coordinator = LocationSessionCoordinator(injector: FakeLocationInjector())
+        let held = LocationCoordinate(latitude: 36.30, longitude: -86.62)
+        let identity = LocationSessionIdentity(
+            stableDeviceID: "device-123", transport: .wifi, endpointClass: .direct, generation: 1
+        )
+        coordinator.connectionReady(identity)
+        coordinator.select(held, mode: .teleport)
+        let initial = try coordinator.beginApplication()
+        let heldReceipt = LocationInjectionReceipt(
+            requestID: initial.id, session: UUID(), coordinate: held, transport: .wifi,
+            endpointClass: .direct, sessionGeneration: 1, completedAt: Date(), outcome: .applied
+        )
+        XCTAssertNil(coordinator.accept(heldReceipt))
+
+        coordinator.select(first, mode: .joystick)
+        let step1 = try coordinator.beginApplication()
+        XCTAssertEqual(coordinator.state.heldWhileApplying, heldReceipt)
+
+        coordinator.select(second, mode: .joystick)
+        let replacement = try coordinator.beginApplication(supersedingPending: true)
+        XCTAssertNotEqual(replacement.id, step1.id)
+        XCTAssertEqual(coordinator.state.heldWhileApplying, heldReceipt)
+
+        let staleReceipt = LocationInjectionReceipt(
+            requestID: step1.id, session: UUID(), coordinate: first, transport: .wifi,
+            endpointClass: .direct, sessionGeneration: 1, completedAt: Date(), outcome: .applied
+        )
+        XCTAssertEqual(coordinator.accept(staleReceipt), .requestMismatch)
+
+        let replacementReceipt = LocationInjectionReceipt(
+            requestID: replacement.id, session: UUID(), coordinate: second, transport: .wifi,
+            endpointClass: .direct, sessionGeneration: 1, completedAt: Date(), outcome: .applied
+        )
+        XCTAssertNil(coordinator.accept(replacementReceipt))
+        XCTAssertEqual(coordinator.state.lastAcknowledgedReceipt?.coordinate, second)
+    }
+
+    func testAppStateConcurrentMoveWhileApplyingSkipsWithoutClobberingDesiredOrPending() async throws {
+        let fake = FakeLocationInjector()
+        let (state, session) = makeReadyAppState(fake: fake)
+
+        // Seed an active non-queued application directly on the coordinator so
+        // `isOneShotMoveInFlight == false` and `startSimulation()` reaches
+        // `applyPlannedLocation()`'s `canEnterPlannedApplication` guard (BL-023).
+        state.locationSessionCoordinator.select(first, mode: .teleport)
+        let active = try state.locationSessionCoordinator.beginApplication()
+
+        state.stageLocation(second, for: .teleport)
+        await state.startSimulation()
+
+        XCTAssertEqual(state.locationSessionCoordinator.state.desiredLocation, first)
+        guard case .applying(let pendingID, let coord) = state.locationSessionCoordinator.state.application else {
+            return XCTFail("Expected active request to stay applying, got \(state.locationSessionCoordinator.state.application)")
+        }
+        XCTAssertEqual(pendingID, active.id)
+        XCTAssertEqual(coord, first)
+        XCTAssertNotNil(state.statusMessage, "refused Move must give user feedback")
+        let calls = await fake.calls()
+        XCTAssertTrue(calls.isEmpty, "skipped concurrent Move must not call injector.apply")
+
+        let receipt = LocationInjectionReceipt(
+            requestID: active.id, session: UUID(), coordinate: first, transport: session.transport,
+            endpointClass: session.endpointClass, sessionGeneration: session.generation,
+            completedAt: Date(), outcome: .applied
+        )
+        XCTAssertNil(state.locationSessionCoordinator.accept(receipt))
+        XCTAssertFalse(state.isLocationApplicationInFlight)
+    }
+
+    func testAppStateFirstMoveInvalidAppliedReceiptBecomesUncertainNeverIdleAndAllowsFollowUpMove() async throws {
+        let fake = FakeLocationInjector()
+        let (state, session) = makeReadyAppState(fake: fake)
+
+        // First Move returns `.applied` for a mismatched coordinate: the phone may hold an
+        // unverified simulated location, so state must be `.uncertain` (never `.idle`),
+        // pending work must clear, and a follow-up Move must succeed (BL-023).
+        state.stageLocation(first, for: .teleport)
+        let badMove = Task { await state.startSimulation() }
+        await fake.waitUntilApplicationPending()
+        await fake.releaseNextApplication(
+            session: session,
+            outcome: .applied,
+            coordinateOverride: LocationCoordinate(latitude: 0, longitude: 0)
+        )
+        await badMove.value
+        XCTAssertFalse(state.isLocationApplicationInFlight)
+        XCTAssertFalse(state.locationSessionCoordinator.hasActiveNonQueuedApplication)
+        guard case .uncertain(let lastReceipt, _) = state.locationSessionCoordinator.state.application else {
+            return XCTFail("Expected .uncertain after invalid .applied receipt on first Move, got \(state.locationSessionCoordinator.state.application)")
+        }
+        XCTAssertNil(lastReceipt)
+        XCTAssertFalse(state.isSimulating)
+
+        state.stageLocation(second, for: .teleport)
+        let followUp = Task { await state.startSimulation() }
+        await fake.waitUntilApplicationPending()
+        await fake.releaseNextApplication(session: session, outcome: .applied)
+        await followUp.value
+        XCTAssertEqual(state.currentLocation, second)
+        XCTAssertFalse(state.isLocationApplicationInFlight)
+    }
+
+    func testAppStateRejectedReceiptClearsPendingAndAllowsFollowUpMove() async throws {
+        let fake = FakeLocationInjector()
+        let (state, session) = makeReadyAppState(fake: fake)
+
+        // Establish a held location first.
+        state.stageLocation(first, for: .teleport)
+        let initial = Task { await state.startSimulation() }
+        await fake.waitUntilApplicationPending()
+        await fake.releaseNextApplication(session: session, outcome: .applied)
+        await initial.value
+        XCTAssertEqual(state.currentLocation, first)
+
+        // Next Move receives a mismatched-coordinate `.applied` receipt: coordinator marks
+        // application `.uncertain` (retaining the prior acknowledged receipt as context without
+        // falsely claiming it is still `.active`), clears pending work, and allows follow-up Move.
+        state.stageLocation(second, for: .teleport)
+        let badMove = Task { await state.startSimulation() }
+        await fake.waitUntilApplicationPending()
+        await fake.releaseNextApplication(
+            session: session,
+            outcome: .applied,
+            coordinateOverride: LocationCoordinate(latitude: 0, longitude: 0)
+        )
+        await badMove.value
+        XCTAssertFalse(state.isLocationApplicationInFlight, "rejected receipt must not leave application in flight")
+        XCTAssertFalse(state.locationSessionCoordinator.hasActiveNonQueuedApplication)
+        guard case .uncertain(let lastReceipt, _) = state.locationSessionCoordinator.state.application else {
+            return XCTFail("Expected .uncertain after invalid .applied receipt, got \(state.locationSessionCoordinator.state.application)")
+        }
+        XCTAssertEqual(lastReceipt?.coordinate, first, "last acknowledged receipt stays as uncertain context")
+
+        // Follow-up Move succeeds cleanly.
+        let followUp = Task { await state.startSimulation() }
+        await fake.waitUntilApplicationPending()
+        await fake.releaseNextApplication(session: session, outcome: .applied)
+        await followUp.value
+        XCTAssertEqual(state.currentLocation, second)
+        XCTAssertFalse(state.isLocationApplicationInFlight)
+    }
+
+    func testAppStateFollowUpMoveAfterQueuedReceiptSupersedesCleanlyWithoutLeakingPending() async throws {
+        let fake = FakeLocationInjector()
+        let (state, session) = makeReadyAppState(fake: fake)
+        state.stageLocation(first, for: .teleport)
+        let queuedMove = Task { await state.startSimulation() }
+        await fake.waitUntilApplicationPending()
+        await fake.releaseNextApplication(session: session, outcome: .queued)
+        await queuedMove.value
+        XCTAssertNotNil(state.locationSessionCoordinator.queuedPendingRequestID)
+
+        // Follow-up Move supersedes the queued request cleanly and drains pendingApplications.
+        state.stageLocation(second, for: .teleport)
+        let followUp = Task { await state.startSimulation() }
+        await fake.waitUntilApplicationPending()
+        await fake.releaseNextApplication(session: session, outcome: .applied)
+        await followUp.value
+        XCTAssertEqual(state.currentLocation, second)
+        XCTAssertNil(state.locationSessionCoordinator.queuedPendingRequestID)
+        XCTAssertFalse(state.isLocationApplicationInFlight, "superseded queued request must not leak pendingApplications")
+    }
+
+    private func makeReadyAppState(fake: FakeLocationInjector) -> (AppState, LocationSessionIdentity) {
+        let state = AppState(
+            startBackgroundServices: false,
+            locationInjector: fake
+        )
+        let device = Device(
+            id: "00000000-0000000000000002", displayName: "Test iPhone", connectionType: .wifi,
+            productType: "iPhone16,1", productVersion: "17.6", deviceName: "Test iPhone"
+        )
+        state.availableDevices = [device]
+        state.selectedDevice = device
+        state.isTunneldRunning = true
+        state.activeMode = AppMode.teleport
+        let session = LocationSessionIdentity(
+            stableDeviceID: device.id, transport: .wifi, endpointClass: .direct, generation: 1
+        )
+        state.locationSessionCoordinator.connectionReady(session)
+        return (state, session)
+    }
+}

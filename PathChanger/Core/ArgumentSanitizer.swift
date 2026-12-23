@@ -5,6 +5,7 @@
 //  Input validation and sanitization for security
 //
 
+import Darwin
 import Foundation
 
 /// Errors related to input validation
@@ -113,29 +114,7 @@ enum ArgumentSanitizer {
     /// - Parameter address: IPv6 address to validate (may include interface suffix)
     /// - Returns: True if the address is a valid IPv6 address
     static func isValidIPv6Address(_ address: String) -> Bool {
-        guard !address.isEmpty else { return false }
-
-        // Remove interface suffix if present (e.g., %en0 for link-local addresses)
-        // Store the suffix for validation if needed
-        let components = address.components(separatedBy: "%")
-        let cleanAddress = components[0]
-
-        // Validate interface suffix if present
-        if components.count > 1 {
-            let interfaceSuffix = components[1]
-            // Interface suffix should only contain alphanumeric characters
-            guard !interfaceSuffix.isEmpty,
-                  interfaceSuffix.allSatisfy({ $0.isLetter || $0.isNumber }) else {
-                return false
-            }
-        }
-
-        // Too many % signs is invalid
-        guard components.count <= 2 else { return false }
-
-        // Use inet_pton for accurate IPv6 validation
-        var addr = in6_addr()
-        return inet_pton(AF_INET6, cleanAddress, &addr) == 1
+        parseIPv6Address(address) != nil
     }
 
     /// Validate and extract IPv6 address components
@@ -145,6 +124,7 @@ enum ArgumentSanitizer {
         guard !address.isEmpty else { return nil }
 
         let components = address.components(separatedBy: "%")
+        guard components.count <= 2 else { return nil }
         let cleanAddress = components[0]
         let interfaceSuffix = components.count > 1 ? components[1] : nil
 
@@ -182,8 +162,12 @@ enum ArgumentSanitizer {
     /// - Returns: Sanitized argument
     /// - Throws: ValidationError if dangerous patterns detected
     static func sanitizeSingleArgument(_ argument: String) throws -> String {
-        // Check for path traversal attempts
-        if argument.contains("../") || argument.contains("..\\") {
+        // Check for path traversal attempts (embedded, bare "..", or trailing "/.." / "\..")
+        if argument == ".."
+            || argument.hasSuffix("/..")
+            || argument.hasSuffix("\\..")
+            || argument.contains("../")
+            || argument.contains("..\\") {
             throw ValidationError.pathTraversalAttempt(argument)
         }
 

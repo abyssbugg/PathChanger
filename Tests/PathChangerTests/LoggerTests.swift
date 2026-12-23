@@ -208,6 +208,26 @@ final class LoggerSessionTests: XCTestCase {
 
         XCTAssertNotEqual(Logger.sessionId, originalId)
     }
+
+    func testSessionIdAccessIsThreadSafeUnderConcurrentReadsAndWrites() {
+        let initial = Logger.sessionId
+        let seenLock = NSLock()
+        var seen: Set<String> = [initial]
+        DispatchQueue.concurrentPerform(iterations: 200) { idx in
+            if idx.isMultiple(of: 3) {
+                Logger.startNewSession()
+            } else {
+                let current = Logger.sessionId
+                XCTAssertNotNil(UUID(uuidString: current))
+                seenLock.lock()
+                seen.insert(current)
+                seenLock.unlock()
+            }
+        }
+        let finalID = Logger.sessionId
+        seen.insert(finalID)
+        XCTAssertTrue(seen.count > 1 || finalID != initial, "startNewSession() must visibly rotate Logger.sessionId")
+    }
 }
 
 // MARK: - Logger File Logging Tests
@@ -532,6 +552,26 @@ final class LogRedactionPrivacyTests: XCTestCase {
             LogRedaction.redact("LocationCoordinate(latitude: 1.5, longitude: 2.5)"),
             "LocationCoordinate(latitude: [redacted], longitude: [redacted])"
         )
+        XCTAssertEqual(LogRedaction.redact("moved to 35.6762, 139.6503 done"), "moved to [redacted] done")
+        XCTAssertEqual(LogRedaction.redact("moved to 35.6762, 139.6503."), "moved to [redacted].")
+        XCTAssertEqual(LogRedaction.redact("at -33.8688,151.2093 end"), "at [redacted] end")
+        XCTAssertEqual(LogRedaction.redact("at +35.6762, +139.6503 end"), "at [redacted] end")
+        XCTAssertEqual(LogRedaction.redact("coords:35.6762,139.6503"), "coords:[redacted]")
+        XCTAssertEqual(LogRedaction.redact("bounds 90.00, -180.00 ok"), "bounds [redacted] ok")
+        // Out-of-range numbers, versions, timestamps, hyphenated tokens, and unit suffixes survive.
+        XCTAssertEqual(LogRedaction.redact("oob 90.01, 139.65 and 35.67, 180.01"), "oob 90.01, 139.65 and 35.67, 180.01")
+        XCTAssertEqual(
+            LogRedaction.redact("versions 11.49.1, 17.4.1 and ios 17.4, 18.2"),
+            "versions 11.49.1, 17.4.1 and ios 17.4, 18.2"
+        )
+        XCTAssertEqual(
+            LogRedaction.redact("ts 2026-12-22 10:20:30.45, 50.60 at 12:34.56, 12.34"),
+            "ts 2026-12-22 10:20:30.45, 50.60 at 12:34.56, 12.34"
+        )
+        XCTAssertEqual(
+            LogRedaction.redact("tokens 2026-01-12.34, 56.78 foo-35.67, 139.65 v12.50, 34.25 12.50, 34.25ms versions 12.50, 34.25-rc1"),
+            "tokens 2026-01-12.34, 56.78 foo-35.67, 139.65 v12.50, 34.25 12.50, 34.25ms versions 12.50, 34.25-rc1"
+        )
     }
 
     func testIPAddressesAreRedacted() {
@@ -726,19 +766,42 @@ final class FileLoggerHardeningTests: XCTestCase {
         await logger.setEnabled(true)
         await logger.write(makeEntry("export me"))
 
+        // World-readable regular .log gets tightened to 0600 inside the zip; symlink .log is skipped.
+        let looseLog = dir.appendingPathComponent("loose.log")
+        FileManager.default.createFile(atPath: looseLog.path, contents: Data("loose".utf8))
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: looseLog.path)
+        let outsideTarget = dir.deletingLastPathComponent().appendingPathComponent("outside-\(UUID().uuidString).txt")
+        FileManager.default.createFile(atPath: outsideTarget.path, contents: Data("secret".utf8))
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: outsideTarget.path)
+        defer { try? FileManager.default.removeItem(at: outsideTarget) }
+        try FileManager.default.createSymbolicLink(at: dir.appendingPathComponent("link.log"), withDestinationURL: outsideTarget)
+
         guard let first = await logger.exportLogs(), let second = await logger.exportLogs() else {
             XCTFail("exportLogs should return archive URLs when logs exist")
             return
         }
-        XCTAssertNotEqual(
-            first.lastPathComponent, second.lastPathComponent,
-            "export must use a unique temp path, not a predictable one"
-        )
+        defer {
+            try? FileManager.default.removeItem(at: first.deletingLastPathComponent())
+            try? FileManager.default.removeItem(at: second.deletingLastPathComponent())
+        }
+        XCTAssertNotEqual(first.lastPathComponent, second.lastPathComponent, "export must use a unique temp path")
         XCTAssertTrue(FileManager.default.fileExists(atPath: first.path))
         let data = try Data(contentsOf: first)
         XCTAssertEqual(Array(data.prefix(2)), [0x50, 0x4B], "archive must be a zip (PK signature)")
-        try? FileManager.default.removeItem(at: first)
-        try? FileManager.default.removeItem(at: second)
+        XCTAssertEqual(posixPermissions(of: first), 0o600, "exported zip archive must be owner-only (0600)")
+        XCTAssertEqual(posixPermissions(of: second), 0o600, "exported zip archive must be owner-only (0600)")
+        XCTAssertEqual(posixPermissions(of: first.deletingLastPathComponent()), 0o700, "export directory must be owner-only (0700)")
+        XCTAssertEqual(posixPermissions(of: second.deletingLastPathComponent()), 0o700, "export directory must be owner-only (0700)")
+        XCTAssertEqual(posixPermissions(of: outsideTarget), 0o644, "symlink target outside log dir must not be chmod'd")
+
+        let unpackDir = makeLogDirectory("unpack")
+        let unpack = await BoundedProcessRunner(timeout: 15).run(executable: "/usr/bin/ditto", arguments: ["-x", "-k", first.path, unpackDir.path])
+        XCTAssertTrue(unpack.succeeded)
+        let unpackedLogs = unpackDir.appendingPathComponent("PathChanger-Logs")
+        let unpackedLoose = unpackedLogs.appendingPathComponent("loose.log")
+        XCTAssertEqual(posixPermissions(of: unpackedLoose), 0o600)
+        XCTAssertEqual(try String(contentsOf: unpackedLoose, encoding: .utf8), "loose")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: unpackedLogs.appendingPathComponent("link.log").path))
     }
 
     /// F-09: export failure must return nil, never crash.
@@ -819,5 +882,56 @@ final class LoggerPrivacyIntegrationTests: XCTestCase {
         Logger.setFileLoggingEnabled(false)
         try? await Task.sleep(nanoseconds: 200_000_000)
         XCTAssertFalse(FileLogger.shared.isEnabledSnapshot)
+    }
+
+    func testWriteToFileUsesBoundedStreamConsumerInsteadOfPerLineTask() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let source = try String(
+            contentsOf: root.appendingPathComponent("PathChanger/Core/Logger.swift"),
+            encoding: .utf8
+        )
+        guard let fnStart = source.range(of: "private static func writeToFile("),
+              let fnEnd = source.range(of: "// MARK: - Categories", range: fnStart.upperBound..<source.endIndex) else {
+            return XCTFail("Could not locate writeToFile in Logger.swift")
+        }
+        let body = String(source[fnStart.lowerBound..<fnEnd.lowerBound])
+        XCTAssertFalse(body.contains("Task {"), "writeToFile must not spawn an unstructured Task per log line (BL-018)")
+        XCTAssertFalse(body.contains("Task.detached"), "writeToFile must not spawn a detached Task per log line (BL-018)")
+        XCTAssertTrue(body.contains("fileLogQueue.yield("), "writeToFile must enqueue entries into fileLogQueue")
+        XCTAssertTrue(source.contains("AsyncStream<LogEntry>.makeStream"), "File logging must funnel writes through a bounded AsyncStream consumer")
+        XCTAssertTrue(source.contains("bufferingPolicy: .bufferingNewest("), "File log stream must use a bounded buffering policy")
+    }
+
+    func testFileLoggingPreservesFIFOOrderAcrossRapidBurst() async throws {
+        let dir = await Logger.getLogDirectory()
+        await FileLogger.shared.setEnabled(true)
+
+        let marker = "BL018FIFO-\(UUID().uuidString)"
+        for index in 0..<15 {
+            Logger.info("\(marker)-\(String(format: "%02d", index))", category: .general)
+        }
+
+        let deadline = Date().addingTimeInterval(3.0)
+        var observed: [Int] = []
+        while Date() < deadline {
+            let files = ((try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [])
+                .filter { $0.pathExtension == "log" }
+                .sorted { $0.path < $1.path }
+            let lines = files.flatMap { url -> [String] in
+                let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+                return text.split(separator: "\n").map(String.init).filter { $0.contains(marker) }
+            }
+            observed = lines.compactMap { line -> Int? in
+                guard let range = line.range(of: "\(marker)-") else { return nil }
+                return Int(line[range.upperBound...].prefix(2))
+            }
+            if observed.count >= 15 { break }
+            try? await Task.sleep(nanoseconds: 25_000_000)
+        }
+        await FileLogger.shared.setEnabled(false)
+        XCTAssertEqual(observed, Array(0..<15), "Bounded stream consumer must preserve FIFO log order")
     }
 }

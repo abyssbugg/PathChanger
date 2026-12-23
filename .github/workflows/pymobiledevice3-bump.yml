@@ -116,7 +116,7 @@ jobs:
         brew install python@3.13
         PY=/opt/homebrew/bin/python3.13
         "$PY" -m venv "$RUNNER_TEMP/tools"
-        "$RUNNER_TEMP/tools/bin/python" -m pip install --disable-pip-version-check --no-input uv==0.13.10
+        "$RUNNER_TEMP/tools/bin/python" -m pip install --isolated --disable-pip-version-check --no-input --require-hashes --only-binary :all: -r scripts/requirements-uv.lock
         export PATH="$RUNNER_TEMP/tools/bin:$PATH"
         printf 'pymobiledevice3==%s\n' "$VERSION" > scripts/requirements-location.in
         uv pip compile scripts/requirements-location.in --universal --generate-hashes --python-version 3.13 --exclude-newer "$cutoff" --no-header --index-url https://pypi.org/simple -o scripts/requirements-location.lock
