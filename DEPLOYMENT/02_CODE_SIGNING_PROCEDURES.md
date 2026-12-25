@@ -5,12 +5,16 @@
 > missing secrets, imports the Developer ID certificate into a hardened temporary
 > keychain, builds via `build-app-bundle.sh` under `REQUIRE_PRODUCTION_SIGNING=1`,
 > notarizes and staples the DMG, verifies Gatekeeper/spctl, and Sparkle-signs the
-> artifact. Non-publishing paid release validation drills run identically via
-> `.github/workflows/release-validation.yml` OR CircleCI's opt-in `main`-only
-> `release-validation` workflow (`run_release_validation=true`, `release_tag=v1.0.0`,
-> secrets isolated in CircleCI Context `pathchanger-release-signing` — providing a
-> reliable macOS `xcode: 27.2.0` runner when GitHub-hosted `xcode-27` runners cannot
-> be acquired, as observed in run `51751328081`). For personal local testing on the
+> artifact. Non-publishing paid release validation drills run through the same
+> fail-closed build, `Developer ID Application` signing, notarization, stapling,
+> Gatekeeper (`spctl`), and Sparkle pipeline via `.github/workflows/release-validation.yml`
+> OR CircleCI's opt-in `main`-only `release-validation` workflow
+> (`run_release_validation=true`, `release_tag=v1.0.0`, secrets isolated in CircleCI
+> Context `pathchanger-release-signing` — providing a reliable macOS `xcode: 27.2.0`
+> runner when GitHub-hosted `xcode-27` runners cannot be acquired, as observed in run
+> `51751328081`, and additionally enforcing DMG container signing/verification,
+> `arm64`/`requirements-location.lock`/fail-closed `xattr`/tag-`HEAD` checks, and
+> `CryptoKit` verification against bundled `SUPublicEDKey`). For personal local testing on the
 > owner's own Mac, use [Free Local Signing](#free-local-signing-apple-development--personal-team)
 > below. Ad-hoc (`codesign -s -`) output is never a release artifact. PathChanger is
 > **deliberately unsandboxed** (owner decision): the only entitlement in
