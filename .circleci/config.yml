@@ -208,8 +208,11 @@ jobs:
               echo "CFBundleVersion must be numeric: $BUILD" >&2
               exit 1
             }
-            if git rev-parse -q --verify "refs/tags/${RELEASE_TAG}^{commit}" >/dev/null 2>&1; then
-              TAG_SHA="$(git rev-parse "${RELEASE_TAG}^{commit}")"
+            if git show-ref --verify --quiet "refs/tags/${RELEASE_TAG}"; then
+              TAG_SHA="$(git rev-parse -q --verify "refs/tags/${RELEASE_TAG}^{commit}")" || {
+                echo "Existing release tag $RELEASE_TAG does not resolve to a commit" >&2
+                exit 1
+              }
               HEAD_SHA="$(git rev-parse HEAD)"
               [ "$HEAD_SHA" = "$TAG_SHA" ] || {
                 echo "Checked-out HEAD ($HEAD_SHA) does not match existing tag $RELEASE_TAG ($TAG_SHA)" >&2
@@ -276,14 +279,12 @@ jobs:
             mkdir -p sparkle-tools
             tar -xf sparkle.tar.xz -C sparkle-tools
             test -x "sparkle-tools/bin/sign_update"
-      - restore-spm
       - run:
           name: Build Release
           command: |
             set -euo pipefail
             swift package resolve
             swift build -c release
-      - save-spm
       - run:
           name: Create Signed App Bundle
           command: |

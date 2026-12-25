@@ -235,7 +235,7 @@ def circleci_release_validation_checks() -> None:
            "CircleCI release-validation pins SPARKLE_VERSION 2.10.1")
     report('SPARKLE_SHA256: "1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27"' in job,
            "CircleCI release-validation pins Sparkle 2.10.1 SHA-256")
-    sparkle_step = re.search(r"(?ms)name: Setup Sparkle\n(.*?)(?=^      - run:|^      - restore-spm:|\Z)", job)
+    sparkle_step = re.search(r"(?ms)name: Setup Sparkle\n(.*?)(?=^      - run:|\Z)", job)
     sparkle_text = sparkle_step.group(1) if sparkle_step else ""
     verify_pos = sparkle_text.find("shasum -a 256 -c -")
     tar_pos = sparkle_text.find("tar -xf sparkle.tar.xz")
@@ -243,9 +243,12 @@ def circleci_release_validation_checks() -> None:
         "set -euo pipefail" in sparkle_text
         and "|| true" not in sparkle_text
         and "|| :" not in sparkle_text
+        and re.search(r"shasum -a 256 -c -\s*\|\|", sparkle_text) is None
         and 0 <= verify_pos < tar_pos,
         "CircleCI release-validation enforces fatal Sparkle SHA-256 verification before tar extraction",
     )
+    report("restore-spm" not in job and "save-spm" not in job,
+           "CircleCI release-validation never restores or saves the shared feature-branch SPM cache")
     report("REQUIRE_PRODUCTION_SIGNING=1" in job and "./build-app-bundle.sh" in job,
            "CircleCI release-validation enforces REQUIRE_PRODUCTION_SIGNING=1 on build-app-bundle.sh")
     report("umask 077" in job and "mktemp" in job,
@@ -270,12 +273,18 @@ def circleci_release_validation_checks() -> None:
     report("en.lproj/Localizable.strings" in job or "for lang in en ja" in job,
            "CircleCI release-validation verifies bundled en/ja localizations")
     dmg_sign_pos = job.find('codesign --force --sign "$MACOS_DEVELOPER_ID_APPLICATION"')
+    dmg_verify_pos = job.find('codesign --verify --strict --verbose=2 "$DMG_PATH"')
     notary_pos = job.find("xcrun notarytool submit")
-    report(0 <= dmg_sign_pos < notary_pos and 'codesign --verify --strict --verbose=2 "$DMG_PATH"' in job,
+    report(0 <= dmg_sign_pos < dmg_verify_pos < notary_pos,
            "CircleCI release-validation signs and verifies the DMG before notarization")
     report("Print :SUPublicEDKey" in job and "isValidSignature(sig, for: payload)" in job,
            "CircleCI release-validation verifies the Sparkle signature against bundled SUPublicEDKey")
-    report("xattr -lr \"$APP\" 2>/dev/null" not in job and "xattr -l \"$DMG_PATH\" 2>/dev/null" not in job,
+    xattr_suppressed = (
+        'xattr -lr "$APP" 2>/dev/null' in job
+        or 'xattr -l "$DMG_PATH" 2>/dev/null' in job
+        or 'xattr -lr "$APP_IN_DMG" 2>/dev/null' in job
+    )
+    report(not xattr_suppressed,
            "CircleCI release-validation does not swallow xattr scan errors")
     report("spctl --assess" in job and "xcrun stapler validate" in job,
            "CircleCI release-validation checks Gatekeeper assessment and stapling")
