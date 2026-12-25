@@ -1308,27 +1308,22 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
         try PathChangerTestEnvironment.skipUnlessManagedRuntimeTestsEnabled()
         let (paths, bridgeScript, root) = try orphanFixture("other-build-live-parent")
         defer { try? FileManager.default.removeItem(at: root) }
-        let (parent, old) = try await launchHelperUnderSeparateParent(
-            paths: paths, bridgeScript: bridgeScript, parentStaysAlive: true)
+        let (parent, old) = try await launchHelperUnderSeparateParent(paths: paths, bridgeScript: bridgeScript, parentStaysAlive: true)
         defer {
             if TunnelProcessTerminator.isAlive(pid: old.pid) { kill(old.pid, SIGTERM) }
             if parent.isRunning { parent.terminate(); parent.waitUntilExit() }
         }
         XCTAssertEqual(ManagedLocationHelperController.liveParentProcessID(old.pid), parent.processIdentifier)
-        try writeRecord(old, sessions: [heldSession(for: "00008130-0011223344556677")],
-                        bridgeSHA256: Self.otherBuildBridgeSHA256, to: paths)
-        let bridge = PersistentLocationBridge(helperController: ManagedLocationHelperController(
-            paths: paths, pythonPath: PythonPathResolver.managedPythonPath, bridgePath: bridgeScript))
+        try writeRecord(old, sessions: [heldSession(for: "00008130-0011223344556677")], bridgeSHA256: Self.otherBuildBridgeSHA256, to: paths)
+        let bridge = PersistentLocationBridge(helperController: ManagedLocationHelperController(paths: paths, pythonPath: PythonPathResolver.managedPythonPath, bridgePath: bridgeScript))
 
         for attempt in 1...2 {
             do {
                 try await bridge.start()
                 XCTFail("attempt \(attempt): another running PathChanger's helper is refused")
             } catch {
-                XCTAssertTrue(
-                    error.localizedDescription.contains(
-                        "Another PathChanger (PID \(parent.processIdentifier)) is using the location helper. Quit it first."),
-                    error.localizedDescription)
+                let expected = "Another PathChanger (PID \(parent.processIdentifier)) is using the location helper. Quit it first."
+                XCTAssertTrue(error.localizedDescription.contains(expected), error.localizedDescription)
             }
             XCTAssertFalse(bridge.isRunning)
             XCTAssertTrue(TunnelProcessTerminator.isAlive(pid: old.pid), "attempt \(attempt): never signalled")
@@ -1336,8 +1331,13 @@ final class ManagedLocationHelperRecordTests: XCTestCase {
             XCTAssertTrue(FileManager.default.fileExists(atPath: paths.socketURL.path), "its socket is left alone")
         }
 
-        // Quit through a never-started bridge refuses it as well (logged, quit not blocked).
-        try await bridge.shutdownHelper()
+        // Quit through a never-started bridge rethrows ownership refusal so quit retains the other instance's tunnel.
+        do {
+            try await bridge.shutdownHelper()
+            XCTFail("Quit must report helperInUseByAnotherPathChanger")
+        } catch let ManagedLocationHelperController.ControllerError.helperInUseByAnotherPathChanger(owner) {
+            XCTAssertEqual(owner, parent.processIdentifier)
+        }
         XCTAssertTrue(TunnelProcessTerminator.isAlive(pid: old.pid), "Quit never signals it either")
         XCTAssertTrue(bridge.hasRecordedHeldSessions)
     }

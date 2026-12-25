@@ -1006,7 +1006,7 @@ final class ManagedLocationHelperController {
     /// PathChanger still running, which holds its location through it. Nil for this app
     /// run's own helper and for an orphan (parent PID 1, or a parent that is gone).
     private func otherLiveParent(of record: ManagedLocationHelperRecord) -> Int32? {
-        if let launchedProcess, launchedProcess.processIdentifier == record.pid { return nil }
+        if let launchedProcess, launchedProcess.isRunning, launchedProcess.processIdentifier == record.pid { return nil }
         guard let parent = parentProcessID(record.pid),
               parent > 1,
               parent != getpid(),
@@ -1195,27 +1195,7 @@ final class ManagedLocationHelperController {
                         activeConnection = connection
                         return connection
                     } catch {
-                        // A helper launched before the socket moved to its short path can
-                        // be unreachable: its recorded path may exceed sockaddr_un's
-                        // 104-byte sun_path for long account names. Same build, legacy
-                        // socket — stop it and launch this build's helper at the short
-                        // path instead of failing every start forever.
-                        guard let clientError = error as? ManagedLocationHelperClient.ClientError,
-                              case .invalidSocketPath = clientError,
-                              record.socketPath != paths.socketURL.path else {
-                            throw error
-                        }
-                        Logger.info(
-                            "[PersistentBridge] The adopted helper's recorded socket path cannot be dialed "
-                                + "(\(record.socketPath)); replacing it with this build's helper",
-                            category: .device
-                        )
-                        await terminate(record)
-                        guard !processIsAlive(record.pid) else {
-                            throw ControllerError.helperFromAnotherBuildStillRunning(record.pid)
-                        }
-                        try removeArtifacts(ifRecordStillNames: record)
-                        replacedHelperRecordAwaitingLaunch = record
+                        try await replaceUnreachableLegacySocketHelper(record, after: error)
                     }
                 }
             } else {
@@ -1377,18 +1357,14 @@ final class ManagedLocationHelperController {
     func shutdown() async throws {
         let connection: ManagedLocationHelperConnection
         if let activeConnection {
+            if let owner = otherLiveParent(of: activeConnection.record) { throw ControllerError.helperInUseByAnotherPathChanger(owner) }
+            guard try await verifyActiveConnectionForShutdown(activeConnection) else { return }
             connection = activeConnection
         } else {
             guard fileManager.fileExists(atPath: paths.recordURL.path) else { return }
-            let paths = paths
-            let pythonPath = pythonPath
-            let bridgePath = bridgePath
-            let fileManager = fileManager
+            let (paths, pythonPath, bridgePath, fileManager) = (paths, pythonPath, bridgePath, fileManager)
             let (token, expectation) = try await Task.detached(priority: .userInitiated) {
-                try Self.prepareLaunchEvidence(
-                    paths: paths, pythonPath: pythonPath, bridgePath: bridgePath,
-                    fileManager: fileManager
-                )
+                try Self.prepareLaunchEvidence(paths: paths, pythonPath: pythonPath, bridgePath: bridgePath, fileManager: fileManager)
             }.value
             let record = try loadRecord()
             guard processIsAlive(record.pid) else {
@@ -1401,11 +1377,8 @@ final class ManagedLocationHelperController {
                 return
             }
             try record.validateForAdoption(expectation: expectation)
-            connection = try await authenticate(
-                record: record,
-                token: token,
-                launchedNewHelper: false
-            )
+            if let owner = otherLiveParent(of: record) { throw ControllerError.helperInUseByAnotherPathChanger(owner) }
+            connection = try await authenticate(record: record, token: token, launchedNewHelper: false)
         }
 
         try await quit(connection)
@@ -1413,26 +1386,18 @@ final class ManagedLocationHelperController {
         launchedProcess = nil
     }
 
-    /// Ask the helper behind `connection` to quit and wait until it removed its socket and
-    /// identity record.
+    /// Ask the helper behind `connection` to quit and wait until its socket and record are removed.
     private func quit(_ connection: ManagedLocationHelperConnection) async throws {
         let response: ManagedLocationHelperPingResponse = try await connection.client.send(
-            ManagedLocationHelperCommand(cmd: "quit"),
-            responseType: ManagedLocationHelperPingResponse.self
-        )
-        guard response.success,
-              UUID(uuidString: response.helperID) == connection.record.helperID else {
+            ManagedLocationHelperCommand(cmd: "quit"), responseType: ManagedLocationHelperPingResponse.self)
+        guard response.success, UUID(uuidString: response.helperID) == connection.record.helperID else {
             throw ControllerError.helperIdentityMismatch
         }
-
         for _ in 0..<250 {
             let recordExists = fileManager.fileExists(atPath: paths.recordURL.path)
-            // The helper removes the socket it actually bound (its recorded path),
-            // which may be the legacy location for a pre-move helper.
+            // The helper removes the socket it actually bound (may be legacy location).
             let socketExists = fileManager.fileExists(atPath: connection.record.socketPath)
-            if !recordExists, !socketExists {
-                return
-            }
+            if !recordExists, !socketExists { return }
             try await Task.sleep(nanoseconds: 20_000_000)
         }
         throw ControllerError.shutdownTimedOut
@@ -1742,6 +1707,53 @@ final class ManagedLocationHelperController {
 
     private nonisolated static func sha256(data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+extension ManagedLocationHelperController {
+    /// Non-nil reason when a shutdown error means another helper owns the socket (retain tunnel at quit).
+    static func quitTunnelRetentionReason(for error: Error) -> String? {
+        if case let ControllerError.helperInUseByAnotherPathChanger(owner) = error { return "owned by PathChanger PID \(owner)" }
+        if case let PersistentLocationBridge.PersistentBridgeError.helperInUseByAnotherPathChanger(owner) = error { return "owned by PathChanger PID \(owner)" }
+        if case ControllerError.helperIdentityMismatch = error { return "replaced by another helper instance" }
+        return nil
+    }
+
+    private func replaceUnreachableLegacySocketHelper(_ record: ManagedLocationHelperRecord, after error: Error) async throws {
+        guard case ManagedLocationHelperClient.ClientError.invalidSocketPath = error,
+              record.socketPath != paths.socketURL.path else { throw error }
+        if let owner = otherLiveParent(of: record) { throw ControllerError.helperInUseByAnotherPathChanger(owner) }
+        Logger.info("[PersistentBridge] Unreachable legacy socket (\(record.socketPath)); replacing helper", category: .device)
+        await terminate(record)
+        guard !processIsAlive(record.pid) else { throw ControllerError.helperFromAnotherBuildStillRunning(record.pid) }
+        try removeArtifacts(ifRecordStillNames: record)
+        replacedHelperRecordAwaitingLaunch = record
+    }
+
+    private func finishStaleShutdown(_ record: ManagedLocationHelperRecord, removeIfStale: Bool) throws -> Bool {
+        (activeConnection, launchedProcess) = (nil, nil)
+        if removeIfStale { try? removeStaleArtifacts(ifRecordStillNames: record) }
+        if let diskRecord = try? loadRecord(), processIsAlive(diskRecord.pid),
+           !removeIfStale || diskRecord.helperID != record.helperID {
+            throw otherLiveParent(of: diskRecord).map(ControllerError.helperInUseByAnotherPathChanger) ?? .helperIdentityMismatch
+        }
+        if !removeIfStale { throw ControllerError.helperIdentityMismatch }
+        return false
+    }
+
+    private func verifyActiveConnectionForShutdown(_ connection: ManagedLocationHelperConnection) async throws -> Bool {
+        if let launchedProcess, launchedProcess.processIdentifier == connection.record.pid {
+            return launchedProcess.isRunning ? true : try finishStaleShutdown(connection.record, removeIfStale: true)
+        }
+        let ping: ManagedLocationHelperPingResponse
+        do {
+            ping = try await connection.client.send(ManagedLocationHelperCommand(cmd: "ping"), responseType: ManagedLocationHelperPingResponse.self)
+        } catch {
+            guard !processIsAlive(connection.record.pid) else { throw error }
+            return try finishStaleShutdown(connection.record, removeIfStale: true)
+        }
+        if ping.success, UUID(uuidString: ping.helperID) == connection.record.helperID { return true }
+        return try finishStaleShutdown(connection.record, removeIfStale: false)
     }
 }
 
@@ -2401,20 +2413,16 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
 
     func shutdownHelper() async throws {
         guard isRunning else {
-            // This session never started or adopted the helper, but one left by an
-            // earlier session may still be running; the controller adopts it from its
-            // validated identity record and stops it (no record = nothing to stop).
-            // This session never relied on it, so a failure here (for example a record
-            // written by a different build) is logged and must not block quit.
+            // A helper from an earlier session may still run; adopt and stop it here.
+            // Ownership refusals rethrow so quit retains the other live instance's tunnel;
+            // other errors (e.g. different build) are logged without blocking quit.
             guard let controller = try? resolveHelperController() else { return }
             do {
                 try await controller.shutdown()
                 Logger.info("[PersistentBridge] Managed helper from an earlier session stopped", category: .device)
             } catch {
-                Logger.error(
-                    "[PersistentBridge] Helper from an earlier session was left running: \(error.localizedDescription)",
-                    category: .device
-                )
+                if ManagedLocationHelperController.quitTunnelRetentionReason(for: error) != nil { throw error }
+                Logger.error("[PersistentBridge] Earlier helper left running: \(error.localizedDescription)", category: .device)
             }
             return
         }

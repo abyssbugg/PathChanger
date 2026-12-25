@@ -1,3 +1,4 @@
+import CryptoKit
 import XCTest
 @testable import PathChanger
 
@@ -498,5 +499,421 @@ final class TunnelReconnectBudgetTests: XCTestCase {
         XCTAssertEqual(tunnel.reconnectCalls.count, 1)
         XCTAssertNil(state.tunnelAutoReconnector.exhaustedLimit)
         XCTAssertNil(state.automaticReconnectNotice)
+    }
+}
+
+// MARK: - BL-045: same-build live-owner protection on legacy socket & quit
+
+private final class OwnerGuardSessionSource: ManagedLocationSessionSource {
+    var adoptedHelperID: UUID? { nil }
+    var adoptedHelperSessions: [ManagedLocationHelperSession] { [] }
+    var hasRecordedHeldSessions: Bool
+    var isHelperRunning: Bool { true }
+    var shutdownError: Error?
+    private(set) var shutdownCalls = 0
+
+    init(hasRecordedHeldSessions: Bool = false, shutdownError: Error? = nil) {
+        self.hasRecordedHeldSessions = hasRecordedHeldSessions
+        self.shutdownError = shutdownError
+    }
+
+    func deviceConnectionStatus(_ deviceId: String, transport: LocationTransport) async -> HelperConnectionStatus {
+        .notConnected("test")
+    }
+    func start() async throws {}
+    func refreshAdoptedHelperSessions() async throws {}
+    func shutdownHelper() async throws {
+        shutdownCalls += 1
+        if let shutdownError { throw shutdownError }
+    }
+    func clearLocationOverDeviceConnection(_ deviceId: String, transport: LocationTransport, sessionGeneration: UInt64?) async throws {}
+    func disconnectDevice(_ deviceId: String, transport: LocationTransport) async -> Bool { true }
+}
+
+private final class OwnerGuardQuitController: TunnelQuitControlling {
+    private(set) var stopCalls = 0
+    private(set) var retainCalls = 0
+    func stopTunnelForQuit() async -> TunnelQuitStopResult { stopCalls += 1; return .stopped }
+    func retainTunnelForPreservedLocation() { retainCalls += 1 }
+    func pendingHelperStop(for deviceId: String) -> Task<Bool, Never>? { nil }
+    func resumeLocationCommands(for deviceId: String) {}
+}
+
+@MainActor
+final class SameBuildHelperOwnershipTests: XCTestCase {
+    private var root: URL?
+    private var standIns: [Process] = []
+
+    override func tearDownWithError() throws {
+        for process in standIns {
+            if process.isRunning { process.terminate() }
+            TestProcessWatchdog.waitUntilExit(process)
+        }
+        standIns.removeAll()
+        if let root {
+            try TestDirectoryCleanup.remove(root, createdAt: root)
+            self.root = nil
+        }
+    }
+
+    private func spawnSleep(_ label: String) throws -> Process {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        process.arguments = ["60"]
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try TestProcessWatchdog.run(process, seconds: 60, label: label)
+        standIns.append(process)
+        return process
+    }
+
+    /// Finding 1 (BL-045): connectOrLaunch must not terminate a same-build helper with an
+    /// unreachable overlong legacy socket when another live PathChanger owns that helper.
+    func testConnectOrLaunchLegacySocketFallbackRefusesHelperOwnedByAnotherLivePathChanger() async throws {
+        let tempRoot = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
+            .appendingPathComponent("pc-bl045-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        root = tempRoot
+        let longDir = tempRoot
+            .appendingPathComponent(String(repeating: "a", count: 60), isDirectory: true)
+            .appendingPathComponent(String(repeating: "b", count: 60), isDirectory: true)
+        let shortSockDir = tempRoot.appendingPathComponent("s", isDirectory: true)
+        try FileManager.default.createDirectory(at: longDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: shortSockDir, withIntermediateDirectories: true)
+
+        let paths = ManagedLocationHelperPaths(baseDirectory: longDir, socketDirectory: shortSockDir)
+        XCTAssertGreaterThan(paths.legacySocketURL.path.utf8.count, 104)
+        let token = try paths.prepare()
+
+        let python = tempRoot.appendingPathComponent("python3")
+        let bridge = tempRoot.appendingPathComponent("location_bridge.py")
+        try Data("python stand-in".utf8).write(to: python)
+        try Data("bridge stand-in".utf8).write(to: bridge)
+
+        let helper = try spawnSleep("bl-045 legacy helper")
+        let owner = try spawnSleep("bl-045 legacy owner")
+        let ownerPID = owner.processIdentifier
+        func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+        let record: [String: Any] = [
+            "protocol_version": 1,
+            "helper_id": UUID().uuidString,
+            "pid": Int(helper.processIdentifier),
+            "socket_path": paths.legacySocketURL.path,
+            "python_path": python.path,
+            "python_sha256": hex(try Data(contentsOf: python)),
+            "bridge_path": bridge.path,
+            "bridge_sha256": hex(try Data(contentsOf: bridge)),
+            "token_sha256": hex(Data(token.utf8)),
+            "active_sessions": [],
+            "recent_results": []
+        ]
+        try JSONSerialization.data(withJSONObject: record).write(to: paths.recordURL, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0o600)],
+                                              ofItemAtPath: paths.recordURL.path)
+
+        let controller = ManagedLocationHelperController(
+            paths: paths,
+            pythonPath: python.path,
+            bridgePath: bridge.path,
+            parentProcessID: { _ in ownerPID }
+        )
+        do {
+            _ = try await controller.connectOrLaunch()
+            XCTFail("connectOrLaunch() must refuse terminating a legacy-socket helper owned by another live PathChanger")
+        } catch let error as ManagedLocationHelperController.ControllerError {
+            guard case .helperInUseByAnotherPathChanger(let reported) = error else {
+                return XCTFail("expected helperInUseByAnotherPathChanger, got \(error)")
+            }
+            XCTAssertEqual(reported, ownerPID)
+        }
+        XCTAssertTrue(helper.isRunning, "live owner's legacy-socket helper must never be terminated")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: paths.recordURL.path))
+    }
+
+    /// Finding 2 (BL-045): a duplicate same-build instance with no held location must still
+    /// be able to quit via Cmd+Q when shutdownHelper refuses another live instance's helper,
+    /// leaving the other instance's helper and tunnel untouched; Clear and Quit still refuses.
+    func testQuitWithoutLocationAllowsExitWhenHelperOwnedByAnotherLivePathChanger() async {
+        let errors: [Error] = [
+            ManagedLocationHelperController.ControllerError.helperInUseByAnotherPathChanger(4242),
+            PersistentLocationBridge.PersistentBridgeError.helperInUseByAnotherPathChanger(4242)
+        ]
+        for error in errors {
+            let source = OwnerGuardSessionSource(shutdownError: error)
+            let tunnel = OwnerGuardQuitController()
+            let state = AppState(
+                startBackgroundServices: false,
+                managedLocationSessionSource: source,
+                tunnelQuitController: tunnel
+            )
+            let result = await state.prepareForQuitWithoutLocation()
+            XCTAssertEqual(result, .terminate, "duplicate instance must not be trapped on quit for \(error)")
+            XCTAssertEqual(source.shutdownCalls, 1)
+            XCTAssertEqual(tunnel.retainCalls, 1, "must retain other instance's helper/tunnel at exit")
+            XCTAssertEqual(tunnel.stopCalls, 0, "must not disconnect other instance's helper/tunnel")
+        }
+
+        // Clear and Quit must still fail honestly instead of claiming another instance's spoof cleared.
+        let heldSource = OwnerGuardSessionSource(
+            hasRecordedHeldSessions: true,
+            shutdownError: ManagedLocationHelperController.ControllerError.helperInUseByAnotherPathChanger(4242)
+        )
+        let heldTunnel = OwnerGuardQuitController()
+        let heldState = AppState(
+            startBackgroundServices: false,
+            managedLocationSessionSource: heldSource,
+            tunnelQuitController: heldTunnel
+        )
+        if case .failed = await heldState.prepareForQuit(.clearAndQuit) {
+            XCTAssertEqual(heldTunnel.stopCalls, 0)
+        } else {
+            XCTFail("Clear and Quit must still report failure when helper is owned by another live PathChanger")
+        }
+
+        // Unrelated shutdown errors still block quit as before.
+        let timeoutSource = OwnerGuardSessionSource(
+            shutdownError: ManagedLocationHelperController.ControllerError.shutdownTimedOut
+        )
+        let timeoutTunnel = OwnerGuardQuitController()
+        let timeoutState = AppState(
+            startBackgroundServices: false,
+            managedLocationSessionSource: timeoutSource,
+            tunnelQuitController: timeoutTunnel
+        )
+        if case .failed = await timeoutState.prepareForQuitWithoutLocation() {
+            XCTAssertEqual(timeoutTunnel.retainCalls, 0)
+        } else {
+            XCTFail("unrelated shutdown errors must still fail quit preparation")
+        }
+    }
+
+    /// PR #44 review (cubic/sourcery/coderabbit): a real PersistentLocationBridge with
+    /// isRunning == false must rethrow helperInUseByAnotherPathChanger from shutdownHelper()
+    /// so prepareForQuitWithoutLocation() retains the other instance's tunnel instead of
+    /// calling stopTunnelForQuit().
+    func testUnstartedRealBridgeRethrowsOwnershipRefusalSoQuitRetainsTunnel() async throws {
+        let tempRoot = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
+            .appendingPathComponent("pc-bl045-real-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        root = tempRoot
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        let paths = ManagedLocationHelperPaths(baseDirectory: tempRoot.appendingPathComponent("h", isDirectory: true))
+        let token = try paths.prepare()
+        let python = tempRoot.appendingPathComponent("python3")
+        let bridgeFile = tempRoot.appendingPathComponent("location_bridge.py")
+        try Data("python stand-in".utf8).write(to: python)
+        try Data("bridge stand-in".utf8).write(to: bridgeFile)
+        let helper = try spawnSleep("bl-045 real bridge helper")
+        let owner = try spawnSleep("bl-045 real bridge owner")
+        let ownerPID = owner.processIdentifier
+        func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+        let record: [String: Any] = [
+            "protocol_version": 1, "helper_id": UUID().uuidString, "pid": Int(helper.processIdentifier),
+            "socket_path": paths.socketURL.path,
+            "python_path": python.path, "python_sha256": hex(try Data(contentsOf: python)),
+            "bridge_path": bridgeFile.path, "bridge_sha256": hex(try Data(contentsOf: bridgeFile)),
+            "token_sha256": hex(Data(token.utf8)), "active_sessions": [], "recent_results": []
+        ]
+        try JSONSerialization.data(withJSONObject: record).write(to: paths.recordURL, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0o600)], ofItemAtPath: paths.recordURL.path)
+
+        let controller = ManagedLocationHelperController(
+            paths: paths, pythonPath: python.path, bridgePath: bridgeFile.path, parentProcessID: { _ in ownerPID }
+        )
+        let realBridge = PersistentLocationBridge(helperController: controller)
+        XCTAssertFalse(realBridge.isRunning)
+
+        let tunnel = OwnerGuardQuitController()
+        let state = AppState(
+            startBackgroundServices: false,
+            managedLocationSessionSource: realBridge,
+            tunnelQuitController: tunnel
+        )
+        let quitResult = await state.prepareForQuitWithoutLocation()
+        XCTAssertEqual(quitResult, .terminate)
+        XCTAssertEqual(tunnel.retainCalls, 1, "unstarted bridge must retain other live instance's tunnel")
+        XCTAssertEqual(tunnel.stopCalls, 0, "unstarted bridge must not call stopTunnelForQuit")
+        XCTAssertTrue(helper.isRunning)
+    }
+
+    /// PR #44 review (sourcery): if a stale activeConnection's helper was replaced on the
+    /// same socket path by another helper with a different helper_id, shutdown() must verify
+    /// liveness/identity via ping and discard the stale connection without sending quit.
+    func testStaleActiveConnectionDoesNotSendQuitToReplacementHelper() async throws {
+        let tempRoot = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
+            .appendingPathComponent("pc-bl045-stale-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        root = tempRoot
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        let paths = ManagedLocationHelperPaths(baseDirectory: tempRoot.appendingPathComponent("h", isDirectory: true))
+        let token = try paths.prepare()
+        let python = tempRoot.appendingPathComponent("python3")
+        let bridgeFile = tempRoot.appendingPathComponent("location_bridge.py")
+        try Data("python stand-in".utf8).write(to: python)
+        try Data("bridge stand-in".utf8).write(to: bridgeFile)
+
+        let firstID = UUID().uuidString
+        let replacementID = UUID().uuidString
+        let cmdLog = tempRoot.appendingPathComponent("cmds.log")
+        let readyFile = tempRoot.appendingPathComponent("ready")
+        let script = """
+            import json, os, socket, sys
+            sp, id1, id2, lp, rf = sys.argv[1:6]
+            if os.path.exists(sp): os.unlink(sp)
+            os.umask(0o077)
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            s.bind(sp); s.listen(4)
+            with open(rf, 'w'): pass
+            count = 0
+            while True:
+                c, _ = s.accept()
+                d = c.recv(4096).decode('utf-8', 'ignore').strip()
+                cmd = json.loads(d).get('cmd', '') if d else ''
+                with open(lp, 'a') as f: f.write(cmd + '\\n')
+                hid = id1 if count == 0 else id2
+                count += 1
+                c.sendall((json.dumps({'success': True, 'helper_id': hid}) + '\\n').encode()); c.close()
+            """
+        let server = Process()
+        server.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        server.arguments = ["-c", script, paths.socketURL.path, firstID, replacementID, cmdLog.path, readyFile.path]
+        server.standardInput = FileHandle.nullDevice
+        server.standardOutput = FileHandle.nullDevice
+        server.standardError = FileHandle.nullDevice
+        try TestProcessWatchdog.run(server, seconds: 60, label: "bl-045 replacement socket")
+        standIns.append(server)
+        for _ in 0..<50 where !FileManager.default.fileExists(atPath: readyFile.path) {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: readyFile.path))
+
+        func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+        let record: [String: Any] = [
+            "protocol_version": 1, "helper_id": firstID, "pid": Int(server.processIdentifier),
+            "socket_path": paths.socketURL.path,
+            "python_path": python.path, "python_sha256": hex(try Data(contentsOf: python)),
+            "bridge_path": bridgeFile.path, "bridge_sha256": hex(try Data(contentsOf: bridgeFile)),
+            "token_sha256": hex(Data(token.utf8)), "active_sessions": [], "recent_results": []
+        ]
+        try JSONSerialization.data(withJSONObject: record).write(to: paths.recordURL, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0o600)], ofItemAtPath: paths.recordURL.path)
+
+        let controller = ManagedLocationHelperController(
+            paths: paths, pythonPath: python.path, bridgePath: bridgeFile.path, parentProcessID: { _ in 1 }
+        )
+        let adopted = try await controller.refreshConnection()
+        XCTAssertEqual(adopted.record.helperID.uuidString, firstID)
+        // Simulate the replacement helper publishing its own record on disk and serving replacementID.
+        var replacementRecord = record
+        replacementRecord["helper_id"] = replacementID
+        try JSONSerialization.data(withJSONObject: replacementRecord).write(to: paths.recordURL, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0o600)], ofItemAtPath: paths.recordURL.path)
+
+        // shutdown() must detect staleness via ping, never send quit, and report replacement ownership mismatch
+        // so prepareForQuitWithoutLocation() retains the tunnel instead of stopping another helper's tunnel.
+        do {
+            try await controller.shutdown()
+            XCTFail("shutdown() must signal helperIdentityMismatch when a replacement helper serves the socket")
+        } catch ManagedLocationHelperController.ControllerError.helperIdentityMismatch {
+            // Expected.
+        }
+        let logged = (try? String(contentsOf: cmdLog, encoding: .utf8)) ?? ""
+        XCTAssertFalse(logged.contains("quit"), "stale activeConnection must never send quit to replacement helper: \(logged)")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: paths.recordURL.path), "replacement helper record must remain intact")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: paths.socketURL.path), "replacement helper socket must remain intact")
+        XCTAssertTrue(server.isRunning)
+
+        // Verify prepareForQuitWithoutLocation() retains the tunnel on helperIdentityMismatch while Clear and Quit fails closed.
+        let mismatchSource = OwnerGuardSessionSource(
+            hasRecordedHeldSessions: true,
+            shutdownError: ManagedLocationHelperController.ControllerError.helperIdentityMismatch
+        )
+        let mismatchTunnel = OwnerGuardQuitController()
+        let mismatchState = AppState(
+            startBackgroundServices: false,
+            managedLocationSessionSource: mismatchSource,
+            tunnelQuitController: mismatchTunnel
+        )
+        let quitResult = await mismatchState.prepareForQuitWithoutLocation()
+        XCTAssertEqual(quitResult, .terminate)
+        XCTAssertEqual(mismatchTunnel.retainCalls, 1)
+        XCTAssertEqual(mismatchTunnel.stopCalls, 0)
+        if case .failed = await mismatchState.prepareForQuit(.clearAndQuit) {
+            XCTAssertEqual(mismatchTunnel.stopCalls, 0)
+        } else {
+            XCTFail("Clear and Quit must fail closed on helperIdentityMismatch")
+        }
+    }
+
+    /// PR #44 independent review: a still-live adopted helper whose ping fails on shutdown()
+    /// must rethrow the error and leave helper.json / helper.sock intact so replaceForeignHelper
+    /// can fall back to terminate() and Clear and Quit never reports false success.
+    func testLiveUnresponsiveAdoptedHelperRethrowsAndPreservesRecordOnShutdown() async throws {
+        let tempRoot = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
+            .appendingPathComponent("pc-bl045-livefail-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        root = tempRoot
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        let paths = ManagedLocationHelperPaths(baseDirectory: tempRoot.appendingPathComponent("h", isDirectory: true))
+        let token = try paths.prepare()
+        let python = tempRoot.appendingPathComponent("python3")
+        let bridgeFile = tempRoot.appendingPathComponent("location_bridge.py")
+        try Data("python stand-in".utf8).write(to: python)
+        try Data("bridge stand-in".utf8).write(to: bridgeFile)
+
+        let helperID = UUID().uuidString
+        let readyFile = tempRoot.appendingPathComponent("ready")
+        let script = """
+            import json, os, socket, sys
+            sp, hid, rf = sys.argv[1:4]
+            if os.path.exists(sp): os.unlink(sp)
+            os.umask(0o077)
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            s.bind(sp); s.listen(4)
+            with open(rf, 'w'): pass
+            count = 0
+            while True:
+                c, _ = s.accept()
+                _ = c.recv(4096)
+                if count == 0:
+                    c.sendall((json.dumps({'success': True, 'helper_id': hid}) + '\\n').encode())
+                count += 1
+                c.close()
+            """
+        let server = Process()
+        server.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        server.arguments = ["-c", script, paths.socketURL.path, helperID, readyFile.path]
+        server.standardInput = FileHandle.nullDevice
+        server.standardOutput = FileHandle.nullDevice
+        server.standardError = FileHandle.nullDevice
+        try TestProcessWatchdog.run(server, seconds: 60, label: "bl-045 unresponsive live helper")
+        standIns.append(server)
+        for _ in 0..<50 where !FileManager.default.fileExists(atPath: readyFile.path) {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: readyFile.path))
+
+        func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+        let record: [String: Any] = [
+            "protocol_version": 1, "helper_id": helperID, "pid": Int(server.processIdentifier),
+            "socket_path": paths.socketURL.path,
+            "python_path": python.path, "python_sha256": hex(try Data(contentsOf: python)),
+            "bridge_path": bridgeFile.path, "bridge_sha256": hex(try Data(contentsOf: bridgeFile)),
+            "token_sha256": hex(Data(token.utf8)), "active_sessions": [], "recent_results": []
+        ]
+        try JSONSerialization.data(withJSONObject: record).write(to: paths.recordURL, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0o600)], ofItemAtPath: paths.recordURL.path)
+
+        let controller = ManagedLocationHelperController(
+            paths: paths, pythonPath: python.path, bridgePath: bridgeFile.path, parentProcessID: { _ in 1 }
+        )
+        _ = try await controller.refreshConnection()
+
+        do {
+            try await controller.shutdown()
+            XCTFail("shutdown() must rethrow when a still-live adopted helper fails ping")
+        } catch is ManagedLocationHelperClient.ClientError {
+            // Expected: live helper could not be verified, so shutdown failed honestly.
+        }
+        XCTAssertTrue(server.isRunning)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: paths.recordURL.path), "live helper record must not be deleted")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: paths.socketURL.path), "live helper socket must not be deleted")
     }
 }

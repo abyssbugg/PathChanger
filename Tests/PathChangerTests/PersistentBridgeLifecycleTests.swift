@@ -756,6 +756,7 @@ private actor ReadCounter {
 final class LocationHelperAdoptionPathTests: XCTestCase {
     private var root: URL!
     private var sleeper: Process?
+    private var liveOwnerSleeper: Process?
 
     override func setUpWithError() throws {
         // The app is handed the symlinked path; the helper records the real one under /private.
@@ -770,6 +771,10 @@ final class LocationHelperAdoptionPathTests: XCTestCase {
         if let sleeper {
             if sleeper.isRunning { sleeper.terminate() }
             TestProcessWatchdog.waitUntilExit(sleeper)
+        }
+        if let liveOwnerSleeper {
+            if liveOwnerSleeper.isRunning { liveOwnerSleeper.terminate() }
+            TestProcessWatchdog.waitUntilExit(liveOwnerSleeper)
         }
         try TestDirectoryCleanup.remove(root, createdAt: root)
     }
@@ -821,6 +826,107 @@ final class LocationHelperAdoptionPathTests: XCTestCase {
                        URL(fileURLWithPath: missing).resolvingSymlinksInPath().standardizedFileURL.path)
     }
 
+    /// BL-045: a second same-build PathChanger running Clear and Quit (`shutdown()`) must
+    /// not stop a live helper whose parent is another still-running PathChanger instance.
+    func testSameBuildShutdownRefusesHelperOwnedByAnotherLivePathChanger() async throws {
+        let owner = try launchStandIn("/bin/sleep", arguments: ["60"], label: "bl-045 live owner")
+        liveOwnerSleeper = owner
+        let ownerPID = owner.processIdentifier
+        XCTAssertNotEqual(ownerPID, getpid())
+        let controller = try makeController(parentProcessID: { _ in ownerPID })
+        try writeRecord(pythonPath: try XCTUnwrap(Self.realPath(python.path)),
+                        bridgePath: try XCTUnwrap(Self.realPath(bridge.path)))
+        do {
+            try await controller.shutdown()
+            XCTFail("shutdown() must refuse a helper owned by another live PathChanger")
+        } catch let error as ManagedLocationHelperController.ControllerError {
+            guard case .helperInUseByAnotherPathChanger(let reported) = error else {
+                return XCTFail("expected helperInUseByAnotherPathChanger, got \(error)")
+            }
+            XCTAssertEqual(reported, ownerPID)
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: paths.recordURL.path))
+        XCTAssertTrue(try XCTUnwrap(sleeper).isRunning)
+    }
+
+    func testSameBuildShutdownProceedsForOrphanedHelper() async throws {
+        let controller = try makeController(parentProcessID: { _ in 1 })
+        try writeRecord(pythonPath: try XCTUnwrap(Self.realPath(python.path)),
+                        bridgePath: try XCTUnwrap(Self.realPath(bridge.path)))
+        do {
+            try await controller.shutdown()
+            XCTFail("expected socket dial failure since stand-in sleeper serves no socket")
+        } catch is ManagedLocationHelperClient.ClientError {
+            // Reached authenticate/socket dial, proving orphaned helpers are not blocked.
+        } catch {
+            XCTFail("orphaned helper shutdown must not be blocked by owner guard, got \(error)")
+        }
+    }
+
+    /// BL-045: even after adopting a same-build helper into `activeConnection` (e.g. via
+    /// refresh), `shutdown()` must refuse to send `quit` when another live PathChanger owns it.
+    func testAdoptedSameBuildShutdownRefusesHelperOwnedByAnotherLivePathChanger() async throws {
+        let owner = try launchStandIn("/bin/sleep", arguments: ["60"], label: "bl-045 adopted owner")
+        liveOwnerSleeper = owner
+        let ownerPID = owner.processIdentifier
+        let helperID = UUID().uuidString
+        let cmdLog = root.appendingPathComponent("helper-cmds.log")
+        let readyFile = root.appendingPathComponent("helper-ready")
+        let sockPath = paths.socketURL.path
+        _ = try paths.prepare()
+        let script = """
+            import json, os, socket, sys
+            sp, hid, lp, rf = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+            if os.path.exists(sp): os.unlink(sp)
+            os.umask(0o077)
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            s.bind(sp); s.listen(4)
+            with open(rf, 'w'): pass
+            while True:
+                c, _ = s.accept()
+                d = c.recv(4096).decode('utf-8', 'ignore').strip()
+                with open(lp, 'a') as f:
+                    f.write((json.loads(d).get('cmd', '') if d else '') + '\\n')
+                c.sendall((json.dumps({'success': True, 'helper_id': hid}) + '\\n').encode()); c.close()
+            """
+        let server = try launchStandIn("/usr/bin/python3", arguments: ["-c", script, sockPath, helperID, cmdLog.path, readyFile.path], label: "bl-045 mock socket")
+        sleeper = server
+        for _ in 0..<50 where !FileManager.default.fileExists(atPath: readyFile.path) {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: readyFile.path), "mock helper socket did not become ready")
+        let controller = try makeController(parentProcessID: { _ in ownerPID })
+        try writeRecord(pythonPath: try XCTUnwrap(Self.realPath(python.path)),
+                        bridgePath: try XCTUnwrap(Self.realPath(bridge.path)),
+                        helperID: helperID)
+        let adopted = try await controller.refreshConnection()
+        XCTAssertEqual(adopted.record.helperID.uuidString, helperID)
+        do {
+            try await controller.shutdown()
+            XCTFail("adopted shutdown() must refuse a helper owned by another live PathChanger")
+        } catch let error as ManagedLocationHelperController.ControllerError {
+            guard case .helperInUseByAnotherPathChanger(let reported) = error else {
+                return XCTFail("expected helperInUseByAnotherPathChanger, got \(error)")
+            }
+            XCTAssertEqual(reported, ownerPID)
+        }
+        let logged = (try? String(contentsOf: cmdLog, encoding: .utf8)) ?? ""
+        XCTAssertTrue(logged.contains("ping"), "harness: expected ping during refreshConnection(), got: \(logged)")
+        XCTAssertFalse(logged.contains("quit"), "refused shutdown must never send quit: \(logged)")
+        XCTAssertTrue(server.isRunning)
+    }
+
+    private func launchStandIn(_ executable: String, arguments: [String], label: String) throws -> Process {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try TestProcessWatchdog.run(process, seconds: 60, label: label)
+        return process
+    }
+
     private var paths: ManagedLocationHelperPaths {
         ManagedLocationHelperPaths(baseDirectory: root.appendingPathComponent("helper", isDirectory: true))
     }
@@ -828,29 +934,29 @@ final class LocationHelperAdoptionPathTests: XCTestCase {
     private var python: URL { root.appendingPathComponent("python3") }
     private var bridge: URL { root.appendingPathComponent("location_bridge.py") }
 
-    private func makeController() throws -> ManagedLocationHelperController {
+    private func makeController(
+        parentProcessID: @escaping (Int32) -> Int32? = ManagedLocationHelperController.liveParentProcessID
+    ) throws -> ManagedLocationHelperController {
         try Data("python stand-in".utf8).write(to: python)
         try Data("bridge stand-in".utf8).write(to: bridge)
-        return ManagedLocationHelperController(paths: paths, pythonPath: python.path, bridgePath: bridge.path)
+        return ManagedLocationHelperController(
+            paths: paths,
+            pythonPath: python.path,
+            bridgePath: bridge.path,
+            parentProcessID: parentProcessID
+        )
     }
 
     /// The record `scripts/location_bridge.py` writes, naming a live stand-in process.
-    private func writeRecord(pythonPath: String, bridgePath: String) throws {
+    private func writeRecord(pythonPath: String, bridgePath: String, helperID: String = UUID().uuidString) throws {
         let token = try paths.prepare()
         if sleeper == nil {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/bin/sleep")
-            process.arguments = ["60"]
-            process.standardInput = FileHandle.nullDevice
-            process.standardOutput = FileHandle.nullDevice
-            process.standardError = FileHandle.nullDevice
-            try TestProcessWatchdog.run(process, seconds: 60, label: "adoption-path stand-in helper")
-            sleeper = process
+            sleeper = try launchStandIn("/bin/sleep", arguments: ["60"], label: "adoption-path stand-in helper")
         }
         func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
         let record: [String: Any] = [
             "protocol_version": 1,
-            "helper_id": UUID().uuidString,
+            "helper_id": helperID,
             "pid": Int(try XCTUnwrap(sleeper).processIdentifier),
             "socket_path": paths.socketURL.path,
             "python_path": pythonPath,

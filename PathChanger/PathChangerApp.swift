@@ -2323,22 +2323,22 @@ class AppState: ObservableObject, LocationTerminationHandling {
     func prepareForQuitWithoutLocation() async -> LocationQuitPreparationResult {
         await stopAutomaticReconnectForQuit()
         await stopSimulation()
-        do {
-            try await managedLocationSessionSource.shutdownHelper()
-        } catch {
+        do { try await managedLocationSessionSource.shutdownHelper() } catch {
+            if let reason = ManagedLocationHelperController.quitTunnelRetentionReason(for: error) {
+                Logger.info("[Quit] Leaving location helper (\(reason)) running", category: .device)
+                tunnelQuitController.retainTunnelForPreservedLocation()
+                return .terminate
+            }
             return .failed("Managed helper shutdown failed: \(error.localizedDescription)")
         }
         return await stopTunnelBeforeTerminating()
     }
 
-    /// Quit must leave nothing running unless the user chose Preserve: the tunnel is
-    /// stopped and awaited here, before AppKit is allowed to exit.
+    /// Stop and await the tunnel before AppKit exits (unless preserved or owned by another instance).
     private func stopTunnelBeforeTerminating() async -> LocationQuitPreparationResult {
         switch await tunnelQuitController.stopTunnelForQuit() {
-        case .stopped:
-            return .terminate
-        case .failed(let reason):
-            return .failed("The device tunnel did not stop: \(reason)")
+        case .stopped: return .terminate
+        case .failed(let reason): return .failed("The device tunnel did not stop: \(reason)")
         }
     }
 
