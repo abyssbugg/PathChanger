@@ -1,16 +1,25 @@
 # PathChanger Code Signing & Notarization Procedures
 
-> **Status note (2026-11, production remediation F-21/F-22):** the supported
-> production signing path is `.github/workflows/release.yml` — it fails closed on
+> **Status note (2026-12-25, hybrid signing & release validation):** the supported
+> production publishing path is `.github/workflows/release.yml` — it fails closed on
 > missing secrets, imports the Developer ID certificate into a hardened temporary
 > keychain, builds via `build-app-bundle.sh` under `REQUIRE_PRODUCTION_SIGNING=1`,
 > notarizes and staples the DMG, verifies Gatekeeper/spctl, and Sparkle-signs the
-> artifact. The manual steps below are reference material for the owner; they are
-> not the release path and ad-hoc (`codesign -s -`) output is never a release
-> artifact. PathChanger is **deliberately unsandboxed** (owner decision): the only
-> entitlement in `Resources/PathChanger.entitlements` is
-> `com.apple.security.cs.allow-jit = false`, and `ENABLE_HARDENED_RUNTIME=YES`
-> applies to the Release configuration only.
+> artifact. Non-publishing paid release validation drills run through the same
+> fail-closed build, `Developer ID Application` signing, notarization, stapling,
+> Gatekeeper (`spctl`), and Sparkle pipeline via `.github/workflows/release-validation.yml`
+> OR CircleCI's opt-in `main`-only `release-validation` workflow
+> (`run_release_validation=true`, `release_tag=v1.0.0`, secrets isolated in CircleCI
+> Context `pathchanger-release-signing` — providing a reliable macOS `xcode: 27.2.0`
+> runner when GitHub-hosted `xcode-27` runners cannot be acquired, as observed in run
+> `51751328081`, and additionally enforcing DMG container signing/verification,
+> `arm64`/`requirements-location.lock`/fail-closed `xattr`/tag-`HEAD` checks, and
+> `CryptoKit` verification against bundled `SUPublicEDKey`). For personal local testing on the
+> owner's own Mac, use [Free Local Signing](#free-local-signing-apple-development--personal-team)
+> below. Ad-hoc (`codesign -s -`) output is never a release artifact. PathChanger is
+> **deliberately unsandboxed** (owner decision): the only entitlement in
+> `Resources/PathChanger.entitlements` is `com.apple.security.cs.allow-jit = false`,
+> and `ENABLE_HARDENED_RUNTIME=YES` applies to the Release configuration only.
 
 ## Table of Contents
 1. [Free Local Signing (Apple Development / Personal Team)](#free-local-signing-apple-development--personal-team)
@@ -30,7 +39,7 @@ For running PathChanger on **your own Mac** before purchasing a paid Apple Devel
 | **Free `Apple Development` (Personal Team)** | Free Apple ID in Xcode | Daily local use and testing on the owner's own Mac | Yes (real Apple-issued local team signature) | **No** (local Mac only; cannot notarize or pass Gatekeeper elsewhere; certificates expire periodically) | **No** (`REQUIRE_PRODUCTION_SIGNING=1` rejects non-`Developer ID Application` identities before build; notarization and `spctl` also reject them) |
 | **Paid `Developer ID Application`** | Paid Apple Developer Program | Public macOS releases (`OWN-01`) | Yes | **Yes** (`notarytool` + `stapler` + `spctl`) | **Yes** (supported production path) |
 
-> **Release contract unchanged:** `.github/workflows/release.yml`, `.github/workflows/release-validation.yml`, and `build-app-bundle.sh` under `REQUIRE_PRODUCTION_SIGNING=1` remain fail-closed for paid `Developer ID Application` signing, notarization, stapling, `spctl`, and Sparkle signing. `REQUIRE_PRODUCTION_SIGNING=1` rejects empty, `-`, `Apple Development`, `Mac Developer`, missing/untrusted, ambiguous, or any non-`Developer ID Application` identity (resolved against `SIGNING_KEYCHAIN_PATH` or the default keychain) before `swift build`, and forwards `--keychain "$SIGNING_KEYCHAIN_PATH"` to production `codesign` calls. Never set `REQUIRE_PRODUCTION_SIGNING=1` locally with a free identity, and never commit a personal `DEVELOPMENT_TEAM` ID to `project.yml` or `PathChanger.xcodeproj/project.pbxproj`.
+> **Release contract unchanged:** `.github/workflows/release.yml`, `.github/workflows/release-validation.yml`, CircleCI's opt-in `main`-only `release-validation` workflow (`context: pathchanger-release-signing`), and `build-app-bundle.sh` under `REQUIRE_PRODUCTION_SIGNING=1` remain fail-closed for paid `Developer ID Application` signing, notarization, stapling, `spctl`, and Sparkle signing (with CircleCI also cryptographically verifying the DMG Sparkle signature against the app's bundled `SUPublicEDKey`). `REQUIRE_PRODUCTION_SIGNING=1` rejects empty, `-`, `Apple Development`, `Mac Developer`, missing/untrusted, ambiguous, or any non-`Developer ID Application` identity (resolved against `SIGNING_KEYCHAIN_PATH` or the default keychain) before `swift build`, and forwards `--keychain "$SIGNING_KEYCHAIN_PATH"` to production `codesign` calls. Never set `REQUIRE_PRODUCTION_SIGNING=1` locally with a free identity, and never commit a personal `DEVELOPMENT_TEAM` ID to `project.yml` or `PathChanger.xcodeproj/project.pbxproj`.
 >
 > **Agent boundary (`CLAUDE.md` §10):** `build-app-bundle.sh`, `build.sh`, and `install.sh` remain owner-run local convenience scripts; coding agents must never execute them.
 
