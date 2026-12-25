@@ -1,7 +1,8 @@
 # Code review, quality and CI
 
-The project is in active development and **not production ready**. These services validate
-changes; none of them deploys, signs or releases anything.
+The project is in active development and **not production ready**. The development CI and
+code-review services below validate changes and never deploy, sign, or release anything;
+only the separate GitHub Actions release workflows sign or publish artifacts.
 
 | Service | Responsibility | Config | Status / owner action |
 |---|---|---|---|

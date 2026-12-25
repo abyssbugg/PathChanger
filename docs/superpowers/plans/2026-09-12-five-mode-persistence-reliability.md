@@ -195,13 +195,6 @@ CLAUDE.md: 849c72cdef3285b48df226cfde9d2c94c27effbb9a5a2ca1fb2b936bde667388
 PRODUCT_REQUIREMENTS.md: 00899383b436e555d37ebc542d7f29819f83d50cc90ff44f06761e373f459bb4
 ```
 
-Re-recorded 2026-12-25 after PR #7 (`3751880`, CircleCI-only CI update in `CLAUDE.md` §10); `PRODUCT_REQUIREMENTS.md` is unchanged:
-
-```text
-CLAUDE.md: 11b86ffeece40d0765f05fa513ecee16a20dbffb307a69e9383db77cb64264d6
-PRODUCT_REQUIREMENTS.md: 00899383b436e555d37ebc542d7f29819f83d50cc90ff44f06761e373f459bb4
-```
-
 - [x] **Step 2: Create a global documentation worktree**
 
 Use the normalized `main` as the base:
