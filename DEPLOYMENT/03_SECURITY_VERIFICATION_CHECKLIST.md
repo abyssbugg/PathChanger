@@ -110,6 +110,7 @@
   - [ ] User-saved Favorites/Recents (`UserDefaults`), saved routes (`routes.json`), and managed-helper session recovery state (`helper.json`, mode `0o600`) persist coordinates intentionally; production logs redact labeled coordinates (without a leading `+` sign, so `lat=+37.5` is not matched), parenthesized decimal `(lat, lon)` pairs where both values include decimals, and bare unparenthesized decimal coordinate pairs in valid latitude/longitude ranges (`-90..90`, `-180..180`) with at least two fractional digits and optional `+`/`-` signs (leaving three-part semantic versions such as `11.49.1`, single-decimal versions such as `17.4`, timestamps, hyphenated tokens, unit suffixes, and integer pairs such as `(37, -122)` intact, while comma-separated two-decimal numbers in range can still match; see `PathChanger/Core/Logger.swift`), and `FileLogger` is disabled by default
   - [ ] Device credentials not stored
   - [ ] Tunnel tokens not logged
+  - [x] Tracked `HEAD` and CircleCI fail-closed scans (`scripts/check-secrets.py`, `scripts/check-sensitive-data.py` with `PATHCHANGER_PERSONAL_NAMES`) are clean; pre-remediation git commit history (containing no live credentials or signing keys) is intentionally kept immutable to preserve tags and audit evidence hashes (owner retains the option to perform a coordinated history rewrite before any public marketing release)
 
 - [ ] **Logging Security**
   - File: `Core/Logger.swift`
