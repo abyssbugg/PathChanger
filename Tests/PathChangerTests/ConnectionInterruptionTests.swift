@@ -807,12 +807,40 @@ final class SameBuildHelperOwnershipTests: XCTestCase {
         try JSONSerialization.data(withJSONObject: replacementRecord).write(to: paths.recordURL, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0o600)], ofItemAtPath: paths.recordURL.path)
 
-        try await controller.shutdown()
+        // shutdown() must detect staleness via ping, never send quit, and report replacement ownership mismatch
+        // so prepareForQuitWithoutLocation() retains the tunnel instead of stopping another helper's tunnel.
+        do {
+            try await controller.shutdown()
+            XCTFail("shutdown() must signal helperIdentityMismatch when a replacement helper serves the socket")
+        } catch ManagedLocationHelperController.ControllerError.helperIdentityMismatch {
+            // Expected.
+        }
         let logged = (try? String(contentsOf: cmdLog, encoding: .utf8)) ?? ""
         XCTAssertFalse(logged.contains("quit"), "stale activeConnection must never send quit to replacement helper: \(logged)")
         XCTAssertTrue(FileManager.default.fileExists(atPath: paths.recordURL.path), "replacement helper record must remain intact")
         XCTAssertTrue(FileManager.default.fileExists(atPath: paths.socketURL.path), "replacement helper socket must remain intact")
         XCTAssertTrue(server.isRunning)
+
+        // Verify prepareForQuitWithoutLocation() retains the tunnel on helperIdentityMismatch while Clear and Quit fails closed.
+        let mismatchSource = OwnerGuardSessionSource(
+            hasRecordedHeldSessions: true,
+            shutdownError: ManagedLocationHelperController.ControllerError.helperIdentityMismatch
+        )
+        let mismatchTunnel = OwnerGuardQuitController()
+        let mismatchState = AppState(
+            startBackgroundServices: false,
+            managedLocationSessionSource: mismatchSource,
+            tunnelQuitController: mismatchTunnel
+        )
+        let quitResult = await mismatchState.prepareForQuitWithoutLocation()
+        XCTAssertEqual(quitResult, .terminate)
+        XCTAssertEqual(mismatchTunnel.retainCalls, 1)
+        XCTAssertEqual(mismatchTunnel.stopCalls, 0)
+        if case .failed = await mismatchState.prepareForQuit(.clearAndQuit) {
+            XCTAssertEqual(mismatchTunnel.stopCalls, 0)
+        } else {
+            XCTFail("Clear and Quit must fail closed on helperIdentityMismatch")
+        }
     }
 
     /// PR #44 independent review: a still-live adopted helper whose ping fails on shutdown()

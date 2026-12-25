@@ -1711,17 +1711,16 @@ final class ManagedLocationHelperController {
 }
 
 extension ManagedLocationHelperController {
-    static func helperInUseOwnerPID(from error: Error) -> Int32? {
-        if case let ControllerError.helperInUseByAnotherPathChanger(owner) = error { return owner }
-        if case let PersistentLocationBridge.PersistentBridgeError.helperInUseByAnotherPathChanger(owner) = error { return owner }
+    /// Non-nil reason when a shutdown error means another helper owns the socket (retain tunnel at quit).
+    static func quitTunnelRetentionReason(for error: Error) -> String? {
+        if case let ControllerError.helperInUseByAnotherPathChanger(owner) = error { return "owned by PathChanger PID \(owner)" }
+        if case let PersistentLocationBridge.PersistentBridgeError.helperInUseByAnotherPathChanger(owner) = error { return "owned by PathChanger PID \(owner)" }
+        if case ControllerError.helperIdentityMismatch = error { return "replaced by another helper instance" }
         return nil
     }
 
-    /// Replace an unreachable same-build legacy-socket helper (sun_path > 104 bytes) only when
-    /// it is an orphan; refuse if another live PathChanger owns it.
     private func replaceUnreachableLegacySocketHelper(_ record: ManagedLocationHelperRecord, after error: Error) async throws {
-        guard let clientError = error as? ManagedLocationHelperClient.ClientError,
-              case .invalidSocketPath = clientError,
+        guard case ManagedLocationHelperClient.ClientError.invalidSocketPath = error,
               record.socketPath != paths.socketURL.path else { throw error }
         if let owner = otherLiveParent(of: record) { throw ControllerError.helperInUseByAnotherPathChanger(owner) }
         Logger.info("[PersistentBridge] Unreachable legacy socket (\(record.socketPath)); replacing helper", category: .device)
@@ -1731,28 +1730,30 @@ extension ManagedLocationHelperController {
         replacedHelperRecordAwaitingLaunch = record
     }
 
+    private func finishStaleShutdown(_ record: ManagedLocationHelperRecord, removeIfStale: Bool) throws -> Bool {
+        (activeConnection, launchedProcess) = (nil, nil)
+        if removeIfStale { try? removeStaleArtifacts(ifRecordStillNames: record) }
+        if let diskRecord = try? loadRecord(), processIsAlive(diskRecord.pid),
+           !removeIfStale || diskRecord.helperID != record.helperID {
+            throw otherLiveParent(of: diskRecord).map(ControllerError.helperInUseByAnotherPathChanger) ?? .helperIdentityMismatch
+        }
+        if !removeIfStale { throw ControllerError.helperIdentityMismatch }
+        return false
+    }
+
     private func verifyActiveConnectionForShutdown(_ connection: ManagedLocationHelperConnection) async throws -> Bool {
         if let launchedProcess, launchedProcess.processIdentifier == connection.record.pid {
-            if launchedProcess.isRunning { return true }
-            activeConnection = nil
-            self.launchedProcess = nil
-            try? removeStaleArtifacts(ifRecordStillNames: connection.record)
-            return false
+            return launchedProcess.isRunning ? true : try finishStaleShutdown(connection.record, removeIfStale: true)
         }
+        let ping: ManagedLocationHelperPingResponse
         do {
-            let ping: ManagedLocationHelperPingResponse = try await connection.client.send(
-                ManagedLocationHelperCommand(cmd: "ping"), responseType: ManagedLocationHelperPingResponse.self)
-            if ping.success, UUID(uuidString: ping.helperID) == connection.record.helperID { return true }
-            activeConnection = nil
-            launchedProcess = nil
-            return false
+            ping = try await connection.client.send(ManagedLocationHelperCommand(cmd: "ping"), responseType: ManagedLocationHelperPingResponse.self)
         } catch {
             guard !processIsAlive(connection.record.pid) else { throw error }
-            activeConnection = nil
-            launchedProcess = nil
-            try? removeStaleArtifacts(ifRecordStillNames: connection.record)
-            return false
+            return try finishStaleShutdown(connection.record, removeIfStale: true)
         }
+        if ping.success, UUID(uuidString: ping.helperID) == connection.record.helperID { return true }
+        return try finishStaleShutdown(connection.record, removeIfStale: false)
     }
 }
 
@@ -2420,7 +2421,7 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
                 try await controller.shutdown()
                 Logger.info("[PersistentBridge] Managed helper from an earlier session stopped", category: .device)
             } catch {
-                if ManagedLocationHelperController.helperInUseOwnerPID(from: error) != nil { throw error }
+                if ManagedLocationHelperController.quitTunnelRetentionReason(for: error) != nil { throw error }
                 Logger.error("[PersistentBridge] Earlier helper left running: \(error.localizedDescription)", category: .device)
             }
             return

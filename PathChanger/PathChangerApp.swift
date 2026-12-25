@@ -2324,8 +2324,8 @@ class AppState: ObservableObject, LocationTerminationHandling {
         await stopAutomaticReconnectForQuit()
         await stopSimulation()
         do { try await managedLocationSessionSource.shutdownHelper() } catch {
-            if let owner = ManagedLocationHelperController.helperInUseOwnerPID(from: error) {
-                Logger.info("[Quit] Leaving helper owned by PathChanger PID \(owner) running", category: .device)
+            if let reason = ManagedLocationHelperController.quitTunnelRetentionReason(for: error) {
+                Logger.info("[Quit] Leaving location helper (\(reason)) running", category: .device)
                 tunnelQuitController.retainTunnelForPreservedLocation()
                 return .terminate
             }
