@@ -814,4 +814,78 @@ final class SameBuildHelperOwnershipTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: paths.socketURL.path), "replacement helper socket must remain intact")
         XCTAssertTrue(server.isRunning)
     }
+
+    /// PR #44 independent review: a still-live adopted helper whose ping fails on shutdown()
+    /// must rethrow the error and leave helper.json / helper.sock intact so replaceForeignHelper
+    /// can fall back to terminate() and Clear and Quit never reports false success.
+    func testLiveUnresponsiveAdoptedHelperRethrowsAndPreservesRecordOnShutdown() async throws {
+        let tempRoot = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
+            .appendingPathComponent("pc-bl045-livefail-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        root = tempRoot
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        let paths = ManagedLocationHelperPaths(baseDirectory: tempRoot.appendingPathComponent("h", isDirectory: true))
+        let token = try paths.prepare()
+        let python = tempRoot.appendingPathComponent("python3")
+        let bridgeFile = tempRoot.appendingPathComponent("location_bridge.py")
+        try Data("python stand-in".utf8).write(to: python)
+        try Data("bridge stand-in".utf8).write(to: bridgeFile)
+
+        let helperID = UUID().uuidString
+        let readyFile = tempRoot.appendingPathComponent("ready")
+        let script = """
+            import json, os, socket, sys
+            sp, hid, rf = sys.argv[1:4]
+            if os.path.exists(sp): os.unlink(sp)
+            os.umask(0o077)
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            s.bind(sp); s.listen(4)
+            with open(rf, 'w'): pass
+            count = 0
+            while True:
+                c, _ = s.accept()
+                _ = c.recv(4096)
+                if count == 0:
+                    c.sendall((json.dumps({'success': True, 'helper_id': hid}) + '\\n').encode())
+                count += 1
+                c.close()
+            """
+        let server = Process()
+        server.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        server.arguments = ["-c", script, paths.socketURL.path, helperID, readyFile.path]
+        server.standardInput = FileHandle.nullDevice
+        server.standardOutput = FileHandle.nullDevice
+        server.standardError = FileHandle.nullDevice
+        try TestProcessWatchdog.run(server, seconds: 60, label: "bl-045 unresponsive live helper")
+        standIns.append(server)
+        for _ in 0..<50 where !FileManager.default.fileExists(atPath: readyFile.path) {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: readyFile.path))
+
+        func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+        let record: [String: Any] = [
+            "protocol_version": 1, "helper_id": helperID, "pid": Int(server.processIdentifier),
+            "socket_path": paths.socketURL.path,
+            "python_path": python.path, "python_sha256": hex(try Data(contentsOf: python)),
+            "bridge_path": bridgeFile.path, "bridge_sha256": hex(try Data(contentsOf: bridgeFile)),
+            "token_sha256": hex(Data(token.utf8)), "active_sessions": [], "recent_results": []
+        ]
+        try JSONSerialization.data(withJSONObject: record).write(to: paths.recordURL, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0o600)], ofItemAtPath: paths.recordURL.path)
+
+        let controller = ManagedLocationHelperController(
+            paths: paths, pythonPath: python.path, bridgePath: bridgeFile.path, parentProcessID: { _ in 1 }
+        )
+        _ = try await controller.refreshConnection()
+
+        do {
+            try await controller.shutdown()
+            XCTFail("shutdown() must rethrow when a still-live adopted helper fails ping")
+        } catch is ManagedLocationHelperClient.ClientError {
+            // Expected: live helper could not be verified, so shutdown failed honestly.
+        }
+        XCTAssertTrue(server.isRunning)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: paths.recordURL.path), "live helper record must not be deleted")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: paths.socketURL.path), "live helper socket must not be deleted")
+    }
 }

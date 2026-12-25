@@ -1358,24 +1358,13 @@ final class ManagedLocationHelperController {
         let connection: ManagedLocationHelperConnection
         if let activeConnection {
             if let owner = otherLiveParent(of: activeConnection.record) { throw ControllerError.helperInUseByAnotherPathChanger(owner) }
-            guard await activeHelperIsAlive(activeConnection) else {
-                self.activeConnection = nil
-                launchedProcess = nil
-                try? removeArtifacts(ifRecordStillNames: activeConnection.record)
-                return
-            }
+            guard try await verifyActiveConnectionForShutdown(activeConnection) else { return }
             connection = activeConnection
         } else {
             guard fileManager.fileExists(atPath: paths.recordURL.path) else { return }
-            let paths = paths
-            let pythonPath = pythonPath
-            let bridgePath = bridgePath
-            let fileManager = fileManager
+            let (paths, pythonPath, bridgePath, fileManager) = (paths, pythonPath, bridgePath, fileManager)
             let (token, expectation) = try await Task.detached(priority: .userInitiated) {
-                try Self.prepareLaunchEvidence(
-                    paths: paths, pythonPath: pythonPath, bridgePath: bridgePath,
-                    fileManager: fileManager
-                )
+                try Self.prepareLaunchEvidence(paths: paths, pythonPath: pythonPath, bridgePath: bridgePath, fileManager: fileManager)
             }.value
             let record = try loadRecord()
             guard processIsAlive(record.pid) else {
@@ -1389,11 +1378,7 @@ final class ManagedLocationHelperController {
             }
             try record.validateForAdoption(expectation: expectation)
             if let owner = otherLiveParent(of: record) { throw ControllerError.helperInUseByAnotherPathChanger(owner) }
-            connection = try await authenticate(
-                record: record,
-                token: token,
-                launchedNewHelper: false
-            )
+            connection = try await authenticate(record: record, token: token, launchedNewHelper: false)
         }
 
         try await quit(connection)
@@ -1401,26 +1386,18 @@ final class ManagedLocationHelperController {
         launchedProcess = nil
     }
 
-    /// Ask the helper behind `connection` to quit and wait until it removed its socket and
-    /// identity record.
+    /// Ask the helper behind `connection` to quit and wait until its socket and record are removed.
     private func quit(_ connection: ManagedLocationHelperConnection) async throws {
         let response: ManagedLocationHelperPingResponse = try await connection.client.send(
-            ManagedLocationHelperCommand(cmd: "quit"),
-            responseType: ManagedLocationHelperPingResponse.self
-        )
-        guard response.success,
-              UUID(uuidString: response.helperID) == connection.record.helperID else {
+            ManagedLocationHelperCommand(cmd: "quit"), responseType: ManagedLocationHelperPingResponse.self)
+        guard response.success, UUID(uuidString: response.helperID) == connection.record.helperID else {
             throw ControllerError.helperIdentityMismatch
         }
-
         for _ in 0..<250 {
             let recordExists = fileManager.fileExists(atPath: paths.recordURL.path)
-            // The helper removes the socket it actually bound (its recorded path),
-            // which may be the legacy location for a pre-move helper.
+            // The helper removes the socket it actually bound (may be legacy location).
             let socketExists = fileManager.fileExists(atPath: connection.record.socketPath)
-            if !recordExists, !socketExists {
-                return
-            }
+            if !recordExists, !socketExists { return }
             try await Task.sleep(nanoseconds: 20_000_000)
         }
         throw ControllerError.shutdownTimedOut
@@ -1736,9 +1713,7 @@ final class ManagedLocationHelperController {
 extension ManagedLocationHelperController {
     static func helperInUseOwnerPID(from error: Error) -> Int32? {
         if case let ControllerError.helperInUseByAnotherPathChanger(owner) = error { return owner }
-        if case let PersistentLocationBridge.PersistentBridgeError.helperInUseByAnotherPathChanger(owner) = error {
-            return owner
-        }
+        if case let PersistentLocationBridge.PersistentBridgeError.helperInUseByAnotherPathChanger(owner) = error { return owner }
         return nil
     }
 
@@ -1754,6 +1729,30 @@ extension ManagedLocationHelperController {
         guard !processIsAlive(record.pid) else { throw ControllerError.helperFromAnotherBuildStillRunning(record.pid) }
         try removeArtifacts(ifRecordStillNames: record)
         replacedHelperRecordAwaitingLaunch = record
+    }
+
+    private func verifyActiveConnectionForShutdown(_ connection: ManagedLocationHelperConnection) async throws -> Bool {
+        if let launchedProcess, launchedProcess.processIdentifier == connection.record.pid {
+            if launchedProcess.isRunning { return true }
+            activeConnection = nil
+            self.launchedProcess = nil
+            try? removeStaleArtifacts(ifRecordStillNames: connection.record)
+            return false
+        }
+        do {
+            let ping: ManagedLocationHelperPingResponse = try await connection.client.send(
+                ManagedLocationHelperCommand(cmd: "ping"), responseType: ManagedLocationHelperPingResponse.self)
+            if ping.success, UUID(uuidString: ping.helperID) == connection.record.helperID { return true }
+            activeConnection = nil
+            launchedProcess = nil
+            return false
+        } catch {
+            guard !processIsAlive(connection.record.pid) else { throw error }
+            activeConnection = nil
+            launchedProcess = nil
+            try? removeStaleArtifacts(ifRecordStillNames: connection.record)
+            return false
+        }
     }
 }
 
