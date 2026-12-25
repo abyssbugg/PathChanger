@@ -871,14 +871,17 @@ final class LocationHelperAdoptionPathTests: XCTestCase {
         let ownerPID = owner.processIdentifier
         let helperID = UUID().uuidString
         let cmdLog = root.appendingPathComponent("helper-cmds.log")
+        let readyFile = root.appendingPathComponent("helper-ready")
         let sockPath = paths.socketURL.path
         _ = try paths.prepare()
         let script = """
             import json, os, socket, sys
-            sp, hid, lp = sys.argv[1], sys.argv[2], sys.argv[3]
+            sp, hid, lp, rf = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
             if os.path.exists(sp): os.unlink(sp)
+            os.umask(0o077)
             s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            s.bind(sp); os.chmod(sp, 0o600); s.listen(4)
+            s.bind(sp); s.listen(4)
+            with open(rf, 'w'): pass
             while True:
                 c, _ = s.accept()
                 d = c.recv(4096).decode('utf-8', 'ignore').strip()
@@ -886,12 +889,12 @@ final class LocationHelperAdoptionPathTests: XCTestCase {
                     f.write((json.loads(d).get('cmd', '') if d else '') + '\\n')
                 c.sendall((json.dumps({'success': True, 'helper_id': hid}) + '\\n').encode()); c.close()
             """
-        let server = try launchStandIn("/usr/bin/python3", arguments: ["-c", script, sockPath, helperID, cmdLog.path], label: "bl-045 mock socket")
+        let server = try launchStandIn("/usr/bin/python3", arguments: ["-c", script, sockPath, helperID, cmdLog.path, readyFile.path], label: "bl-045 mock socket")
         sleeper = server
-        for _ in 0..<50 where !FileManager.default.fileExists(atPath: sockPath) {
+        for _ in 0..<50 where !FileManager.default.fileExists(atPath: readyFile.path) {
             try await Task.sleep(nanoseconds: 50_000_000)
         }
-        XCTAssertTrue(FileManager.default.fileExists(atPath: sockPath), "mock helper socket did not bind")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: readyFile.path), "mock helper socket did not become ready")
         let controller = try makeController(parentProcessID: { _ in ownerPID })
         try writeRecord(pythonPath: try XCTUnwrap(Self.realPath(python.path)),
                         bridgePath: try XCTUnwrap(Self.realPath(bridge.path)),

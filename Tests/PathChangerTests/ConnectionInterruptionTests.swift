@@ -1,3 +1,4 @@
+import CryptoKit
 import XCTest
 @testable import PathChanger
 
@@ -498,5 +499,191 @@ final class TunnelReconnectBudgetTests: XCTestCase {
         XCTAssertEqual(tunnel.reconnectCalls.count, 1)
         XCTAssertNil(state.tunnelAutoReconnector.exhaustedLimit)
         XCTAssertNil(state.automaticReconnectNotice)
+    }
+}
+
+// MARK: - BL-045: same-build live-owner protection on legacy socket & quit
+
+private final class OwnerGuardSessionSource: ManagedLocationSessionSource {
+    var adoptedHelperID: UUID? { nil }
+    var adoptedHelperSessions: [ManagedLocationHelperSession] { [] }
+    var hasRecordedHeldSessions: Bool
+    var isHelperRunning: Bool { true }
+    var shutdownError: Error?
+    private(set) var shutdownCalls = 0
+
+    init(hasRecordedHeldSessions: Bool = false, shutdownError: Error? = nil) {
+        self.hasRecordedHeldSessions = hasRecordedHeldSessions
+        self.shutdownError = shutdownError
+    }
+
+    func deviceConnectionStatus(_ deviceId: String, transport: LocationTransport) async -> HelperConnectionStatus {
+        .notConnected("test")
+    }
+    func start() async throws {}
+    func refreshAdoptedHelperSessions() async throws {}
+    func shutdownHelper() async throws {
+        shutdownCalls += 1
+        if let shutdownError { throw shutdownError }
+    }
+    func clearLocationOverDeviceConnection(_ deviceId: String, transport: LocationTransport, sessionGeneration: UInt64?) async throws {}
+    func disconnectDevice(_ deviceId: String, transport: LocationTransport) async -> Bool { true }
+}
+
+private final class OwnerGuardQuitController: TunnelQuitControlling {
+    private(set) var stopCalls = 0
+    private(set) var retainCalls = 0
+    func stopTunnelForQuit() async -> TunnelQuitStopResult { stopCalls += 1; return .stopped }
+    func retainTunnelForPreservedLocation() { retainCalls += 1 }
+    func pendingHelperStop(for deviceId: String) -> Task<Bool, Never>? { nil }
+    func resumeLocationCommands(for deviceId: String) {}
+}
+
+@MainActor
+final class SameBuildHelperOwnershipTests: XCTestCase {
+    private var root: URL?
+    private var standIns: [Process] = []
+
+    override func tearDownWithError() throws {
+        for process in standIns {
+            if process.isRunning { process.terminate() }
+            TestProcessWatchdog.waitUntilExit(process)
+        }
+        standIns.removeAll()
+        if let root {
+            try TestDirectoryCleanup.remove(root, createdAt: root)
+            self.root = nil
+        }
+    }
+
+    private func spawnSleep(_ label: String) throws -> Process {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        process.arguments = ["60"]
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try TestProcessWatchdog.run(process, seconds: 60, label: label)
+        standIns.append(process)
+        return process
+    }
+
+    /// Finding 1 (BL-045): connectOrLaunch must not terminate a same-build helper with an
+    /// unreachable overlong legacy socket when another live PathChanger owns that helper.
+    func testConnectOrLaunchLegacySocketFallbackRefusesHelperOwnedByAnotherLivePathChanger() async throws {
+        let tempRoot = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
+            .appendingPathComponent("pc-bl045-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        root = tempRoot
+        let longDir = tempRoot
+            .appendingPathComponent(String(repeating: "a", count: 60), isDirectory: true)
+            .appendingPathComponent(String(repeating: "b", count: 60), isDirectory: true)
+        let shortSockDir = tempRoot.appendingPathComponent("s", isDirectory: true)
+        try FileManager.default.createDirectory(at: longDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: shortSockDir, withIntermediateDirectories: true)
+
+        let paths = ManagedLocationHelperPaths(baseDirectory: longDir, socketDirectory: shortSockDir)
+        XCTAssertGreaterThan(paths.legacySocketURL.path.utf8.count, 104)
+        let token = try paths.prepare()
+
+        let python = tempRoot.appendingPathComponent("python3")
+        let bridge = tempRoot.appendingPathComponent("location_bridge.py")
+        try Data("python stand-in".utf8).write(to: python)
+        try Data("bridge stand-in".utf8).write(to: bridge)
+
+        let helper = try spawnSleep("bl-045 legacy helper")
+        let owner = try spawnSleep("bl-045 legacy owner")
+        let ownerPID = owner.processIdentifier
+        func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+        let record: [String: Any] = [
+            "protocol_version": 1,
+            "helper_id": UUID().uuidString,
+            "pid": Int(helper.processIdentifier),
+            "socket_path": paths.legacySocketURL.path,
+            "python_path": python.path,
+            "python_sha256": hex(try Data(contentsOf: python)),
+            "bridge_path": bridge.path,
+            "bridge_sha256": hex(try Data(contentsOf: bridge)),
+            "token_sha256": hex(Data(token.utf8)),
+            "active_sessions": [],
+            "recent_results": []
+        ]
+        try JSONSerialization.data(withJSONObject: record).write(to: paths.recordURL, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0o600)],
+                                              ofItemAtPath: paths.recordURL.path)
+
+        let controller = ManagedLocationHelperController(
+            paths: paths,
+            pythonPath: python.path,
+            bridgePath: bridge.path,
+            parentProcessID: { _ in ownerPID }
+        )
+        do {
+            _ = try await controller.connectOrLaunch()
+            XCTFail("connectOrLaunch() must refuse terminating a legacy-socket helper owned by another live PathChanger")
+        } catch let error as ManagedLocationHelperController.ControllerError {
+            guard case .helperInUseByAnotherPathChanger(let reported) = error else {
+                return XCTFail("expected helperInUseByAnotherPathChanger, got \(error)")
+            }
+            XCTAssertEqual(reported, ownerPID)
+        }
+        XCTAssertTrue(helper.isRunning, "live owner's legacy-socket helper must never be terminated")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: paths.recordURL.path))
+    }
+
+    /// Finding 2 (BL-045): a duplicate same-build instance with no held location must still
+    /// be able to quit via Cmd+Q when shutdownHelper refuses another live instance's helper,
+    /// leaving the other instance's helper and tunnel untouched; Clear and Quit still refuses.
+    func testQuitWithoutLocationAllowsExitWhenHelperOwnedByAnotherLivePathChanger() async {
+        let errors: [Error] = [
+            ManagedLocationHelperController.ControllerError.helperInUseByAnotherPathChanger(4242),
+            PersistentLocationBridge.PersistentBridgeError.helperInUseByAnotherPathChanger(4242)
+        ]
+        for error in errors {
+            let source = OwnerGuardSessionSource(shutdownError: error)
+            let tunnel = OwnerGuardQuitController()
+            let state = AppState(
+                startBackgroundServices: false,
+                managedLocationSessionSource: source,
+                tunnelQuitController: tunnel
+            )
+            let result = await state.prepareForQuitWithoutLocation()
+            XCTAssertEqual(result, .terminate, "duplicate instance must not be trapped on quit for \(error)")
+            XCTAssertEqual(source.shutdownCalls, 1)
+            XCTAssertEqual(tunnel.retainCalls, 1, "must retain other instance's helper/tunnel at exit")
+            XCTAssertEqual(tunnel.stopCalls, 0, "must not disconnect other instance's helper/tunnel")
+        }
+
+        // Clear and Quit must still fail honestly instead of claiming another instance's spoof cleared.
+        let heldSource = OwnerGuardSessionSource(
+            hasRecordedHeldSessions: true,
+            shutdownError: ManagedLocationHelperController.ControllerError.helperInUseByAnotherPathChanger(4242)
+        )
+        let heldTunnel = OwnerGuardQuitController()
+        let heldState = AppState(
+            startBackgroundServices: false,
+            managedLocationSessionSource: heldSource,
+            tunnelQuitController: heldTunnel
+        )
+        if case .failed = await heldState.prepareForQuit(.clearAndQuit) {
+            XCTAssertEqual(heldTunnel.stopCalls, 0)
+        } else {
+            XCTFail("Clear and Quit must still report failure when helper is owned by another live PathChanger")
+        }
+
+        // Unrelated shutdown errors still block quit as before.
+        let timeoutSource = OwnerGuardSessionSource(
+            shutdownError: ManagedLocationHelperController.ControllerError.shutdownTimedOut
+        )
+        let timeoutTunnel = OwnerGuardQuitController()
+        let timeoutState = AppState(
+            startBackgroundServices: false,
+            managedLocationSessionSource: timeoutSource,
+            tunnelQuitController: timeoutTunnel
+        )
+        if case .failed = await timeoutState.prepareForQuitWithoutLocation() {
+            XCTAssertEqual(timeoutTunnel.retainCalls, 0)
+        } else {
+            XCTFail("unrelated shutdown errors must still fail quit preparation")
+        }
     }
 }

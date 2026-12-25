@@ -1195,27 +1195,7 @@ final class ManagedLocationHelperController {
                         activeConnection = connection
                         return connection
                     } catch {
-                        // A helper launched before the socket moved to its short path can
-                        // be unreachable: its recorded path may exceed sockaddr_un's
-                        // 104-byte sun_path for long account names. Same build, legacy
-                        // socket — stop it and launch this build's helper at the short
-                        // path instead of failing every start forever.
-                        guard let clientError = error as? ManagedLocationHelperClient.ClientError,
-                              case .invalidSocketPath = clientError,
-                              record.socketPath != paths.socketURL.path else {
-                            throw error
-                        }
-                        Logger.info(
-                            "[PersistentBridge] The adopted helper's recorded socket path cannot be dialed "
-                                + "(\(record.socketPath)); replacing it with this build's helper",
-                            category: .device
-                        )
-                        await terminate(record)
-                        guard !processIsAlive(record.pid) else {
-                            throw ControllerError.helperFromAnotherBuildStillRunning(record.pid)
-                        }
-                        try removeArtifacts(ifRecordStillNames: record)
-                        replacedHelperRecordAwaitingLaunch = record
+                        try await replaceUnreachableLegacySocketHelper(record, after: error)
                     }
                 }
             } else {
@@ -1744,6 +1724,30 @@ final class ManagedLocationHelperController {
 
     private nonisolated static func sha256(data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+extension ManagedLocationHelperController {
+    static func helperInUseOwnerPID(from error: Error) -> Int32? {
+        if case let ControllerError.helperInUseByAnotherPathChanger(owner) = error { return owner }
+        if case let PersistentLocationBridge.PersistentBridgeError.helperInUseByAnotherPathChanger(owner) = error {
+            return owner
+        }
+        return nil
+    }
+
+    /// Replace an unreachable same-build legacy-socket helper (sun_path > 104 bytes) only when
+    /// it is an orphan; refuse if another live PathChanger owns it.
+    private func replaceUnreachableLegacySocketHelper(_ record: ManagedLocationHelperRecord, after error: Error) async throws {
+        guard let clientError = error as? ManagedLocationHelperClient.ClientError,
+              case .invalidSocketPath = clientError,
+              record.socketPath != paths.socketURL.path else { throw error }
+        if let owner = otherLiveParent(of: record) { throw ControllerError.helperInUseByAnotherPathChanger(owner) }
+        Logger.info("[PersistentBridge] Unreachable legacy socket (\(record.socketPath)); replacing helper", category: .device)
+        await terminate(record)
+        guard !processIsAlive(record.pid) else { throw ControllerError.helperFromAnotherBuildStillRunning(record.pid) }
+        try removeArtifacts(ifRecordStillNames: record)
+        replacedHelperRecordAwaitingLaunch = record
     }
 }
 
