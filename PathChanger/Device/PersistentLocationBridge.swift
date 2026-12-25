@@ -1377,6 +1377,7 @@ final class ManagedLocationHelperController {
     func shutdown() async throws {
         let connection: ManagedLocationHelperConnection
         if let activeConnection {
+            if let owner = otherLiveParent(of: activeConnection.record) { throw ControllerError.helperInUseByAnotherPathChanger(owner) }
             connection = activeConnection
         } else {
             guard fileManager.fileExists(atPath: paths.recordURL.path) else { return }
@@ -1401,6 +1402,7 @@ final class ManagedLocationHelperController {
                 return
             }
             try record.validateForAdoption(expectation: expectation)
+            if let owner = otherLiveParent(of: record) { throw ControllerError.helperInUseByAnotherPathChanger(owner) }
             connection = try await authenticate(
                 record: record,
                 token: token,
