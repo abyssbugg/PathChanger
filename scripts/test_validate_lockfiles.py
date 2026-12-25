@@ -66,7 +66,8 @@ def other_pin() -> dict:
 
 def write_fixture(root: Path, *, root_resolved: str, wrapper_resolved: str,
                   release_yml_version: str = PIN_VERSION,
-                  project_yml_version: str = PIN_VERSION) -> None:
+                  project_yml_version: str = PIN_VERSION,
+                  circleci_yml_version: str = PIN_VERSION) -> None:
     (root / "Package.swift").write_text(
         '.package(url: "https://github.com/sparkle-project/Sparkle", exact: "'
         + PIN_VERSION + '")\n'
@@ -76,6 +77,13 @@ def write_fixture(root: Path, *, root_resolved: str, wrapper_resolved: str,
     wf.mkdir(parents=True, exist_ok=True)
     (wf / "release.yml").write_text(f'env:\n  SPARKLE_VERSION: "{release_yml_version}"\n')
     (wf / "release-validation.yml").write_text(f'env:\n  SPARKLE_VERSION: "{release_yml_version}"\n')
+    cci = root / ".circleci"
+    cci.mkdir(parents=True, exist_ok=True)
+    cci_cfg = (
+        "jobs:\n  release-validation:\n    environment:\n"
+        f'      SPARKLE_VERSION: "{circleci_yml_version}"\n'
+    )
+    (cci / "config.yml").write_text(cci_cfg)
     (root / "Package.resolved").write_text(root_resolved)
     wrapper = root / "PathChanger.xcodeproj" / "project.xcworkspace" / "xcshareddata" / "swiftpm"
     wrapper.mkdir(parents=True, exist_ok=True)
@@ -156,6 +164,13 @@ def main() -> int:
         root_resolved=good_root,
         wrapper_resolved=good_wrapper,
         release_yml_version="2.9.0",
+    )
+    expect_fail(
+        ".circleci/config.yml SPARKLE_VERSION disagrees",
+        "pin drift",
+        root_resolved=good_root,
+        wrapper_resolved=good_wrapper,
+        circleci_yml_version="2.9.0",
     )
     expect_fail(
         "project.yml exactVersion disagrees",

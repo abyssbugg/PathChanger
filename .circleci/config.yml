@@ -1,8 +1,20 @@
-# CircleCI — development validation only (no deployment, no signing, no release).
-# The only development CI (owner decision 2026-12-15): GitHub Actions keeps only the
-# release workflows and the (owner-gated) weekly pymobiledevice3 bump proposal. Toolchain: Xcode 27.2 on Apple Silicon. Device, privileged and managed-runtime tests are off;
-# the managed-runtime suite runs only in the local FlowDeck gate (docs/test-gates.md).
+# CircleCI — development validation plus opt-in non-publishing release validation.
+# The only development CI (owner decision 2026-12-15): GitHub Actions keeps the
+# release workflows and the (owner-gated) weekly pymobiledevice3 bump proposal, while
+# CircleCI also provides an opt-in macOS release-validation workflow (default off,
+# triggered manually with run_release_validation=true) for signed/notarized/Sparkle
+# dry-runs when GitHub-hosted xcode-27 runners are unavailable. Toolchain: Xcode 27.2
+# on Apple Silicon. Device, privileged and managed-runtime tests are off; the
+# managed-runtime suite runs only in the local FlowDeck gate (docs/test-gates.md).
 version: 2.1
+
+parameters:
+  run_release_validation:
+    type: boolean
+    default: false
+  release_tag:
+    type: string
+    default: "v1.0.0"
 
 executors:
   mac:
@@ -152,11 +164,307 @@ jobs:
             if grep -q '<key>com\.apple\.security\.app-sandbox' Resources/PathChanger.entitlements; then echo "App Sandbox must stay off (F-21)" >&2; exit 1; fi
             if grep -qE '<key>com\.apple\.security\.(network|device|files|personal-information|automation|temporary-exception)\.' Resources/PathChanger.entitlements; then echo "Inert App Sandbox category keys (F-21)" >&2; exit 1; fi
 
+  release-validation:
+    executor: mac
+    environment:
+      APP_NAME: PathChanger
+      SPARKLE_VERSION: "2.10.1"
+      SPARKLE_SHA256: "1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27"
+      RELEASE_TAG: << pipeline.parameters.release_tag >>
+    steps:
+      - checkout
+      - run:
+          name: Toolchain Diagnostics
+          command: |
+            set -euo pipefail
+            xcodebuild -version
+            xcode-select -p
+            swift --version
+            xcrun notarytool --version
+      - run:
+          name: Validate Release Configuration
+          command: |
+            set -euo pipefail
+            chmod +x scripts/validate-release-config.sh scripts/validate-w1-convergence-lock.sh
+            scripts/validate-release-config.sh
+            scripts/validate-w1-convergence-lock.sh
+            python3 scripts/validate-xcode-wrapper.py
+      - run:
+          name: Validate Release Inputs
+          command: |
+            set -euo pipefail
+            [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+              echo "Release validation tag must use vMAJOR.MINOR.PATCH format: $RELEASE_TAG" >&2
+              exit 1
+            }
+            VERSION="${RELEASE_TAG#v}"
+            PLIST_VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Resources/Info.plist)
+            BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" Resources/Info.plist)
+            [ "$VERSION" = "$PLIST_VERSION" ] || {
+              echo "Validation tag version ($VERSION) does not match Info.plist ($PLIST_VERSION)" >&2
+              exit 1
+            }
+            [[ "$BUILD" =~ ^[0-9]+$ ]] || {
+              echo "CFBundleVersion must be numeric: $BUILD" >&2
+              exit 1
+            }
+            if git show-ref --verify --quiet "refs/tags/${RELEASE_TAG}"; then
+              TAG_SHA="$(git rev-parse -q --verify "refs/tags/${RELEASE_TAG}^{commit}")" || {
+                echo "Existing release tag $RELEASE_TAG does not resolve to a commit" >&2
+                exit 1
+              }
+              HEAD_SHA="$(git rev-parse HEAD)"
+              [ "$HEAD_SHA" = "$TAG_SHA" ] || {
+                echo "Checked-out HEAD ($HEAD_SHA) does not match existing tag $RELEASE_TAG ($TAG_SHA)" >&2
+                exit 1
+              }
+            else
+              echo "Pre-tag release validation candidate: HEAD=$(git rev-parse HEAD) for $RELEASE_TAG"
+            fi
+            RELEASE_WORK_DIR="$(mktemp -d)"
+            printf 'export RELEASE_VERSION=%q\n' "$VERSION" >> "$BASH_ENV"
+            printf 'export RELEASE_WORK_DIR=%q\n' "$RELEASE_WORK_DIR" >> "$BASH_ENV"
+            echo "Version: $VERSION, Build: $BUILD"
+      - run:
+          name: Validate Release Secrets
+          command: |
+            set -euo pipefail
+            required=(
+              MACOS_CERTIFICATE_P12_BASE64
+              MACOS_CERTIFICATE_PASSWORD
+              MACOS_DEVELOPER_ID_APPLICATION
+              APPLE_ID
+              APPLE_TEAM_ID
+              APPLE_APP_SPECIFIC_PASSWORD
+              SPARKLE_PRIVATE_KEY
+            )
+            missing=0
+            for name in "${required[@]}"; do
+              if [ -z "${!name:-}" ]; then
+                echo "Required release validation env var is missing: $name" >&2
+                missing=1
+              fi
+            done
+            [ "$missing" -eq 0 ]
+      - run:
+          name: Import Developer ID Certificate
+          command: |
+            set -euo pipefail
+            umask 077
+            KEYCHAIN_PATH="$RELEASE_WORK_DIR/pathchanger-signing.keychain-db"
+            CERTIFICATE_PATH="$(mktemp "$RELEASE_WORK_DIR/developer-id-application.p12.XXXXXX")"
+            trap 'rm -f "$CERTIFICATE_PATH"' EXIT
+            KEYCHAIN_PASSWORD="$(openssl rand -hex 16)"
+
+            printf '%s' "$MACOS_CERTIFICATE_P12_BASE64" | base64 --decode > "$CERTIFICATE_PATH"
+            printf 'export SIGNING_KEYCHAIN_PATH=%q\n' "$KEYCHAIN_PATH" >> "$BASH_ENV"
+            security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+            security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+            security import "$CERTIFICATE_PATH" -P "$MACOS_CERTIFICATE_PASSWORD" -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+            security list-keychains -d user -s "$KEYCHAIN_PATH"
+            security default-keychain -d user -s "$KEYCHAIN_PATH"
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+            security find-identity -v -p codesigning "$KEYCHAIN_PATH"
+
+            rm -f "$CERTIFICATE_PATH"
+            trap - EXIT
+      - run:
+          name: Setup Sparkle
+          command: |
+            set -euo pipefail
+            curl --fail --location --retry 3 -o sparkle.tar.xz \
+              "https://github.com/sparkle-project/Sparkle/releases/download/${SPARKLE_VERSION}/Sparkle-${SPARKLE_VERSION}.tar.xz"
+            printf '%s  %s\n' "$SPARKLE_SHA256" "sparkle.tar.xz" | shasum -a 256 -c -
+            mkdir -p sparkle-tools
+            tar -xf sparkle.tar.xz -C sparkle-tools
+            test -x "sparkle-tools/bin/sign_update"
+      - run:
+          name: Build Release
+          command: |
+            set -euo pipefail
+            swift package resolve
+            swift build -c release
+      - run:
+          name: Create Signed App Bundle
+          command: |
+            set -euo pipefail
+            chmod +x build-app-bundle.sh
+            APP_BUNDLE_BUILD_ROOT="$RELEASE_WORK_DIR/pathchanger-app-build"
+            REQUIRE_PRODUCTION_SIGNING=1 BUILD_CONFIGURATION=release \
+              APP_BUNDLE_BUILD_ROOT="$APP_BUNDLE_BUILD_ROOT" \
+              ./build-app-bundle.sh "$MACOS_DEVELOPER_ID_APPLICATION"
+            printf 'export APP_BUNDLE_BUILD_ROOT=%q\n' "$APP_BUNDLE_BUILD_ROOT" >> "$BASH_ENV"
+      - run:
+          name: Verify App Bundle Hygiene
+          command: |
+            set -euo pipefail
+            APP="${APP_BUNDLE_BUILD_ROOT}/PathChanger.app"
+            SPARKLE="$APP/Contents/Frameworks/Sparkle.framework"
+            EXECUTABLE="$APP/Contents/MacOS/PathChanger"
+
+            test -d "$APP"
+            test -d "$SPARKLE"
+            test -x "$EXECUTABLE"
+            test -f "$APP/Contents/Resources/requirements-location.lock"
+            ARCHS="$(lipo -archs "$EXECUTABLE")"
+            [ "$ARCHS" = "arm64" ] || { echo "Expected arm64-only executable, got: $ARCHS" >&2; exit 1; }
+            codesign --verify --deep --strict --verbose=2 "$APP"
+            codesign --verify --deep --strict --verbose=2 "$SPARKLE"
+            codesign -dv "$APP" 2>&1 | grep "runtime" >/dev/null
+            otool -L "$EXECUTABLE" | grep "@rpath/Sparkle.framework" >/dev/null
+            XATTR_OUT="$(xattr -lr "$APP")"
+            if printf '%s\n' "$XATTR_OUT" | grep -E 'com\.apple\.(FinderInfo|ResourceFork|provenance|fileprovider\.fpfs#P)'; then
+              echo "Forbidden extended attributes remain in CI app bundle" >&2
+              exit 1
+            fi
+      - run:
+          name: Verify App Bundle Localizations
+          command: |
+            set -euo pipefail
+            APP="${APP_BUNDLE_BUILD_ROOT}/PathChanger.app"
+            for lang in en ja; do
+              TABLE="${APP}/Contents/Resources/${lang}.lproj/Localizable.strings"
+              test -f "$TABLE" || { echo "Missing ${lang}.lproj/Localizable.strings in the app bundle" >&2; exit 1; }
+              plutil -lint "$TABLE"
+            done
+            resolve() { plutil -convert json -o - "${APP}/Contents/Resources/$1.lproj/Localizable.strings" | python3 -c 'import json,sys; print(json.load(sys.stdin)["settings.title"])'; }
+            test "$(resolve en)" = "Settings" || { echo "en settings.title does not resolve to Settings" >&2; exit 1; }
+            test "$(resolve ja)" = "設定" || { echo "ja settings.title does not resolve to 設定" >&2; exit 1; }
+      - run:
+          name: Create DMG
+          command: |
+            set -euo pipefail
+            DMG_PATH="build/PathChanger-${RELEASE_VERSION}.dmg"
+            mkdir -p build
+            rm -f "$DMG_PATH"
+            hdiutil create \
+              -volname "PathChanger" \
+              -srcfolder "${APP_BUNDLE_BUILD_ROOT}/PathChanger.app" \
+              -ov \
+              -format UDZO \
+              "$DMG_PATH"
+            test -s "$DMG_PATH"
+            xattr -c "$DMG_PATH"
+            hdiutil verify "$DMG_PATH"
+            codesign --force --sign "$MACOS_DEVELOPER_ID_APPLICATION" \
+              --keychain "$SIGNING_KEYCHAIN_PATH" --timestamp "$DMG_PATH"
+            codesign --verify --strict --verbose=2 "$DMG_PATH"
+            DMG_XATTR_OUT="$(xattr -l "$DMG_PATH")"
+            if printf '%s\n' "$DMG_XATTR_OUT" | grep -E 'com\.apple\.(FinderInfo|ResourceFork|provenance|fileprovider\.fpfs#P)'; then
+              echo "Forbidden extended attributes remain on CI DMG" >&2
+              exit 1
+            fi
+      - run:
+          name: Notarize and Staple DMG
+          command: |
+            set -euo pipefail
+            DMG_PATH="build/PathChanger-${RELEASE_VERSION}.dmg"
+            NOTARY_PROFILE="pathchanger-notary"
+            printf '%s\n' "$APPLE_APP_SPECIFIC_PASSWORD" | \
+              env -u APPLE_APP_SPECIFIC_PASSWORD python3 scripts/store-notary-credentials.py \
+              --password-stdin \
+              --profile "$NOTARY_PROFILE" \
+              --apple-id "$APPLE_ID" \
+              --team-id "$APPLE_TEAM_ID" \
+              --keychain "$SIGNING_KEYCHAIN_PATH"
+            unset APPLE_APP_SPECIFIC_PASSWORD
+
+            xcrun notarytool submit "$DMG_PATH" \
+              --keychain "$SIGNING_KEYCHAIN_PATH" \
+              --keychain-profile "$NOTARY_PROFILE" \
+              --wait
+            xcrun stapler staple "$DMG_PATH"
+            xcrun stapler validate "$DMG_PATH"
+            hdiutil verify "$DMG_PATH"
+      - run:
+          name: Validate Gatekeeper and Stapled Contents
+          command: |
+            set -euo pipefail
+            DMG_PATH="build/PathChanger-${RELEASE_VERSION}.dmg"
+            MOUNT_DIR="$RELEASE_WORK_DIR/pathchanger-dmg-mount"
+            APP_IN_DMG="$MOUNT_DIR/PathChanger.app"
+            mkdir -p "$MOUNT_DIR"
+            hdiutil attach -readonly -nobrowse "$DMG_PATH" -mountpoint "$MOUNT_DIR"
+            trap 'hdiutil detach "$MOUNT_DIR" || hdiutil detach -force "$MOUNT_DIR"' EXIT
+
+            test -d "$APP_IN_DMG"
+            codesign --verify --deep --strict --verbose=2 "$APP_IN_DMG"
+            codesign --verify --deep --strict --verbose=2 "$APP_IN_DMG/Contents/Frameworks/Sparkle.framework"
+            spctl --assess --type open --context context:primary-signature --verbose=4 "$DMG_PATH"
+            spctl --assess --type execute --verbose=4 "$APP_IN_DMG"
+            xcrun stapler validate "$DMG_PATH"
+            STAPLED_XATTR_OUT="$(xattr -lr "$APP_IN_DMG")"
+            if printf '%s\n' "$STAPLED_XATTR_OUT" | grep -E 'com\.apple\.(FinderInfo|ResourceFork|provenance|fileprovider\.fpfs#P)'; then
+              echo "Forbidden extended attributes remain inside stapled CI DMG" >&2
+              exit 1
+            fi
+      - run:
+          name: Validate Sparkle Signature
+          command: |
+            set -euo pipefail
+            DMG_PATH="build/PathChanger-${RELEASE_VERSION}.dmg"
+            APP_PLIST="${APP_BUNDLE_BUILD_ROOT}/PathChanger.app/Contents/Info.plist"
+            SUPUBLIC_KEY="$(/usr/libexec/PlistBuddy -c "Print :SUPublicEDKey" "$APP_PLIST")"
+            [ -n "$SUPUBLIC_KEY" ] || { echo "Bundled app Info.plist is missing SUPublicEDKey" >&2; exit 1; }
+            umask 077
+            KEY_PATH="$(mktemp "$RELEASE_WORK_DIR/sparkle-private-key.XXXXXX")"
+            trap 'rm -f "$KEY_PATH"' EXIT
+            printf '%s' "$SPARKLE_PRIVATE_KEY" > "$KEY_PATH"
+            SIGN_UPDATE_OUTPUT="$(sparkle-tools/bin/sign_update "$DMG_PATH" -f "$KEY_PATH")"
+            rm -f "$KEY_PATH"
+            trap - EXIT
+            SIGNATURE="$(SIGN_UPDATE_OUTPUT="$SIGN_UPDATE_OUTPUT" python3 -c 'import os, re, sys; m = re.search(r"sparkle:edSignature=\"([^\"]+)\"", os.environ["SIGN_UPDATE_OUTPUT"].strip()); sys.exit("sign_update output lacks sparkle:edSignature") if not m else print(m.group(1))')"
+            [ -n "$SIGNATURE" ] || { echo "Sparkle signature generation returned an empty signature" >&2; exit 1; }
+            DMG_PATH="$DMG_PATH" SPARKLE_SIG="$SIGNATURE" SPARKLE_PUB="$SUPUBLIC_KEY" swift -e '
+              import CryptoKit
+              import Foundation
+              let env = ProcessInfo.processInfo.environment
+              guard let path = env["DMG_PATH"],
+                    let sigB64 = env["SPARKLE_SIG"],
+                    let pubB64 = env["SPARKLE_PUB"],
+                    let sig = Data(base64Encoded: sigB64),
+                    let pub = Data(base64Encoded: pubB64),
+                    let key = try? Curve25519.Signing.PublicKey(rawRepresentation: pub),
+                    let payload = try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe),
+                    key.isValidSignature(sig, for: payload) else {
+                fputs("Sparkle Ed25519 signature does not verify against bundled SUPublicEDKey\n", stderr)
+                exit(1)
+              }
+              print("Sparkle Ed25519 signature verified against bundled SUPublicEDKey")
+            '
+      - run:
+          name: Cleanup Signing Keychain
+          when: always
+          command: |
+            set -euo pipefail
+            status=0
+            if [ -n "${SIGNING_KEYCHAIN_PATH:-}" ] && [ -f "$SIGNING_KEYCHAIN_PATH" ]; then
+              security delete-keychain "$SIGNING_KEYCHAIN_PATH" || status=$?
+            fi
+            if [ -n "${RELEASE_WORK_DIR:-}" ] && [ -d "$RELEASE_WORK_DIR" ]; then
+              rm -rf "$RELEASE_WORK_DIR" || status=$?
+            fi
+            exit "$status"
+
 workflows:
   validate:
+    when:
+      not: << pipeline.parameters.run_release_validation >>
     jobs:
       - config-validation
       - security-scan
       - lint
       - build-test
       - scheme-gate
+  release-validation:
+    when: << pipeline.parameters.run_release_validation >>
+    jobs:
+      # Scope production signing/notarization/Sparkle secrets exclusively to this
+      # dedicated CircleCI context on protected `main` so development/PR jobs never
+      # inherit or execute with production credentials.
+      - release-validation:
+          context: pathchanger-release-signing
+          filters:
+            branches:
+              only: main
