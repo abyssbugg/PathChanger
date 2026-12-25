@@ -686,4 +686,132 @@ final class SameBuildHelperOwnershipTests: XCTestCase {
             XCTFail("unrelated shutdown errors must still fail quit preparation")
         }
     }
+
+    /// PR #44 review (cubic/sourcery/coderabbit): a real PersistentLocationBridge with
+    /// isRunning == false must rethrow helperInUseByAnotherPathChanger from shutdownHelper()
+    /// so prepareForQuitWithoutLocation() retains the other instance's tunnel instead of
+    /// calling stopTunnelForQuit().
+    func testUnstartedRealBridgeRethrowsOwnershipRefusalSoQuitRetainsTunnel() async throws {
+        let tempRoot = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
+            .appendingPathComponent("pc-bl045-real-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        root = tempRoot
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        let paths = ManagedLocationHelperPaths(baseDirectory: tempRoot.appendingPathComponent("h", isDirectory: true))
+        let token = try paths.prepare()
+        let python = tempRoot.appendingPathComponent("python3")
+        let bridgeFile = tempRoot.appendingPathComponent("location_bridge.py")
+        try Data("python stand-in".utf8).write(to: python)
+        try Data("bridge stand-in".utf8).write(to: bridgeFile)
+        let helper = try spawnSleep("bl-045 real bridge helper")
+        let owner = try spawnSleep("bl-045 real bridge owner")
+        let ownerPID = owner.processIdentifier
+        func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+        let record: [String: Any] = [
+            "protocol_version": 1, "helper_id": UUID().uuidString, "pid": Int(helper.processIdentifier),
+            "socket_path": paths.socketURL.path,
+            "python_path": python.path, "python_sha256": hex(try Data(contentsOf: python)),
+            "bridge_path": bridgeFile.path, "bridge_sha256": hex(try Data(contentsOf: bridgeFile)),
+            "token_sha256": hex(Data(token.utf8)), "active_sessions": [], "recent_results": []
+        ]
+        try JSONSerialization.data(withJSONObject: record).write(to: paths.recordURL, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0o600)], ofItemAtPath: paths.recordURL.path)
+
+        let controller = ManagedLocationHelperController(
+            paths: paths, pythonPath: python.path, bridgePath: bridgeFile.path, parentProcessID: { _ in ownerPID }
+        )
+        let realBridge = PersistentLocationBridge(helperController: controller)
+        XCTAssertFalse(realBridge.isRunning)
+
+        let tunnel = OwnerGuardQuitController()
+        let state = AppState(
+            startBackgroundServices: false,
+            managedLocationSessionSource: realBridge,
+            tunnelQuitController: tunnel
+        )
+        let quitResult = await state.prepareForQuitWithoutLocation()
+        XCTAssertEqual(quitResult, .terminate)
+        XCTAssertEqual(tunnel.retainCalls, 1, "unstarted bridge must retain other live instance's tunnel")
+        XCTAssertEqual(tunnel.stopCalls, 0, "unstarted bridge must not call stopTunnelForQuit")
+        XCTAssertTrue(helper.isRunning)
+    }
+
+    /// PR #44 review (sourcery): if a stale activeConnection's helper was replaced on the
+    /// same socket path by another helper with a different helper_id, shutdown() must verify
+    /// liveness/identity via ping and discard the stale connection without sending quit.
+    func testStaleActiveConnectionDoesNotSendQuitToReplacementHelper() async throws {
+        let tempRoot = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
+            .appendingPathComponent("pc-bl045-stale-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        root = tempRoot
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        let paths = ManagedLocationHelperPaths(baseDirectory: tempRoot.appendingPathComponent("h", isDirectory: true))
+        let token = try paths.prepare()
+        let python = tempRoot.appendingPathComponent("python3")
+        let bridgeFile = tempRoot.appendingPathComponent("location_bridge.py")
+        try Data("python stand-in".utf8).write(to: python)
+        try Data("bridge stand-in".utf8).write(to: bridgeFile)
+
+        let firstID = UUID().uuidString
+        let replacementID = UUID().uuidString
+        let cmdLog = tempRoot.appendingPathComponent("cmds.log")
+        let readyFile = tempRoot.appendingPathComponent("ready")
+        let script = """
+            import json, os, socket, sys
+            sp, id1, id2, lp, rf = sys.argv[1:6]
+            if os.path.exists(sp): os.unlink(sp)
+            os.umask(0o077)
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            s.bind(sp); s.listen(4)
+            with open(rf, 'w'): pass
+            count = 0
+            while True:
+                c, _ = s.accept()
+                d = c.recv(4096).decode('utf-8', 'ignore').strip()
+                cmd = json.loads(d).get('cmd', '') if d else ''
+                with open(lp, 'a') as f: f.write(cmd + '\\n')
+                hid = id1 if count == 0 else id2
+                count += 1
+                c.sendall((json.dumps({'success': True, 'helper_id': hid}) + '\\n').encode()); c.close()
+            """
+        let server = Process()
+        server.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        server.arguments = ["-c", script, paths.socketURL.path, firstID, replacementID, cmdLog.path, readyFile.path]
+        server.standardInput = FileHandle.nullDevice
+        server.standardOutput = FileHandle.nullDevice
+        server.standardError = FileHandle.nullDevice
+        try TestProcessWatchdog.run(server, seconds: 60, label: "bl-045 replacement socket")
+        standIns.append(server)
+        for _ in 0..<50 where !FileManager.default.fileExists(atPath: readyFile.path) {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: readyFile.path))
+
+        func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+        let record: [String: Any] = [
+            "protocol_version": 1, "helper_id": firstID, "pid": Int(server.processIdentifier),
+            "socket_path": paths.socketURL.path,
+            "python_path": python.path, "python_sha256": hex(try Data(contentsOf: python)),
+            "bridge_path": bridgeFile.path, "bridge_sha256": hex(try Data(contentsOf: bridgeFile)),
+            "token_sha256": hex(Data(token.utf8)), "active_sessions": [], "recent_results": []
+        ]
+        try JSONSerialization.data(withJSONObject: record).write(to: paths.recordURL, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0o600)], ofItemAtPath: paths.recordURL.path)
+
+        let controller = ManagedLocationHelperController(
+            paths: paths, pythonPath: python.path, bridgePath: bridgeFile.path, parentProcessID: { _ in 1 }
+        )
+        let adopted = try await controller.refreshConnection()
+        XCTAssertEqual(adopted.record.helperID.uuidString, firstID)
+        // Simulate the replacement helper publishing its own record on disk and serving replacementID.
+        var replacementRecord = record
+        replacementRecord["helper_id"] = replacementID
+        try JSONSerialization.data(withJSONObject: replacementRecord).write(to: paths.recordURL, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0o600)], ofItemAtPath: paths.recordURL.path)
+
+        try await controller.shutdown()
+        let logged = (try? String(contentsOf: cmdLog, encoding: .utf8)) ?? ""
+        XCTAssertFalse(logged.contains("quit"), "stale activeConnection must never send quit to replacement helper: \(logged)")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: paths.recordURL.path), "replacement helper record must remain intact")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: paths.socketURL.path), "replacement helper socket must remain intact")
+        XCTAssertTrue(server.isRunning)
+    }
 }

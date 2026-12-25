@@ -1006,7 +1006,7 @@ final class ManagedLocationHelperController {
     /// PathChanger still running, which holds its location through it. Nil for this app
     /// run's own helper and for an orphan (parent PID 1, or a parent that is gone).
     private func otherLiveParent(of record: ManagedLocationHelperRecord) -> Int32? {
-        if let launchedProcess, launchedProcess.processIdentifier == record.pid { return nil }
+        if let launchedProcess, launchedProcess.isRunning, launchedProcess.processIdentifier == record.pid { return nil }
         guard let parent = parentProcessID(record.pid),
               parent > 1,
               parent != getpid(),
@@ -1358,6 +1358,12 @@ final class ManagedLocationHelperController {
         let connection: ManagedLocationHelperConnection
         if let activeConnection {
             if let owner = otherLiveParent(of: activeConnection.record) { throw ControllerError.helperInUseByAnotherPathChanger(owner) }
+            guard await activeHelperIsAlive(activeConnection) else {
+                self.activeConnection = nil
+                launchedProcess = nil
+                try? removeArtifacts(ifRecordStillNames: activeConnection.record)
+                return
+            }
             connection = activeConnection
         } else {
             guard fileManager.fileExists(atPath: paths.recordURL.path) else { return }
@@ -2407,20 +2413,16 @@ final class PersistentLocationBridge: ObservableObject, ManagedLocationSessionSo
 
     func shutdownHelper() async throws {
         guard isRunning else {
-            // This session never started or adopted the helper, but one left by an
-            // earlier session may still be running; the controller adopts it from its
-            // validated identity record and stops it (no record = nothing to stop).
-            // This session never relied on it, so a failure here (for example a record
-            // written by a different build) is logged and must not block quit.
+            // A helper from an earlier session may still run; adopt and stop it here.
+            // Ownership refusals rethrow so quit retains the other live instance's tunnel;
+            // other errors (e.g. different build) are logged without blocking quit.
             guard let controller = try? resolveHelperController() else { return }
             do {
                 try await controller.shutdown()
                 Logger.info("[PersistentBridge] Managed helper from an earlier session stopped", category: .device)
             } catch {
-                Logger.error(
-                    "[PersistentBridge] Helper from an earlier session was left running: \(error.localizedDescription)",
-                    category: .device
-                )
+                if ManagedLocationHelperController.helperInUseOwnerPID(from: error) != nil { throw error }
+                Logger.error("[PersistentBridge] Earlier helper left running: \(error.localizedDescription)", category: .device)
             }
             return
         }

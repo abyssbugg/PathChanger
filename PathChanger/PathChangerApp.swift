@@ -2334,7 +2334,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
         return await stopTunnelBeforeTerminating()
     }
 
-    /// Stop and await the tunnel before AppKit exits (unless the user chose Preserve).
+    /// Stop and await the tunnel before AppKit exits (unless preserved or owned by another instance).
     private func stopTunnelBeforeTerminating() async -> LocationQuitPreparationResult {
         switch await tunnelQuitController.stopTunnelForQuit() {
         case .stopped: return .terminate
