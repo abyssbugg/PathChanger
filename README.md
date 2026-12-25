@@ -43,7 +43,7 @@ During agent-driven development, use FlowDeck for package resolution, builds, te
 
 ## Testing
 
-The suite is 60+ XCTest files / ~2,350 tests. The authoritative local test gate is the app-hosted `PathChanger` scheme test action under the `ReleaseTesting` configuration via FlowDeck (which includes the 71 managed-runtime tests; see [docs/test-gates.md](docs/test-gates.md)), paired with `scripts/run-python-tests.sh` and `scripts/lint.sh --base-ref origin/main`. `./scripts/test.sh` wraps SwiftPM `swift test` with scratch-path and framework-linking workarounds for iCloud-synced checkouts, but runs outside the app bundle (so resource, localization, and layout tests skip or fail there). Device- and privilege-dependent tests stay skipped unless their respective opt-ins (`PATHCHANGER_RUN_DEVICE_TESTS=1` and `PATHCHANGER_RUN_PRIVILEGED_TESTS=1`) are set explicitly.
+The suite is 60+ XCTest files / ~2,200 tests (currently ~2,350 across the app-hosted suite). The authoritative local test gate is the app-hosted `PathChanger` scheme test action under the `ReleaseTesting` configuration via FlowDeck (which includes the 71 managed-runtime tests; see [docs/test-gates.md](docs/test-gates.md)), paired with `scripts/run-python-tests.sh` and `scripts/lint.sh --base-ref origin/main`. `./scripts/test.sh` wraps SwiftPM `swift test` with scratch-path and framework-linking workarounds for iCloud-synced checkouts, but runs outside the app bundle (so resource, localization, and layout tests skip or fail there). Device- and privilege-dependent tests stay skipped unless their respective opt-ins (`PATHCHANGER_RUN_DEVICE_TESTS=1` and `PATHCHANGER_RUN_PRIVILEGED_TESTS=1`) are set explicitly.
 
 ## Verification
 

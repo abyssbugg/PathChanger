@@ -40,7 +40,7 @@ All PRs trigger automated checks on CircleCI (`.circleci/config.yml`), the only 
 ## Testing Requirements
 
 ### Standards
-- **All tests must pass** — the suite is 60+ XCTest files / ~2,350 tests; CI runs the app-hosted Scheme Gate (`ReleaseTesting`, 120 s per-test timeout) with device, privileged, and managed-runtime tests disabled; the SwiftPM job only builds
+- **All tests must pass** — the suite is 60+ XCTest files / ~2,200 tests (currently ~2,350 across the app-hosted suite); CI runs the app-hosted Scheme Gate (`ReleaseTesting`, 120 s per-test timeout) with device, privileged, and managed-runtime tests disabled; the SwiftPM job only builds
 - **Code coverage** (SwiftPM-only, excluding app-hosted tests) is measured via `scripts/coverage.sh`; there is no enforced percentage threshold — do not claim a coverage number without a fresh measurement
 - Add tests for new features/bug fixes; device- and privilege-dependent tests stay opt-in via `PATHCHANGER_RUN_DEVICE_TESTS=1` and `PATHCHANGER_RUN_PRIVILEGED_TESTS=1`
 

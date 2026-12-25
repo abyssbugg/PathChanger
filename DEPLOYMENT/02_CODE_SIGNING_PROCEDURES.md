@@ -24,13 +24,13 @@
 
 For running PathChanger on **your own Mac** before purchasing a paid Apple Developer Program membership, you can sign local builds with a free Apple ID (`Apple Development` Personal Team certificate) instead of ad-hoc (`-`) signing.
 
-| Signing Tier | Apple Account Needed | Best For | Persists TCC / Local Network Grants Better? | Hardened Runtime + Notarization + Gatekeeper on Other Macs? | Allowed in `release.yml` (`REQUIRE_PRODUCTION_SIGNING=1`)? |
+| Signing Tier | Apple Account Needed | Best For | Persists TCC / Local Network Grants Better? | Hardened Runtime + Notarization + Gatekeeper on Other Macs? | Supported in `release.yml`? |
 |---|---|---|---|---|---|
-| **Ad-hoc (`-`)** | None | Quick dev builds and CI (`project.yml` default) | No (grants may reset on rebuild) | No | **No** (aborts fail-closed) |
-| **Free `Apple Development` (Personal Team)** | Free Apple ID in Xcode | Daily local use and testing on the owner's own Mac | Yes (real Apple-issued local team signature) | **No** (local Mac only; cannot notarize or pass Gatekeeper elsewhere; certificates expire periodically) | **No** (local use only; never for distribution) |
+| **Ad-hoc (`-`)** | None | Quick dev builds and CI (`project.yml` default) | No (grants may reset on rebuild) | No | **No** (`REQUIRE_PRODUCTION_SIGNING=1` rejects `-` / empty) |
+| **Free `Apple Development` (Personal Team)** | Free Apple ID in Xcode | Daily local use and testing on the owner's own Mac | Yes (real Apple-issued local team signature) | **No** (local Mac only; cannot notarize or pass Gatekeeper elsewhere; certificates expire periodically) | **No** (local use only; notarization and `spctl` reject non-Developer-ID builds) |
 | **Paid `Developer ID Application`** | Paid Apple Developer Program | Public macOS releases (`OWN-01`) | Yes | **Yes** (`notarytool` + `stapler` + `spctl`) | **Yes** (supported production path) |
 
-> **Release contract unchanged:** `.github/workflows/release.yml`, `.github/workflows/release-validation.yml`, and `REQUIRE_PRODUCTION_SIGNING=1` stay strictly fail-closed for paid `Developer ID Application` signing, notarization, stapling, and Sparkle signing. Never set `REQUIRE_PRODUCTION_SIGNING=1` with a free `Apple Development` identity, and never commit a personal `DEVELOPMENT_TEAM` ID to `project.yml` or `PathChanger.xcodeproj/project.pbxproj`.
+> **Release contract unchanged:** `.github/workflows/release.yml` and `.github/workflows/release-validation.yml` remain the supported production release path (requiring paid `Developer ID Application` secrets, `REQUIRE_PRODUCTION_SIGNING=1`, notarization, stapling, `spctl`, and Sparkle signing). Note that `build-app-bundle.sh`'s `REQUIRE_PRODUCTION_SIGNING=1` guard rejects empty/`-` identities and makes signing, verification, and Sparkle presence fatal, **but does not itself check the certificate type** — keep `Apple Development` strictly for local owner builds, never set `REQUIRE_PRODUCTION_SIGNING=1` locally with a free identity, and never commit a personal `DEVELOPMENT_TEAM` ID to `project.yml` or `PathChanger.xcodeproj/project.pbxproj`.
 >
 > **Agent boundary (`CLAUDE.md` §10):** `build-app-bundle.sh`, `build.sh`, and `install.sh` remain owner-run local convenience scripts; coding agents must never execute them.
 
@@ -51,29 +51,35 @@ security find-identity -v -p codesigning
 # 1) A1B2C3D4E5F6... "Apple Development: your-email@example.com (XXXXXXXXXX)"
 ```
 
-Use the quoted identity string in Step 3 Option B below. Note that for `Apple Development` certificates, the parenthetical suffix in the Common Name can be a per-user/certificate ID rather than the Team ID; the authoritative Personal Team ID is the certificate's Organizational Unit (`OU`), shown as `TeamIdentifier=` by `codesign -dv --verbose=4` below (or in Keychain Access).
+Use the quoted identity string in Step 3 Option B below. Check the certificate's Organizational Unit (`OU`) — reported as `TeamIdentifier=` by `codesign -dv --verbose=4` below (or in Keychain Access) — as the authoritative Personal Team ID, since the parenthetical suffix in an `Apple Development` Common Name is not guaranteed to match `OU` in every account configuration.
 
 ### Step 3: Build Locally Without Touching Committed Project Settings
 
-- **Option A — Xcode GUI (recommended for local runs):**
+- **Option A — Xcode GUI (owner manual workflow; agent-driven builds/tests/runs must use FlowDeck per `AGENTS.md` decision 7):**
   1. Open `PathChanger.xcodeproj` in Xcode.
   2. Select the **PathChanger** target → **Signing & Capabilities**.
   3. Temporarily enable **Automatically manage signing** and select your **Personal Team**, then build and run locally (`⌘R`).
   4. Revert any temporary project edits before committing (`project.yml` intentionally stays `CODE_SIGN_STYLE: Manual` and `CODE_SIGN_IDENTITY: "-"` so CI and other machines stay reproducible without personal Team IDs).
 - **Option B — Owner local app bundle in `dist/` (do NOT set `REQUIRE_PRODUCTION_SIGNING=1`):**
   ```bash
-  # Owner-only local convenience build (coding agents never run build.sh/install.sh/build-app-bundle.sh)
-  IDENTITY="$(security find-identity -v -p codesigning | awk -F'"' '/Apple Development:/ {print $2; exit}')"
-  : "${IDENTITY:?No valid Apple Development identity found — complete Step 1 in Xcode first}"
+  # Owner-only local convenience build (coding agents never run build.sh/install.sh/build-app-bundle.sh).
+  # Replace IDENTITY with the exact quoted Personal Team identity printed by Step 2
+  # (using a subshell with set -euo pipefail so an invalid/missing identity aborts even in interactive shells):
+  (
+    set -euo pipefail
+    IDENTITY="Apple Development: your-email@example.com (XXXXXXXXXX)"
+    [[ "$IDENTITY" == "Apple Development:"* ]] || { echo "Set IDENTITY to your Step 2 Apple Development identity" >&2; exit 1; }
+    security find-identity -v -p codesigning | grep -F "\"$IDENTITY\"" >/dev/null
 
-  # Sign and bundle locally (build-app-bundle.sh passes --options runtime --timestamp, so signing needs network access)
-  ./build.sh "$IDENTITY"
+    # Sign and bundle locally (build-app-bundle.sh passes --options runtime --timestamp, so signing needs network access)
+    ./build.sh "$IDENTITY"
 
-  # Verify the local signature and inspect Authority / TeamIdentifier
-  codesign --verify --deep --strict --verbose=2 dist/PathChanger.app
-  codesign -dv --verbose=4 dist/PathChanger.app 2>&1 | grep -E 'Authority=|TeamIdentifier=|flags='
+    # Verify the local signature and inspect Authority / TeamIdentifier
+    codesign --verify --deep --strict --verbose=2 dist/PathChanger.app
+    codesign -dv --verbose=4 dist/PathChanger.app 2>&1 | grep -E 'Authority=|TeamIdentifier=|flags='
+  )
   ```
-  With `$IDENTITY` verified non-empty as above, the owner may install that locally signed bundle to `/Applications` safely (build → verify → backup → restore) via `./install.sh "$IDENTITY"`.
+  To install that locally signed bundle to `/Applications` (build → verify → backup → restore), run a single `./install.sh "$IDENTITY"` inside the same validated subshell (do not run concurrent installs). Installing into `/Applications` requires write permission on `/Applications` (standard macOS admin account); if your account cannot write to `/Applications`, launch `dist/PathChanger.app` directly or copy it into `~/Applications`.
 - **Option C — SwiftPM compile check (unsigned CLI check):**
   ```bash
   swift build
