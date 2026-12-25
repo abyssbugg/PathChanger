@@ -12,6 +12,7 @@ change can never silently change the toolchain.
 
 from __future__ import annotations
 
+import importlib.util
 import re
 from pathlib import Path
 
@@ -184,8 +185,27 @@ def tool_pin_checks() -> None:
     )
 
 
+def markdown_links_checks() -> None:
+    """BL-037: check-markdown-links.py skips docs/archive/ and semantic-review/ paths cleanly."""
+    script_path = ROOT / "scripts/check-markdown-links.py"
+    spec = importlib.util.spec_from_file_location("check_markdown_links", script_path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    report(not module.should_check_file(Path("docs/archive/AGENT_LOG.md")),
+           "check-markdown-links skips relative docs/archive/ files")
+    report(not module.should_check_file(Path("/repo/docs/archive/2026-08-audit/report.md")),
+           "check-markdown-links skips absolute docs/archive/ paths")
+    report(not module.should_check_file(Path("semantic-review/2026-11-02-review.md")),
+           "check-markdown-links skips semantic-review/ files")
+    report(module.should_check_file(Path("docs/test-gates.md")),
+           "check-markdown-links checks active docs/ files")
+    report(module.should_check_file(Path("README.md")),
+           "check-markdown-links checks root README.md")
+
+
 def main() -> int:
-    for section in (self_tests, repository_checks, a1_checks, tool_pin_checks):
+    for section in (self_tests, repository_checks, a1_checks, tool_pin_checks, markdown_links_checks):
         try:
             section()
         except Exception as error:  # a crash is a failure, never a skip

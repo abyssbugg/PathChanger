@@ -52,13 +52,68 @@ FRAMEWORKS_DIR="$CONTENTS_DIR/Frameworks"
 # Check for signing identity argument
 SIGNING_IDENTITY="${1:--}"  # Default to ad-hoc if not specified
 
-# F-03: production signing requirements are enforced, not advisory.
-if [ "$REQUIRE_PRODUCTION_SIGNING" = "1" ]; then
-    if [ -z "$SIGNING_IDENTITY" ] || [ "$SIGNING_IDENTITY" = "-" ]; then
-        echo -e "${RED}ERROR: REQUIRE_PRODUCTION_SIGNING=1 requires a real signing identity${NC}" >&2
-        echo -e "${RED}       (got '${SIGNING_IDENTITY:-<empty>}'). Refusing to build an ad-hoc/unsigned bundle for production.${NC}" >&2
-        exit 1
+# F-03 / PR #42: production signing requirements are enforced, not advisory.
+# Under REQUIRE_PRODUCTION_SIGNING=1, reject empty, ad-hoc ("-"), Apple Development,
+# Mac Developer, or any non-"Developer ID Application:" certificate before building.
+validate_production_signing_identity() {
+    local identity="$1"
+    if [ -z "$identity" ] || [ "$identity" = "-" ]; then
+        echo -e "${RED}ERROR: REQUIRE_PRODUCTION_SIGNING=1 requires a Developer ID Application signing identity${NC}" >&2
+        echo -e "${RED}       (got '${identity:-<empty>}'). Refusing to build an ad-hoc/unsigned bundle for production.${NC}" >&2
+        return 1
     fi
+    case "$identity" in
+        *$'\n'*|*$'\r'*)
+            echo -e "${RED}ERROR: REQUIRE_PRODUCTION_SIGNING=1 signing identity must not contain newlines.${NC}" >&2
+            return 1
+            ;;
+        "Developer ID Application:"*)
+            local suffix="${identity#Developer ID Application:}"
+            suffix="${suffix#"${suffix%%[![:space:]]*}"}"
+            if [ -z "$suffix" ]; then
+                echo -e "${RED}ERROR: REQUIRE_PRODUCTION_SIGNING=1 requires a full Developer ID Application identity (got '$identity').${NC}" >&2
+                return 1
+            fi
+            return 0
+            ;;
+    esac
+    if [[ "$identity" =~ ^[0-9A-Fa-f]{40}$ ]]; then
+        local upper_sha
+        upper_sha="$(printf '%s' "$identity" | tr '[:lower:]' '[:upper:]')"
+        local find_out=""
+        if [ -n "${SIGNING_KEYCHAIN_PATH:-}" ]; then
+            find_out="$(security find-identity -v -p codesigning "$SIGNING_KEYCHAIN_PATH" 2>/dev/null || true)"
+        else
+            find_out="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+        fi
+        local matched_line
+        matched_line="$(printf '%s\n' "$find_out" | awk -v sha="$upper_sha" 'toupper($2) == sha { print; exit }')"
+        if [ -z "$matched_line" ]; then
+            echo -e "${RED}ERROR: REQUIRE_PRODUCTION_SIGNING=1 could not resolve SHA-1 identity '$identity' in keychain.${NC}" >&2
+            return 1
+        fi
+        local cn
+        cn="$(printf '%s\n' "$matched_line" | sed -n 's/^[^"]*"\(.*\)"[[:space:]]*$/\1/p')"
+        case "$cn" in
+            "Developer ID Application:"*)
+                local cn_suffix="${cn#Developer ID Application:}"
+                cn_suffix="${cn_suffix#"${cn_suffix%%[![:space:]]*}"}"
+                if [ -n "$cn_suffix" ]; then
+                    return 0
+                fi
+                ;;
+        esac
+        echo -e "${RED}ERROR: REQUIRE_PRODUCTION_SIGNING=1 requires a Developer ID Application certificate${NC}" >&2
+        echo -e "${RED}       (resolved identity: $matched_line).${NC}" >&2
+        return 1
+    fi
+    echo -e "${RED}ERROR: REQUIRE_PRODUCTION_SIGNING=1 requires a Developer ID Application signing identity${NC}" >&2
+    echo -e "${RED}       (got '$identity'). Local Apple Development or other certificates cannot be used for production builds.${NC}" >&2
+    return 1
+}
+
+if [ "$REQUIRE_PRODUCTION_SIGNING" = "1" ]; then
+    validate_production_signing_identity "$SIGNING_IDENTITY" || exit 1
 fi
 
 echo -e "${BLUE}============================================${NC}"
