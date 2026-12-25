@@ -204,8 +204,74 @@ def markdown_links_checks() -> None:
            "check-markdown-links checks root README.md")
 
 
+def circleci_release_validation_checks() -> None:
+    """Hybrid release validation: CircleCI provides an opt-in macOS release-validation
+    workflow (default off) with the same signing/notarization/Sparkle security invariants
+    as .github/workflows/release-validation.yml."""
+    cci = _strip_comment_lines((ROOT / ".circleci/config.yml").read_text(encoding="utf-8"))
+    report(
+        re.search(r"(?ms)^parameters:\n.*?^\s+run_release_validation:\n\s+type:\s*boolean\n\s+default:\s*false$", cci)
+        is not None,
+        "CircleCI config declares run_release_validation boolean parameter defaulting to false",
+    )
+    report(
+        re.search(r"(?ms)^parameters:\n.*?^\s+release_tag:\n\s+type:\s*string\n\s+default:\s*\"v1\.0\.0\"$", cci)
+        is not None,
+        "CircleCI config declares release_tag string parameter",
+    )
+    job_match = re.search(r"(?ms)^  release-validation:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|^workflows:|\Z)", cci)
+    report(bool(job_match), "CircleCI config defines an opt-in release-validation job")
+    if not job_match:
+        return
+    job = job_match.group(1)
+    report(re.search(r"(?m)^    executor: mac$", job) is not None,
+           "CircleCI release-validation runs on the pinned Xcode 27.2 mac executor")
+    report('SPARKLE_VERSION: "2.10.1"' in job,
+           "CircleCI release-validation pins SPARKLE_VERSION 2.10.1")
+    report('SPARKLE_SHA256: "1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27"' in job,
+           "CircleCI release-validation pins Sparkle 2.10.1 SHA-256")
+    verify_pos = job.find("shasum -a 256 -c -")
+    tar_pos = job.find("tar -xf sparkle.tar.xz")
+    report(0 <= verify_pos < tar_pos,
+           "CircleCI release-validation verifies Sparkle SHA-256 before tar extraction")
+    report("REQUIRE_PRODUCTION_SIGNING=1" in job and "./build-app-bundle.sh" in job,
+           "CircleCI release-validation enforces REQUIRE_PRODUCTION_SIGNING=1 on build-app-bundle.sh")
+    report("umask 077" in job and "mktemp" in job,
+           "CircleCI release-validation creates secret temp files via mktemp under umask 077")
+    report("security import" in job and " -A" not in job,
+           "CircleCI release-validation never passes -A (any-application ACL) to security import")
+    report("store-notary-credentials.py" in job and "--password-stdin" in job and "env -u APPLE_APP_SPECIFIC_PASSWORD" in job,
+           "CircleCI release-validation passes notary password via stdin with env -u (never argv)")
+    report("--password " not in job,
+           "CircleCI release-validation never passes --password on the command line")
+    report("lipo -archs" in job and "requirements-location.lock" in job,
+           "CircleCI release-validation checks arm64 architecture and bundled requirements-location.lock")
+    report("en.lproj/Localizable.strings" in job or "for lang in en ja" in job,
+           "CircleCI release-validation verifies bundled en/ja localizations")
+    report("spctl --assess" in job and "xcrun stapler validate" in job,
+           "CircleCI release-validation checks Gatekeeper assessment and stapling")
+    report("when: always" in job and "security delete-keychain" in job,
+           "CircleCI release-validation deletes the ephemeral signing keychain with when: always")
+    report("gh release" not in job and "git push" not in job,
+           "CircleCI release-validation is strictly non-publishing (no gh release or git push)")
+    wf_match = re.search(r"(?ms)^workflows:\n(.*)", cci)
+    wf = wf_match.group(1) if wf_match else ""
+    report(
+        re.search(r"(?ms)^  release-validation:\n\s+when:\s*<<\s*pipeline\.parameters\.run_release_validation\s*>>", wf)
+        is not None,
+        "CircleCI release-validation workflow runs only when run_release_validation is true",
+    )
+
+
 def main() -> int:
-    for section in (self_tests, repository_checks, a1_checks, tool_pin_checks, markdown_links_checks):
+    for section in (
+        self_tests,
+        repository_checks,
+        a1_checks,
+        tool_pin_checks,
+        markdown_links_checks,
+        circleci_release_validation_checks,
+    ):
         try:
             section()
         except Exception as error:  # a crash is a failure, never a skip
