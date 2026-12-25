@@ -41,7 +41,7 @@ For running PathChanger on **your own Mac** before purchasing a paid Apple Devel
 3. Select that Personal Team and click **Manage Certificates…**.
 4. Click **+** and choose **Apple Development**. Xcode generates and installs a free `Apple Development` certificate in your login keychain.
 
-### Step 2: Confirm the Identity and Team ID
+### Step 2: Confirm Your Signing Identity
 
 ```bash
 # List valid code-signing identities in your login keychain
@@ -51,7 +51,7 @@ security find-identity -v -p codesigning
 # 1) A1B2C3D4E5F6... "Apple Development: your-email@example.com (XXXXXXXXXX)"
 ```
 
-The 10-character value in parentheses is your Personal Team ID.
+Use the quoted identity string in Step 3 Option B below. Note that for `Apple Development` certificates, the parenthetical suffix in the Common Name can be a per-user/certificate ID rather than the Team ID; the authoritative Personal Team ID is the certificate's Organizational Unit (`OU`), shown as `TeamIdentifier=` by `codesign -dv --verbose=4` below (or in Keychain Access).
 
 ### Step 3: Build Locally Without Touching Committed Project Settings
 
@@ -64,13 +64,16 @@ The 10-character value in parentheses is your Personal Team ID.
   ```bash
   # Owner-only local convenience build (coding agents never run build.sh/install.sh/build-app-bundle.sh)
   IDENTITY="$(security find-identity -v -p codesigning | awk -F'"' '/Apple Development:/ {print $2; exit}')"
+  : "${IDENTITY:?No valid Apple Development identity found — complete Step 1 in Xcode first}"
+
+  # Sign and bundle locally (build-app-bundle.sh passes --options runtime --timestamp, so signing needs network access)
   ./build.sh "$IDENTITY"
 
-  # Verify the local signature (requires network for --timestamp)
+  # Verify the local signature and inspect Authority / TeamIdentifier
   codesign --verify --deep --strict --verbose=2 dist/PathChanger.app
   codesign -dv --verbose=4 dist/PathChanger.app 2>&1 | grep -E 'Authority=|TeamIdentifier=|flags='
   ```
-  To install that locally signed bundle to `/Applications` safely (build → verify → backup → restore), the owner may run `./install.sh "$IDENTITY"`.
+  With `$IDENTITY` verified non-empty as above, the owner may install that locally signed bundle to `/Applications` safely (build → verify → backup → restore) via `./install.sh "$IDENTITY"`.
 - **Option C — SwiftPM compile check (unsigned CLI check):**
   ```bash
   swift build
