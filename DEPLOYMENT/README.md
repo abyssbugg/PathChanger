@@ -36,9 +36,9 @@ Supported build paths, in order of authority:
 1. **Release workflow (production):** publish a GitHub release with a `vMAJOR.MINOR.PATCH` tag matching `Info.plist`. `release.yml` validates config/lockfiles/wrapper parity, requires all signing+notarization+Sparkle secrets (fail-closed), builds via `swift build -c release` + `build-app-bundle.sh` under `REQUIRE_PRODUCTION_SIGNING=1`, verifies bundle hygiene, creates and notarizes/staples the DMG, Sparkle-signs it, and generates `appcast.xml`.
 2. **Local development:** Xcode (`PathChanger.xcodeproj`, regenerated from `project.yml` via XcodeGen) or FlowDeck for agent-driven builds/tests/runs — Debug, Release, and the `ReleaseTesting` test configuration.
 3. **Local convenience scripts (owner-run, never a release artifact):**
-   - `./build.sh` — ad-hoc-signed bundle into `dist/` for local use.
-   - `./build-app-bundle.sh` — fail-closed bundler; without `REQUIRE_PRODUCTION_SIGNING=1` it produces ad-hoc dev builds only (not publishable).
-   - `./install.sh` — non-destructive local install to `/Applications` (build → verify → backup → restore).
+   - `./build.sh [identity]` — builds a local bundle into `dist/` (ad-hoc `-` by default, or pass a local `Apple Development` Personal Team identity string; see `02_CODE_SIGNING_PROCEDURES.md`).
+   - `./build-app-bundle.sh [identity]` — fail-closed bundler; without `REQUIRE_PRODUCTION_SIGNING=1` it produces local dev builds only (ad-hoc `-` by default, or a local `Apple Development` identity; not publishable).
+   - `./install.sh [identity]` — non-destructive local install to `/Applications` (build → verify → backup → restore; requires write permission on `/Applications` and should not be run concurrently).
 
 Agent-driven Apple builds, tests, launches, logs, and UI automation must use FlowDeck.
 ## Required gates

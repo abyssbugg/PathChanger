@@ -4,8 +4,8 @@
 
 ### SwiftLint Enforcement
 - All Swift code must pass SwiftLint validation
-- CI runs `scripts/lint.sh` (SwiftLint plus the size ratchet) on every PR (see `.circleci/config.yml`)
-- Install locally: `brew install swiftlint`
+- CI runs `scripts/lint.sh` (SwiftLint plus the size ratchet) on every PR using a SHA-256-pinned SwiftLint `0.65.1` binary (see `.circleci/config.yml`)
+- Install locally: `brew install swiftlint` and confirm `swiftlint version` prints `0.65.1`; if Homebrew has moved ahead of CI's pin, install `portable_swiftlint.zip` `0.65.1` from the SwiftLint GitHub release so local lint matches CI
 - Run before committing: `scripts/lint.sh --base-ref origin/main` (checks new SwiftLint violations against `.swiftlint-baseline.json` and size rules against `.swiftlint-size-ratchet.json`)
 
 ### Swift Conventions
@@ -26,7 +26,7 @@
 All PRs trigger automated checks on CircleCI (`.circleci/config.yml`), the only development CI:
 - **Config & Lockfile Validation**: release-config coherence, W1 SwiftPM/Xcode-wrapper lockfile convergence, generated-project parity — all required gates
 - **Build**: Debug + Release configurations via `swift build`
-- **Scheme Gate (ReleaseTesting)**: the Xcode scheme's test action under `ReleaseTesting` on the committed project, with device, privileged and managed-runtime tests off. What each gate proves, and what none proves: [docs/test-gates.md](docs/test-gates.md)
+- **Scheme Gate (ReleaseTesting)**: the Xcode scheme's test action under `ReleaseTesting` on the committed project with a 120 s per-test timeout (`-test-timeouts-enabled YES -default-test-execution-time-allowance 120`) and device, privileged, and managed-runtime tests off. What each gate proves, and what none proves: [docs/test-gates.md](docs/test-gates.md)
 - **Coverage**: not measured in CI at present (the SwiftPM test job was retired by A1); measure locally with `scripts/coverage.sh`
 - **Lint**: `scripts/lint.sh` (SwiftLint against `.swiftlint-baseline.json`, size rules against `.swiftlint-size-ratchet.json`; install and lint failures fail the job)
 - **Security**: secret-pattern scan, `scripts/check-sensitive-data.py` identity gate, entitlements lint (unsandboxed contract enforced)
@@ -40,7 +40,7 @@ All PRs trigger automated checks on CircleCI (`.circleci/config.yml`), the only 
 ## Testing Requirements
 
 ### Standards
-- **All tests must pass** — the suite is 60+ XCTest files / ~2,200 tests; CI runs the app-hosted Scheme Gate (`ReleaseTesting`) with device, privileged, and managed-runtime tests disabled; the SwiftPM job only builds
+- **All tests must pass** — the suite is 60+ XCTest files / ~2,200 tests (currently ~2,350 across the app-hosted suite); CI runs the app-hosted Scheme Gate (`ReleaseTesting`, 120 s per-test timeout) with device, privileged, and managed-runtime tests disabled; the SwiftPM job only builds
 - **Code coverage** (SwiftPM-only, excluding app-hosted tests) is measured via `scripts/coverage.sh`; there is no enforced percentage threshold — do not claim a coverage number without a fresh measurement
 - Add tests for new features/bug fixes; device- and privilege-dependent tests stay opt-in via `PATHCHANGER_RUN_DEVICE_TESTS=1` and `PATHCHANGER_RUN_PRIVILEGED_TESTS=1`
 
