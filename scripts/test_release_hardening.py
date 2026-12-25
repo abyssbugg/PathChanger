@@ -181,21 +181,23 @@ def check_build_app_bundle() -> None:
                 "LC_ALL": "C",
             }
             cases = [
-                ("", False, "rejects empty identity", {}),
-                ("-", False, "rejects ad-hoc '-' identity", {}),
-                ("Apple Development: dev@example.com (TEAM123456)", False, "rejects Apple Development name", {}),
-                ("Mac Developer: Dev (TEAM123456)", False, "rejects Mac Developer name", {}),
-                ("Developer ID Installer: Example Org (TEAM123456)", False, "rejects Developer ID Installer name", {}),
-                ("Developer ID Application:", False, "rejects bare Developer ID Application prefix", {}),
-                ("Developer ID Application:   ", False, "rejects whitespace-only Developer ID Application suffix", {}),
-                ("Developer ID Application: Example Org\nEvil", False, "rejects embedded newline in identity", {}),
-                ("Developer ID Application: Example Org (TEAM123456)", True, "accepts valid Developer ID Application name", {}),
-                (dev_id_sha.lower(), True, "accepts 40-hex SHA-1 resolving to Developer ID Application", {"SIGNING_KEYCHAIN_PATH": "/tmp/custom.keychain-db"}),
-                (apple_dev_sha, False, "rejects 40-hex SHA-1 resolving to Apple Development", {}),
-                (spoofed_sha, False, "rejects 40-hex SHA-1 with embedded Developer ID Application inside Apple Development CN", {}),
-                (missing_sha, False, "rejects unresolved 40-hex SHA-1", {}),
+                ("", False, "rejects empty identity", {}, ""),
+                ("-", False, "rejects ad-hoc '-' identity", {}, ""),
+                ("Apple Development: dev@example.com (TEAM123456)", False, "rejects Apple Development name", {}, ""),
+                ("Mac Developer: Dev (TEAM123456)", False, "rejects Mac Developer name", {}, ""),
+                ("Developer ID Installer: Example Org (TEAM123456)", False, "rejects Developer ID Installer name", {}, ""),
+                ("Developer ID Application:", False, "rejects bare Developer ID Application prefix", {}, ""),
+                ("Developer ID Application:   ", False, "rejects whitespace-only Developer ID Application suffix", {}, ""),
+                ("Developer ID Application: Example Org\nEvil", False, "rejects embedded newline in identity", {}, "must not contain newlines"),
+                ("Developer ID Application: Example Org\rEvil", False, "rejects embedded CR in identity", {}, "must not contain newlines"),
+                ("Developer ID Application: Example Org (TEAM123456)", True, "accepts valid Developer ID Application name", {}, ""),
+                (dev_id_sha, True, "accepts 40-hex SHA-1 without SIGNING_KEYCHAIN_PATH", {}, ""),
+                (dev_id_sha.lower(), True, "accepts 40-hex SHA-1 resolving to Developer ID Application", {"SIGNING_KEYCHAIN_PATH": "/tmp/custom.keychain-db"}, ""),
+                (apple_dev_sha, False, "rejects 40-hex SHA-1 resolving to Apple Development", {}, "resolved identity:"),
+                (spoofed_sha, False, "rejects 40-hex SHA-1 with embedded Developer ID Application inside Apple Development CN", {}, "resolved identity:"),
+                (missing_sha, False, "rejects unresolved 40-hex SHA-1", {}, "could not resolve SHA-1"),
             ]
-            for identity, expect_ok, label, extra_env in cases:
+            for identity, expect_ok, label, extra_env, expected_stderr in cases:
                 env = dict(base_env, **extra_env)
                 res = subprocess.run(  # nosec B603
                     ["/bin/bash", str(harness), identity],
@@ -204,16 +206,22 @@ def check_build_app_bundle() -> None:
                     text=True,
                     timeout=10,
                 )
+                stderr_ok = not expected_stderr or expected_stderr in res.stderr
                 report(
-                    (res.returncode == 0) == expect_ok,
+                    (res.returncode == 0) == expect_ok and stderr_ok,
                     f"validate_production_signing_identity {label}",
                     f"rc={res.returncode} stderr={res.stderr.strip()!r}",
                 )
-            kc_calls = keychain_log.read_text(encoding="utf-8") if keychain_log.exists() else ""
+            kc_lines = [line.strip() for line in (keychain_log.read_text(encoding="utf-8") if keychain_log.exists() else "").splitlines()]
             report(
-                "find-identity -v -p codesigning /tmp/custom.keychain-db" in kc_calls,
+                "find-identity -v -p codesigning" in kc_lines,
+                "validate_production_signing_identity queries default keychain when SIGNING_KEYCHAIN_PATH is unset",
+                str(kc_lines),
+            )
+            report(
+                "find-identity -v -p codesigning /tmp/custom.keychain-db" in kc_lines,
                 "validate_production_signing_identity passes SIGNING_KEYCHAIN_PATH to security find-identity",
-                kc_calls.strip(),
+                str(kc_lines),
             )
 
 

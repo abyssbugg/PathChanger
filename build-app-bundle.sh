@@ -12,10 +12,11 @@
 #
 # Failure contract (fail-closed):
 #   * set -euo pipefail — no step may fail silently.
-#   * REQUIRE_PRODUCTION_SIGNING=1 rejects an empty/"-" signing identity and
-#     makes every signing, verification and Sparkle-framework-presence check
-#     fatal. Without it the script still exits non-zero on hard errors but
-#     tolerates a missing Sparkle.framework for ad-hoc dev builds.
+#   * REQUIRE_PRODUCTION_SIGNING=1 rejects empty, ad-hoc ("-"), and any
+#     non-"Developer ID Application" signing identity and makes every signing,
+#     verification and Sparkle-framework-presence check fatal. Without it the
+#     script still exits non-zero on hard errors but tolerates a missing
+#     Sparkle.framework for ad-hoc dev builds.
 
 set -euo pipefail
 
@@ -87,7 +88,7 @@ validate_production_signing_identity() {
             find_out="$(security find-identity -v -p codesigning 2>/dev/null || true)"
         fi
         local matched_line
-        matched_line="$(printf '%s\n' "$find_out" | awk -v sha="$upper_sha" 'toupper($2) == sha { print; exit }')"
+        matched_line="$(printf '%s\n' "$find_out" | awk -v sha="$upper_sha" '!found && $1 ~ /^[0-9]+\)$/ && toupper($2) == sha { print; found = 1 }')"
         if [ -z "$matched_line" ]; then
             echo -e "${RED}ERROR: REQUIRE_PRODUCTION_SIGNING=1 could not resolve SHA-1 identity '$identity' in keychain.${NC}" >&2
             return 1
