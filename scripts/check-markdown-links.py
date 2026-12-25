@@ -23,7 +23,7 @@ def should_check_file(file_path):
     parts = file_path.parts
     if "semantic-review" in parts:
         return False
-    if "docs/archive" in parts:
+    if any(parts[i:i + 2] == ("docs", "archive") for i in range(len(parts) - 1)):
         return False
     return True
 

@@ -12,10 +12,11 @@
 #
 # Failure contract (fail-closed):
 #   * set -euo pipefail — no step may fail silently.
-#   * REQUIRE_PRODUCTION_SIGNING=1 rejects an empty/"-" signing identity and
-#     makes every signing, verification and Sparkle-framework-presence check
-#     fatal. Without it the script still exits non-zero on hard errors but
-#     tolerates a missing Sparkle.framework for ad-hoc dev builds.
+#   * REQUIRE_PRODUCTION_SIGNING=1 rejects empty, ad-hoc ("-"), and any
+#     non-"Developer ID Application" signing identity and makes every signing,
+#     verification and Sparkle-framework-presence check fatal. Without it the
+#     script still exits non-zero on hard errors but tolerates a missing
+#     Sparkle.framework for ad-hoc dev builds.
 
 set -euo pipefail
 
@@ -52,13 +53,106 @@ FRAMEWORKS_DIR="$CONTENTS_DIR/Frameworks"
 # Check for signing identity argument
 SIGNING_IDENTITY="${1:--}"  # Default to ad-hoc if not specified
 
-# F-03: production signing requirements are enforced, not advisory.
-if [ "$REQUIRE_PRODUCTION_SIGNING" = "1" ]; then
-    if [ -z "$SIGNING_IDENTITY" ] || [ "$SIGNING_IDENTITY" = "-" ]; then
-        echo -e "${RED}ERROR: REQUIRE_PRODUCTION_SIGNING=1 requires a real signing identity${NC}" >&2
-        echo -e "${RED}       (got '${SIGNING_IDENTITY:-<empty>}'). Refusing to build an ad-hoc/unsigned bundle for production.${NC}" >&2
-        exit 1
+# F-03 / PR #42: production signing requirements are enforced, not advisory.
+# Under REQUIRE_PRODUCTION_SIGNING=1, reject empty, ad-hoc ("-"), Apple Development,
+# Mac Developer, missing/untrusted, or any non-"Developer ID Application:" certificate
+# before building.
+validate_production_signing_identity() {
+    local identity="$1"
+    if [ -z "$identity" ] || [ "$identity" = "-" ]; then
+        echo -e "${RED}ERROR: REQUIRE_PRODUCTION_SIGNING=1 requires a Developer ID Application signing identity${NC}" >&2
+        echo -e "${RED}       (got '${identity:-<empty>}'). Refusing to build an ad-hoc/unsigned bundle for production.${NC}" >&2
+        return 1
     fi
+    case "$identity" in
+        *$'\n'*|*$'\r'*)
+            echo -e "${RED}ERROR: REQUIRE_PRODUCTION_SIGNING=1 signing identity must not contain newlines.${NC}" >&2
+            return 1
+            ;;
+    esac
+
+    local is_sha=0
+    if [[ "$identity" =~ ^[0-9A-Fa-f]{40}$ ]]; then
+        is_sha=1
+    else
+        case "$identity" in
+            "Developer ID Application:"*)
+                local suffix="${identity#Developer ID Application:}"
+                suffix="${suffix#"${suffix%%[![:space:]]*}"}"
+                if [ -z "$suffix" ]; then
+                    echo -e "${RED}ERROR: REQUIRE_PRODUCTION_SIGNING=1 requires a full Developer ID Application identity (got '$identity').${NC}" >&2
+                    return 1
+                fi
+                ;;
+            *)
+                echo -e "${RED}ERROR: REQUIRE_PRODUCTION_SIGNING=1 requires a Developer ID Application signing identity${NC}" >&2
+                echo -e "${RED}       (got '$identity'). Local Apple Development or other certificates cannot be used for production builds.${NC}" >&2
+                return 1
+                ;;
+        esac
+    fi
+
+    local find_out=""
+    if [ -n "${SIGNING_KEYCHAIN_PATH:-}" ]; then
+        find_out="$(security find-identity -v -p codesigning "$SIGNING_KEYCHAIN_PATH" 2>/dev/null || true)"
+    else
+        find_out="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+    fi
+
+    if [ "$is_sha" -eq 1 ]; then
+        local upper_sha
+        upper_sha="$(printf '%s' "$identity" | tr '[:lower:]' '[:upper:]')"
+        local matched_line
+        matched_line="$(printf '%s\n' "$find_out" | awk -v sha="$upper_sha" '!found && $1 ~ /^[0-9]+\)$/ && toupper($2) == sha { print; found = 1 }')"
+        if [ -z "$matched_line" ]; then
+            echo -e "${RED}ERROR: REQUIRE_PRODUCTION_SIGNING=1 could not resolve SHA-1 identity '$identity' in keychain.${NC}" >&2
+            return 1
+        fi
+        local cn
+        cn="$(printf '%s\n' "$matched_line" | sed -n 's/^[^"]*"\(.*\)"[[:space:]]*$/\1/p')"
+        case "$cn" in
+            "Developer ID Application:"*)
+                local cn_suffix="${cn#Developer ID Application:}"
+                cn_suffix="${cn_suffix#"${cn_suffix%%[![:space:]]*}"}"
+                if [ -n "$cn_suffix" ]; then
+                    return 0
+                fi
+                ;;
+        esac
+        echo -e "${RED}ERROR: REQUIRE_PRODUCTION_SIGNING=1 requires a Developer ID Application certificate${NC}" >&2
+        echo -e "${RED}       (resolved identity: $matched_line).${NC}" >&2
+        return 1
+    fi
+
+    # Name-form "Developer ID Application: ..." — verify a valid matching certificate
+    # is present in the target keychain before starting swift build.
+    local match_count
+    match_count="$(printf '%s\n' "$find_out" | awk -v target="$identity" '
+        $1 ~ /^[0-9]+\)$/ {
+            line = $0
+            if (match(line, /".*"[[:space:]]*$/)) {
+                cn = substr(line, RSTART + 1, RLENGTH - 1)
+                sub(/"[[:space:]]*$/, "", cn)
+                if (cn == target || index(cn, target) == 1) {
+                    count++
+                }
+            }
+        }
+        END { print count + 0 }
+    ')"
+    if [ "$match_count" -eq 1 ]; then
+        return 0
+    fi
+    if [ "$match_count" -gt 1 ]; then
+        echo -e "${RED}ERROR: REQUIRE_PRODUCTION_SIGNING=1 identity '$identity' is ambiguous ($match_count matching certificates); pass a unique full name or 40-hex SHA-1.${NC}" >&2
+        return 1
+    fi
+    echo -e "${RED}ERROR: REQUIRE_PRODUCTION_SIGNING=1 could not find a valid keychain identity matching '$identity'.${NC}" >&2
+    return 1
+}
+
+if [ "$REQUIRE_PRODUCTION_SIGNING" = "1" ]; then
+    validate_production_signing_identity "$SIGNING_IDENTITY" || exit 1
 fi
 
 echo -e "${BLUE}============================================${NC}"
@@ -237,19 +331,23 @@ if [ -d "$FRAMEWORKS_DIR/Sparkle.framework" ]; then
         fi
         codesign --force --sign - "$FRAMEWORKS_DIR/Sparkle.framework"
     else
+        SIGNING_KEYCHAIN_ARGS=()
+        if [ -n "${SIGNING_KEYCHAIN_PATH:-}" ]; then
+            SIGNING_KEYCHAIN_ARGS=(--keychain "$SIGNING_KEYCHAIN_PATH")
+        fi
         if [ -d "$SPARKLE_V/XPCServices" ]; then
             for xpc in "$SPARKLE_V/XPCServices"/*.xpc; do
                 [ -d "$xpc" ] || continue
-                codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" "$xpc"
+                codesign --force --options runtime --timestamp ${SIGNING_KEYCHAIN_ARGS[@]+"${SIGNING_KEYCHAIN_ARGS[@]}"} --sign "$SIGNING_IDENTITY" "$xpc"
             done
         fi
         if [ -f "$SPARKLE_V/Autoupdate" ]; then
-            codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" "$SPARKLE_V/Autoupdate"
+            codesign --force --options runtime --timestamp ${SIGNING_KEYCHAIN_ARGS[@]+"${SIGNING_KEYCHAIN_ARGS[@]}"} --sign "$SIGNING_IDENTITY" "$SPARKLE_V/Autoupdate"
         fi
         if [ -d "$SPARKLE_V/Updater.app" ]; then
-            codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" "$SPARKLE_V/Updater.app"
+            codesign --force --options runtime --timestamp ${SIGNING_KEYCHAIN_ARGS[@]+"${SIGNING_KEYCHAIN_ARGS[@]}"} --sign "$SIGNING_IDENTITY" "$SPARKLE_V/Updater.app"
         fi
-        codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" "$FRAMEWORKS_DIR/Sparkle.framework"
+        codesign --force --options runtime --timestamp ${SIGNING_KEYCHAIN_ARGS[@]+"${SIGNING_KEYCHAIN_ARGS[@]}"} --sign "$SIGNING_IDENTITY" "$FRAMEWORKS_DIR/Sparkle.framework"
     fi
 fi
 
@@ -267,7 +365,12 @@ if [ -f "$ENTITLEMENTS_FILE" ]; then
         echo -e "${GREEN}✓ Code signed (ad-hoc with entitlements)${NC}"
     else
         # Developer ID signing with entitlements and hardened runtime (inside-out, no --deep)
+        SIGNING_KEYCHAIN_ARGS=()
+        if [ -n "${SIGNING_KEYCHAIN_PATH:-}" ]; then
+            SIGNING_KEYCHAIN_ARGS=(--keychain "$SIGNING_KEYCHAIN_PATH")
+        fi
         codesign --force --sign "$SIGNING_IDENTITY" \
+            ${SIGNING_KEYCHAIN_ARGS[@]+"${SIGNING_KEYCHAIN_ARGS[@]}"} \
             --entitlements "$ENTITLEMENTS_FILE" \
             --options runtime \
             --timestamp \
