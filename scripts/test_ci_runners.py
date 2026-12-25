@@ -224,16 +224,28 @@ def circleci_release_validation_checks() -> None:
     if not job_match:
         return
     job = job_match.group(1)
-    report(re.search(r"(?m)^    executor: mac$", job) is not None,
-           "CircleCI release-validation runs on the pinned Xcode 27.2 mac executor")
+    mac_exec = re.search(r"(?ms)^executors:\n.*?^  mac:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|^[a-z]+:|\Z)", cci)
+    report(
+        re.search(r"(?m)^    executor: mac$", job) is not None
+        and bool(mac_exec)
+        and re.search(r"(?m)^\s+xcode:\s*27\.2\.0$", mac_exec.group(1)) is not None,
+        "CircleCI release-validation runs on the mac executor pinned to Xcode 27.2.0",
+    )
     report('SPARKLE_VERSION: "2.10.1"' in job,
            "CircleCI release-validation pins SPARKLE_VERSION 2.10.1")
     report('SPARKLE_SHA256: "1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27"' in job,
            "CircleCI release-validation pins Sparkle 2.10.1 SHA-256")
-    verify_pos = job.find("shasum -a 256 -c -")
-    tar_pos = job.find("tar -xf sparkle.tar.xz")
-    report(0 <= verify_pos < tar_pos,
-           "CircleCI release-validation verifies Sparkle SHA-256 before tar extraction")
+    sparkle_step = re.search(r"(?ms)name: Setup Sparkle\n(.*?)(?=^      - run:|^      - restore-spm:|\Z)", job)
+    sparkle_text = sparkle_step.group(1) if sparkle_step else ""
+    verify_pos = sparkle_text.find("shasum -a 256 -c -")
+    tar_pos = sparkle_text.find("tar -xf sparkle.tar.xz")
+    report(
+        "set -euo pipefail" in sparkle_text
+        and "|| true" not in sparkle_text
+        and "|| :" not in sparkle_text
+        and 0 <= verify_pos < tar_pos,
+        "CircleCI release-validation enforces fatal Sparkle SHA-256 verification before tar extraction",
+    )
     report("REQUIRE_PRODUCTION_SIGNING=1" in job and "./build-app-bundle.sh" in job,
            "CircleCI release-validation enforces REQUIRE_PRODUCTION_SIGNING=1 on build-app-bundle.sh")
     report("umask 077" in job and "mktemp" in job,
@@ -251,15 +263,23 @@ def circleci_release_validation_checks() -> None:
     )
     report(notary_ok,
            "CircleCI release-validation passes notary password via stdin with env -u (never argv)")
-    report("--password " not in job,
+    report(re.search(r"--password(?:\s|=)", job) is None,
            "CircleCI release-validation never passes --password on the command line")
     report("lipo -archs" in job and "requirements-location.lock" in job,
            "CircleCI release-validation checks arm64 architecture and bundled requirements-location.lock")
     report("en.lproj/Localizable.strings" in job or "for lang in en ja" in job,
            "CircleCI release-validation verifies bundled en/ja localizations")
+    dmg_sign_pos = job.find('codesign --force --sign "$MACOS_DEVELOPER_ID_APPLICATION"')
+    notary_pos = job.find("xcrun notarytool submit")
+    report(0 <= dmg_sign_pos < notary_pos and 'codesign --verify --strict --verbose=2 "$DMG_PATH"' in job,
+           "CircleCI release-validation signs and verifies the DMG before notarization")
+    report("Print :SUPublicEDKey" in job and "isValidSignature(sig, for: payload)" in job,
+           "CircleCI release-validation verifies the Sparkle signature against bundled SUPublicEDKey")
+    report("xattr -lr \"$APP\" 2>/dev/null" not in job and "xattr -l \"$DMG_PATH\" 2>/dev/null" not in job,
+           "CircleCI release-validation does not swallow xattr scan errors")
     report("spctl --assess" in job and "xcrun stapler validate" in job,
            "CircleCI release-validation checks Gatekeeper assessment and stapling")
-    report("hdiutil detach -force" in job,
+    report(re.search(r"(?m)^\s+trap .*hdiutil detach -force.*$", job) is not None,
            "CircleCI release-validation falls back to hdiutil detach -force in trap")
     report("when: always" in job and "security delete-keychain" in job,
            "CircleCI release-validation deletes the ephemeral signing keychain with when: always")
@@ -275,13 +295,18 @@ def circleci_release_validation_checks() -> None:
         and "pathchanger-release-signing" not in validate_wf.group(1),
         "CircleCI validate workflow runs by default and never attaches the release-signing context",
     )
+    release_wf = re.search(r"(?ms)^  release-validation:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)", wf)
+    release_wf_body = release_wf.group(1) if release_wf else ""
     report(
-        re.search(
-            r"(?ms)^  release-validation:\n\s+when:\s*<<\s*pipeline\.parameters\.run_release_validation\s*>>"
-            r".*?^\s+context:\s*pathchanger-release-signing$",
-            wf,
+        bool(release_wf)
+        and re.search(
+            r"(?ms)^\s+when:\s*<<\s*pipeline\.parameters\.run_release_validation\s*>>\n"
+            r"\s+jobs:\n\s+- release-validation:\n"
+            r"\s+context:\s*pathchanger-release-signing\n"
+            r"\s+filters:\n\s+branches:\n\s+only:\s*main$",
+            release_wf_body,
         ) is not None,
-        "CircleCI release-validation workflow is opt-in and scopes secrets to pathchanger-release-signing context",
+        "CircleCI release-validation workflow is opt-in, main-only, and scoped to pathchanger-release-signing context",
     )
 
 
