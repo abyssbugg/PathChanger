@@ -240,7 +240,16 @@ def circleci_release_validation_checks() -> None:
            "CircleCI release-validation creates secret temp files via mktemp under umask 077")
     report("security import" in job and " -A" not in job,
            "CircleCI release-validation never passes -A (any-application ACL) to security import")
-    report("store-notary-credentials.py" in job and "--password-stdin" in job and "env -u APPLE_APP_SPECIFIC_PASSWORD" in job,
+    keychain_export = job.find("export SIGNING_KEYCHAIN_PATH=")
+    keychain_create = job.find("security create-keychain")
+    report(0 <= keychain_export < keychain_create,
+           "CircleCI release-validation exports SIGNING_KEYCHAIN_PATH before creating the keychain")
+    notary_ok = (
+        "store-notary-credentials.py" in job
+        and "--password-stdin" in job
+        and "env -u APPLE_APP_SPECIFIC_PASSWORD" in job
+    )
+    report(notary_ok,
            "CircleCI release-validation passes notary password via stdin with env -u (never argv)")
     report("--password " not in job,
            "CircleCI release-validation never passes --password on the command line")
@@ -250,16 +259,29 @@ def circleci_release_validation_checks() -> None:
            "CircleCI release-validation verifies bundled en/ja localizations")
     report("spctl --assess" in job and "xcrun stapler validate" in job,
            "CircleCI release-validation checks Gatekeeper assessment and stapling")
+    report("hdiutil detach -force" in job,
+           "CircleCI release-validation falls back to hdiutil detach -force in trap")
     report("when: always" in job and "security delete-keychain" in job,
            "CircleCI release-validation deletes the ephemeral signing keychain with when: always")
     report("gh release" not in job and "git push" not in job,
            "CircleCI release-validation is strictly non-publishing (no gh release or git push)")
     wf_match = re.search(r"(?ms)^workflows:\n(.*)", cci)
     wf = wf_match.group(1) if wf_match else ""
+    validate_wf = re.search(r"(?ms)^  validate:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)", wf)
     report(
-        re.search(r"(?ms)^  release-validation:\n\s+when:\s*<<\s*pipeline\.parameters\.run_release_validation\s*>>", wf)
-        is not None,
-        "CircleCI release-validation workflow runs only when run_release_validation is true",
+        bool(validate_wf)
+        and re.search(r"(?ms)^\s+when:\n\s+not:\s*<<\s*pipeline\.parameters\.run_release_validation\s*>>",
+                      validate_wf.group(1)) is not None
+        and "pathchanger-release-signing" not in validate_wf.group(1),
+        "CircleCI validate workflow runs by default and never attaches the release-signing context",
+    )
+    report(
+        re.search(
+            r"(?ms)^  release-validation:\n\s+when:\s*<<\s*pipeline\.parameters\.run_release_validation\s*>>"
+            r".*?^\s+context:\s*pathchanger-release-signing$",
+            wf,
+        ) is not None,
+        "CircleCI release-validation workflow is opt-in and scopes secrets to pathchanger-release-signing context",
     )
 
 

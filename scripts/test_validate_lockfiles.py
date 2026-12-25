@@ -79,7 +79,11 @@ def write_fixture(root: Path, *, root_resolved: str, wrapper_resolved: str,
     (wf / "release-validation.yml").write_text(f'env:\n  SPARKLE_VERSION: "{release_yml_version}"\n')
     cci = root / ".circleci"
     cci.mkdir(parents=True, exist_ok=True)
-    (cci / "config.yml").write_text(f'jobs:\n  release-validation:\n    environment:\n      SPARKLE_VERSION: "{circleci_yml_version}"\n')
+    cci_cfg = (
+        "jobs:\n  release-validation:\n    environment:\n"
+        f'      SPARKLE_VERSION: "{circleci_yml_version}"\n'
+    )
+    (cci / "config.yml").write_text(cci_cfg)
     (root / "Package.resolved").write_text(root_resolved)
     wrapper = root / "PathChanger.xcodeproj" / "project.xcworkspace" / "xcshareddata" / "swiftpm"
     wrapper.mkdir(parents=True, exist_ok=True)

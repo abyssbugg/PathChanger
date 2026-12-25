@@ -244,6 +244,7 @@ jobs:
             KEYCHAIN_PASSWORD="$(openssl rand -hex 16)"
 
             printf '%s' "$MACOS_CERTIFICATE_P12_BASE64" | base64 --decode > "$CERTIFICATE_PATH"
+            printf 'export SIGNING_KEYCHAIN_PATH=%q\n' "$KEYCHAIN_PATH" >> "$BASH_ENV"
             security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
             security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
             security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
@@ -253,7 +254,6 @@ jobs:
             security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
             security find-identity -v -p codesigning "$KEYCHAIN_PATH"
 
-            printf 'export SIGNING_KEYCHAIN_PATH=%q\n' "$KEYCHAIN_PATH" >> "$BASH_ENV"
             rm -f "$CERTIFICATE_PATH"
             trap - EXIT
       - run:
@@ -300,8 +300,8 @@ jobs:
             [ "$ARCHS" = "arm64" ] || { echo "Expected arm64-only executable, got: $ARCHS" >&2; exit 1; }
             codesign --verify --deep --strict --verbose=2 "$APP"
             codesign --verify --deep --strict --verbose=2 "$SPARKLE"
-            codesign -dv "$APP" 2>&1 | grep -q "runtime"
-            otool -L "$EXECUTABLE" | grep -q "@rpath/Sparkle.framework"
+            codesign -dv "$APP" 2>&1 | grep "runtime" >/dev/null
+            otool -L "$EXECUTABLE" | grep "@rpath/Sparkle.framework" >/dev/null
             if xattr -lr "$APP" 2>/dev/null | grep -E 'com\.apple\.(FinderInfo|ResourceFork|provenance|fileprovider\.fpfs#P)'; then
               echo "Forbidden extended attributes remain in CI app bundle" >&2
               exit 1
@@ -370,7 +370,7 @@ jobs:
             APP_IN_DMG="$MOUNT_DIR/PathChanger.app"
             mkdir -p "$MOUNT_DIR"
             hdiutil attach -readonly -nobrowse "$DMG_PATH" -mountpoint "$MOUNT_DIR"
-            trap 'hdiutil detach "$MOUNT_DIR"' EXIT
+            trap 'hdiutil detach "$MOUNT_DIR" || hdiutil detach -force "$MOUNT_DIR"' EXIT
 
             test -d "$APP_IN_DMG"
             codesign --verify --deep --strict --verbose=2 "$APP_IN_DMG"
@@ -401,12 +401,14 @@ jobs:
           when: always
           command: |
             set -euo pipefail
+            status=0
             if [ -n "${SIGNING_KEYCHAIN_PATH:-}" ] && [ -f "$SIGNING_KEYCHAIN_PATH" ]; then
-              security delete-keychain "$SIGNING_KEYCHAIN_PATH"
+              security delete-keychain "$SIGNING_KEYCHAIN_PATH" || status=$?
             fi
             if [ -n "${RELEASE_WORK_DIR:-}" ] && [ -d "$RELEASE_WORK_DIR" ]; then
-              rm -rf "$RELEASE_WORK_DIR"
+              rm -rf "$RELEASE_WORK_DIR" || status=$?
             fi
+            exit "$status"
 
 workflows:
   validate:
@@ -421,4 +423,7 @@ workflows:
   release-validation:
     when: << pipeline.parameters.run_release_validation >>
     jobs:
-      - release-validation
+      # Scope production signing/notarization/Sparkle secrets exclusively to this
+      # dedicated CircleCI context so development `validate` jobs never inherit them.
+      - release-validation:
+          context: pathchanger-release-signing

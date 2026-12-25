@@ -4,8 +4,9 @@
 Replaces the previous regex lockfile matching. This validator:
 
   1. Extracts the Sparkle pin from every authored source — Package.swift
-     (``exact: "X.Y.Z"``), project.yml (``exactVersion: X.Y.Z``) and both release
-     workflows (``SPARKLE_VERSION: "X.Y.Z"`` env) — and requires they all agree.
+     (``exact: "X.Y.Z"``), project.yml (``exactVersion: X.Y.Z``), both GitHub
+     release workflows, and .circleci/config.yml (``SPARKLE_VERSION: "X.Y.Z"``)
+     — and requires they all agree.
   2. Parses BOTH Package.resolved files as JSON (root lockfile is schema v2, the
      Xcode wrapper's is schema v3 — both expose a top-level ``pins`` list), finds
      the Sparkle pin in each, and requires ``state.version`` to equal the agreed
