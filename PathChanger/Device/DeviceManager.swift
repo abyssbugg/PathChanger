@@ -489,10 +489,14 @@ class DeviceManager: ObservableObject {
 
     // MARK: Private Properties
     private let sessionController = SessionController()
+    private var startupTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
+    private var autoRefreshGeneration: UInt64 = 0
+    private var scheduledAutoRefreshInterval: TimeInterval?
     private var latestRefreshGeneration: UInt64 = 0
     private var autoRefreshEnabled: Bool = true
-    private let autoRefreshInterval: TimeInterval = 120.0  // Reduced tunnel status check frequency to stabilize connection mode display
+    private let autoRefreshSleeper: any RecoverySleeping
+    private let discoveryAdvertCoordinator: DeviceDiscoveryAdvertCoordinator
 
     private struct DiscoveryAttempt {
         let devices: [Device]
@@ -537,16 +541,35 @@ class DeviceManager: ObservableObject {
     let settings: UserDefaults
 
     // MARK: Initialization
-    init(startBackgroundServices: Bool = true, settings: UserDefaults = AppPreferences.store) {
+    init(
+        startBackgroundServices: Bool = true,
+        settings: UserDefaults = AppPreferences.store,
+        autoRefreshSleeper: any RecoverySleeping = TaskRecoverySleeper(),
+        discoveryAdvertBrowser: (any RemotePairingAdvertBrowsing)? = nil,
+        discoveryBrowseRestartSleeper: any RecoverySleeping = TaskRecoverySleeper(),
+        discoveryNow: @escaping () -> Date = Date.init
+    ) {
         self.settings = settings
+        self.autoRefreshSleeper = autoRefreshSleeper
+        let browser = discoveryAdvertBrowser
+            ?? ((startBackgroundServices && AppRuntimeEnvironment.allowsAutomaticStartup)
+                ? NetworkRemotePairingAdvertBrowser()
+                : nil)
+        self.discoveryAdvertCoordinator = DeviceDiscoveryAdvertCoordinator(
+            browser: browser,
+            restartSleeper: discoveryBrowseRestartSleeper,
+            now: discoveryNow
+        )
         if let saved = Self.loadConnectionMode(from: settings) {
             connectionMode = saved
         }
         guard startBackgroundServices else { return }
         setupTunnelStateObserver()
-        Task {
-            await refreshDevices()
-            startAutoRefresh()
+        startupTask = Task { [weak self] in
+            guard let self else { return }
+            await self.refreshDevices()
+            guard !Task.isCancelled, self.autoRefreshEnabled else { return }
+            self.startAutoRefresh()
         }
     }
 
@@ -596,6 +619,7 @@ class DeviceManager: ObservableObject {
     }
 
     deinit {
+        startupTask?.cancel()
         refreshTask?.cancel()
         tunnelStateObserver?.cancel()
     }
@@ -608,22 +632,23 @@ class DeviceManager: ObservableObject {
     /// F-24: the stored `refreshTask` must not capture `self` strongly —
     /// self → task → self is a permanent leak, since the loop only ends on
     /// cancellation. `self` is consulted weakly on every iteration and never held
-    /// across the long `Task.sleep`, so deallocation proceeds as soon as the last
+    /// across the sleep, so deallocation proceeds as soon as the last
     /// external reference drops (deinit cancels the task).
     func startAutoRefresh() {
-        let interval = autoRefreshInterval
-        refreshTask = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
-                guard !Task.isCancelled, self?.autoRefreshEnabled == true else { return }
-                await self?.refreshDevices()
-            }
-        }
+        autoRefreshEnabled = true
+        scheduleAutoRefreshLoop()
+        updateDiscoveryAdvertBrowsing()
     }
 
     func stopAutoRefresh() {
         autoRefreshEnabled = false
+        autoRefreshGeneration &+= 1
+        scheduledAutoRefreshInterval = nil
+        startupTask?.cancel()
+        startupTask = nil
         refreshTask?.cancel()
+        refreshTask = nil
+        discoveryAdvertCoordinator.stopAll()
     }
 
     // MARK: Wi-Fi Preparation
@@ -673,6 +698,7 @@ class DeviceManager: ObservableObject {
             if refreshGeneration == latestRefreshGeneration {
                 isScanning = false
             }
+            reconcileFastDiscovery()
             // Record discovery statistics (PERF-003)
             let duration = Date().timeIntervalSince(startTime)
             Task {
@@ -758,6 +784,7 @@ class DeviceManager: ObservableObject {
         }
 
         lastError = nil
+        reconcileFastDiscovery()
     }
 
     #if DEBUG
@@ -1361,6 +1388,7 @@ class DeviceManager: ObservableObject {
     func setConnectionMode(_ mode: ConnectionMode) {
         connectionMode = mode
         settings.set(mode.rawValue, forKey: ConnectionSettingsMigration.connectionModeKey)
+        updateDiscoveryAdvertBrowsing()
         let tunnelMode = mode.tunnelMode
         Task { @MainActor in
             let manager = TunneldManager.shared
@@ -1389,6 +1417,7 @@ class DeviceManager: ObservableObject {
     func refreshTransportAvailability(
         browseBonjour shouldBrowse: (_ usbmuxUSB: Set<String>, _ usbmuxNetwork: Set<String>) -> Bool = { _, _ in true }
     ) async {
+        defer { reconcileFastDiscovery() }
         await refreshUsbmuxTransport()
         guard shouldBrowse(usbDirectDeviceIds, wifiDirectDeviceIds) else { return }
         _ = await observeMobdev2()
@@ -1455,5 +1484,70 @@ class DeviceManager: ObservableObject {
                 wifiDirectDeviceIds = []
             }
         }
+    }
+}
+
+extension DeviceManager {
+    var isDiscoveryAdvertWakeInFlight: Bool { discoveryAdvertCoordinator.isWakeInFlight }
+
+    var hasLiveReachableDevice: Bool {
+        let heldID = heldConnectionDeviceIdProvider()
+        return devices.contains { device in
+            usbDirectDeviceIds.contains(device.id) || wifiDirectDeviceIds.contains(device.id)
+                || networkAdvertisedDeviceIds.contains(device.id) || (heldID != nil && device.id == heldID)
+        }
+    }
+
+    fileprivate func scheduleAutoRefreshLoop() {
+        refreshTask?.cancel()
+        autoRefreshGeneration &+= 1
+        let loopGen = autoRefreshGeneration
+        scheduledAutoRefreshInterval = nil
+        let sleeper = autoRefreshSleeper
+        refreshTask = Task { [weak self] in
+            while !Task.isCancelled {
+                let nextInterval: TimeInterval? = {
+                    guard let self, self.autoRefreshEnabled, self.autoRefreshGeneration == loopGen else { return nil }
+                    let interval = DeviceDiscoveryRefreshPolicy.interval(hasLiveReachableDevice: self.hasLiveReachableDevice)
+                    self.scheduledAutoRefreshInterval = interval
+                    return interval
+                }()
+                guard let interval = nextInterval else { return }
+                do {
+                    try await sleeper.sleep(seconds: interval)
+                } catch {
+                    if self?.autoRefreshGeneration == loopGen { self?.scheduledAutoRefreshInterval = nil }
+                    return
+                }
+                if self?.autoRefreshGeneration == loopGen { self?.scheduledAutoRefreshInterval = nil }
+                guard !Task.isCancelled else { return }
+                await self?.runScheduledAutoRefreshTick()
+            }
+        }
+    }
+
+    fileprivate func runScheduledAutoRefreshTick() async {
+        guard autoRefreshEnabled, !isScanning else { return }
+        await refreshDevices()
+    }
+
+    fileprivate func reconcileFastDiscovery() {
+        if autoRefreshEnabled, refreshTask != nil, !hasLiveReachableDevice,
+           scheduledAutoRefreshInterval == DeviceDiscoveryRefreshPolicy.steadyInterval {
+            scheduleAutoRefreshLoop()
+        }
+        updateDiscoveryAdvertBrowsing()
+    }
+
+    fileprivate func updateDiscoveryAdvertBrowsing() {
+        let armed = autoRefreshEnabled && refreshTask != nil && connectionMode == .wifi && !hasLiveReachableDevice
+        discoveryAdvertCoordinator.update(
+            armed: armed,
+            canWake: { [weak self] in self?.autoRefreshEnabled == true && self?.isScanning == false },
+            onWake: { [weak self] in
+                guard let self, !Task.isCancelled, self.autoRefreshEnabled, !self.isScanning else { return }
+                await self.refreshDevices()
+            }
+        )
     }
 }
