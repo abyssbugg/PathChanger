@@ -467,8 +467,8 @@ struct OrganicTitleBar: View {
         .padding(.leading, 12)
         .padding(.trailing, 4)
         .frame(height: 36)
-        .background(Capsule().fill(Organic.neutral100))
-        .overlay(Capsule().strokeBorder(Organic.neutral400, lineWidth: 1))
+        .background(Capsule(style: .circular).fill(Organic.neutral100))
+        .overlay(Capsule(style: .circular).strokeBorder(Organic.neutral400, lineWidth: 1))
     }
 
     private var connectionChoice: ConnectionChoice {
@@ -918,9 +918,9 @@ struct TunnelPillFace: View {
         .foregroundStyle(model.isPrimary ? primaryInk : statusInk)
         .padding(.horizontal, 14)
         .frame(height: 32)
-        .background(Capsule().fill(fill))
-        .overlay(Capsule().strokeBorder(stroke, lineWidth: 1))
-        .contentShape(Capsule())
+        .background(Capsule(style: .circular).fill(fill))
+        .overlay(Capsule(style: .circular).strokeBorder(stroke, lineWidth: 1))
+        .contentShape(Capsule(style: .circular))
     }
 
     @ViewBuilder

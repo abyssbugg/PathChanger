@@ -58,7 +58,7 @@ struct SavedPlacesCard: View {
                         .foregroundStyle(Organic.neutral700)
                         .padding(.horizontal, 9)
                         .frame(height: 22)
-                        .overlay(Capsule().stroke(Organic.neutral300, lineWidth: 1))
+                        .overlay(Capsule(style: .circular).stroke(Organic.neutral300, lineWidth: 1))
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(L10n.Accessibility.savedClear(tab))

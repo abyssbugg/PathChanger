@@ -126,6 +126,107 @@ final class PersistentScrollCueTests: XCTestCase {
         assertPersistentScroller(in: root, "Settings panel")
     }
 
+    func testNonOverflowingModeCardsDoNotReserveDeadLegacyScrollerAndOverflowingCardsReserveInset() async throws {
+        // Teleport and Joystick fit comfortably inside a normal window: they must not show a dead
+        // 15 pt legacy scroller column that clips Longitude / Speed / Smooth corners.
+        for mode in [AppMode.teleport, .joystick] {
+            let state = makeState(mode: mode, stopCount: 0)
+            let card = ZStack(alignment: .topLeading) {
+                ModeContextCard(mode: .constant(mode), latitudeInput: .constant("35.680900"),
+                                longitudeInput: .constant("139.761100"), address: "Tap the map",
+                                onClose: {}, onMove: {}, onCommitCoords: {})
+                    .padding(ModeContextCard.placementInsets)
+            }
+            .environmentObject(state)
+            .environmentObject(TunneldManager.shared)
+            let root = await host(card, size: CGSize(width: 400, height: 740))
+            XCTAssertTrue(overflowingScrollViews(in: root).isEmpty, "harness: \(mode.rawValue) fits without overflow")
+            let scrolls = allScrollViews(in: root)
+            XCTAssertFalse(scrolls.isEmpty, "harness: \(mode.rawValue) has a scroll view")
+            for scroll in scrolls {
+                XCTAssertTrue(scroll.autohidesScrollers,
+                              "\(mode.rawValue) does not overflow, so its scroller must auto-hide instead of reserving a dead 15 pt column")
+                XCTAssertEqual(scroll.contentView.bounds.width, scroll.bounds.width, accuracy: 0.5,
+                               "\(mode.rawValue) visible clip width must equal full card width when not scrolling")
+            }
+        }
+
+        // Direct measurement of PersistentScrollView's laid-out child width: when overflowing under
+        // a legacy scroller, the child width matches `scroll.contentView.bounds.width` (~321 pt, not
+        // 336 pt) so right-edge controls never clip behind the 15 pt scrollbar track.
+        var measuredChildWidth: CGFloat = 0
+        let probe = PersistentScrollView {
+            VStack(spacing: 0) {
+                Color.clear.frame(height: 900)
+            }
+            .frame(maxWidth: .infinity)
+            .reportsWidth { measuredChildWidth = $0 }
+        }
+        .frame(width: MapOverlayLayout.cardWidth, height: 240)
+        let probeRoot = await host(probe, size: CGSize(width: MapOverlayLayout.cardWidth, height: 240))
+        let probeScroll = try XCTUnwrap(overflowingScrollViews(in: probeRoot).first, "harness: probe overflows")
+        XCTAssertFalse(probeScroll.autohidesScrollers)
+        XCTAssertEqual(probeScroll.scrollerStyle, .legacy)
+        XCTAssertLessThan(probeScroll.contentView.bounds.width, MapOverlayLayout.cardWidth - 10)
+        XCTAssertEqual(measuredChildWidth, probeScroll.contentView.bounds.width, accuracy: 1.0,
+                       "PersistentScrollView child must lay out inside visible clip width, never clipping behind the legacy scrollbar")
+
+        // Overflowing Settings panel keeps the legacy scroller AND its trailing AppKit controls stay
+        // strictly inside `scroll.contentView.bounds.width`.
+        let settingsState = makeState(mode: .teleport, stopCount: 0)
+        let settingsSheet = OrganicSettingsSheet(isPresented: .constant(true))
+            .environmentObject(settingsState)
+            .environmentObject(TunneldManager.shared)
+        let settingsRoot = await host(settingsSheet, size: CGSize(width: WindowLayout.minimumContentSize.width,
+                                                                  height: WindowLayout.minimumContentSize.height - WindowChrome.titleBarHeight))
+        assertOverflowingControlsFitInsideClipView(in: settingsRoot, "Settings panel")
+    }
+
+    private func assertOverflowingControlsFitInsideClipView(in root: NSView, _ what: String,
+                                                            file: StaticString = #filePath, line: UInt = #line) {
+        let overflowing = overflowingScrollViews(in: root)
+        XCTAssertFalse(overflowing.isEmpty, "harness: \(what) overflows", file: file, line: line)
+        for scroll in overflowing {
+            XCTAssertFalse(scroll.autohidesScrollers, "\(what): legacy scroller visible", file: file, line: line)
+            XCTAssertEqual(scroll.scrollerStyle, .legacy, "\(what): legacy scroller style", file: file, line: line)
+            let visibleWidth = scroll.contentView.bounds.width
+            XCTAssertLessThan(visibleWidth, scroll.bounds.width - 10, "\(what): scroller takes trailing track", file: file, line: line)
+            let controls = descendantControls(in: scroll.documentView)
+            XCTAssertFalse(controls.isEmpty, "harness: \(what) has controls inside scroll view", file: file, line: line)
+            for control in controls {
+                let rectInClip = control.convert(control.bounds, to: scroll.contentView)
+                XCTAssertLessThanOrEqual(rectInClip.maxX, visibleWidth + 0.5,
+                                         "\(what): control \(type(of: control)) maxX \(rectInClip.maxX) clips past visible width \(visibleWidth)",
+                                         file: file, line: line)
+            }
+        }
+    }
+
+    private func descendantControls(in view: NSView?) -> [NSView] {
+        guard let view else { return [] }
+        var found: [NSView] = []
+        if view is NSControl { found.append(view) }
+        for subview in view.subviews { found += descendantControls(in: subview) }
+        return found
+    }
+
+    func testJoystickSmoothCornersUsesSwitchToggleStyle() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let source = try String(contentsOf: root.appendingPathComponent("PathChanger/UI/ModeContextCard.swift"), encoding: .utf8)
+        let start = try XCTUnwrap(source.range(of: "private func toggleLine("))
+        let end = try XCTUnwrap(source.range(of: "private var metricsBlock:", range: start.upperBound..<source.endIndex))
+        let body = String(source[start.lowerBound..<end.lowerBound])
+        XCTAssertTrue(body.contains(".toggleStyle(.switch)"),
+                      "Joystick Smooth corners toggle must use .toggleStyle(.switch) like Settings and Map Modes")
+    }
+
+    private func allScrollViews(in view: NSView) -> [NSScrollView] {
+        var found: [NSScrollView] = []
+        if let scroll = view as? NSScrollView { found.append(scroll) }
+        for subview in view.subviews { found += allScrollViews(in: subview) }
+        return found
+    }
+
     /// UX-4: the Settings window is gone (it asked for 1494 pt on 1cd6de9, UI-003). ⌘, sets
     /// `isSettingsPanelShown`; the window then shows the panel inside the minimum window.
     func testTheSettingsFlagShowsThePanelInsideTheMinimumWindow() async {
@@ -622,11 +723,20 @@ extension GUIArrangementSnapshotTests {
         }
         if !near(search.minX, map.minX + Organic.space4, 1) { found.append("search \(search) is not at the leading edge of \(map) \(place)") }
         if !near(status.maxX, map.maxX - Organic.space4, 1) { found.append("status \(status) is not at the trailing edge of \(map) \(place)") }
-        // WIN-2 step 6 (narrow windows only): off the centre line only toward search, and only as far as the status
-        // needs, so the modes then end one section gap before the status.
+        // When the modes cannot sit at dead-center:
+        // - collapsed Search: centered symmetrically between Search and Status (`leftGap == rightGap`)
+        // - open Search: shifted by the minimum needed to clear Status or Search (`sectionGap` on the tight side).
         let centred = near(modes.midX, map.midX, 1) && near(group.midX, map.midX, 1)
-        if !centred, modes.midX > map.midX || !near(status.minX - modes.maxX, LocationPanelMetrics.sectionGap, 1) {
-            found.append("the modes \(modes) are off the window's centre line x = \(map.midX) more than the status \(status) needs \(place)")
+        let leftGap = modes.minX - search.maxX
+        let rightGap = status.minX - modes.maxX
+        let minGap = LocationPanelMetrics.sectionGap - 1.5
+        let isCollapsedSearch = near(search.width, LocationPanelMetrics.collapsedSearchWidth, 1)
+        let balanced = isCollapsedSearch
+            ? (near(leftGap, rightGap, 1.5) && leftGap >= minGap)
+            : ((near(rightGap, LocationPanelMetrics.sectionGap, 1.5) && leftGap >= minGap)
+               || (near(leftGap, LocationPanelMetrics.sectionGap, 1.5) && rightGap >= minGap))
+        if !centred, !balanced {
+            found.append("the modes \(modes) are neither centred at \(map.midX) nor minimally offset (gaps \(leftGap) vs \(rightGap)) \(place)")
         }
         return found
     }
@@ -637,7 +747,10 @@ extension GUIArrangementSnapshotTests {
         let (search, modes, status, saved, card) = (row.frames[0], row.frames[1], row.frames[2], row.frames[4], row.card)
         if row.atMinimum {
             // A focused search field takes its whole side (LocationRowPlan); the 300 pt budget is for the field at rest.
-            let budgets = [("search", search, CGFloat(300)), ("modes", modes, 460), ("status", status, 420)].filter { !row.searchFocused || $0.0 != "search" }
+            // The labelled mode group is 460 pt plus 2 * LocationPanelMetrics.inset (12 pt) for its section frame.
+            let budgets = [("search", search, CGFloat(300)),
+                           ("modes", modes, 460 + 2 * LocationPanelMetrics.inset),
+                           ("status", status, 420)].filter { !row.searchFocused || $0.0 != "search" }
             // The sections hold text, so their ideal widths follow the host's font metrics: CircleCI's macOS
             // renders every status form 1-1.5 pt wider than this Mac (compact 421 vs 419.5; CI-3). The fit checks
             // above stay exact.

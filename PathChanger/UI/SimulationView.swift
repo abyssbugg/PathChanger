@@ -72,7 +72,8 @@ struct SimulationView: View {
                             Spacer()
                             LookAroundOverlayCard(
                                 controller: lookAround,
-                                maxCardSize: CGSize(width: maxCardWidth, height: maxCardHeight)
+                                maxCardSize: CGSize(width: maxCardWidth, height: maxCardHeight),
+                                onRefreshAtMapCenter: refreshLookAroundAtMapCenter
                             )
                             .padding(.top, topInset)
                             .padding(.trailing, trailingInset)
@@ -364,7 +365,7 @@ struct SimulationView: View {
                 let target = LookAroundController.targetCoordinate(
                     applied: appState.locationPresentation.appliedCoordinate,
                     desired: appState.locationPresentation.desiredCoordinate,
-                    regionCenter: currentRegion.center
+                    visibleRegion: currentRegion
                 )
                 lookAround.requestLookAround(at: target)
             }
@@ -475,13 +476,13 @@ struct SimulationView: View {
         keepCentered = true
         setFollowMode(followMode.afterCenterPressed)
         let point = location.clLocationCoordinate2D
+        let region = MapFollow.region(centeredOn: point, keeping: currentRegion)
+        currentRegion = region
         if let camera = lastKnownCamera, !camera.isEffectivelyFlat {
             let moved = camera.moved(to: point)
             lastKnownCamera = moved
             withAnimation { position = moved.cameraPosition }
         } else {
-            let region = MapFollow.region(centeredOn: point, keeping: currentRegion)
-            currentRegion = region
             withAnimation { position = .region(region) }
         }
     }
@@ -522,6 +523,14 @@ struct SimulationView: View {
             appState.lastError = error.localizedDescription
             appState.statusMessage = error.localizedDescription
         }
+    }
+}
+
+private extension SimulationView {
+    func refreshLookAroundAtMapCenter() {
+        lookAround.requestLookAround(
+            at: LocationCoordinate(latitude: currentRegion.center.latitude, longitude: currentRegion.center.longitude)
+        )
     }
 }
 

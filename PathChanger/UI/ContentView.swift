@@ -742,7 +742,7 @@ struct ContentView: View {
     }
 
     private var searchField: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(Organic.neutral600)
@@ -775,12 +775,12 @@ struct ContentView: View {
             .help("Go to location")
             .accessibilityLabel("Go to location")
         }
-        .padding(.leading, 14)
+        .padding(.leading, 11)
         .padding(.trailing, 6)
-        .frame(minWidth: 220, maxWidth: .infinity)
+        .frame(minWidth: 180, maxWidth: .infinity)
         .frame(height: 44)
-        .background(Capsule().fill(Organic.bg))
-        .overlay(Capsule().strokeBorder(Organic.neutral300, lineWidth: 1))
+        .background(Capsule(style: .circular).fill(Organic.bg))
+        .overlay(Capsule(style: .circular).strokeBorder(Organic.neutral300, lineWidth: 1))
     }
 
     private var searchResults: some View {
@@ -1151,11 +1151,11 @@ extension ContentView {
                 .font(Organic.body(11.5, weight: .semibold))
                 .lineLimit(1)
                 .foregroundStyle(enabled ? Organic.accent700 : Organic.neutral600)
-                .padding(.horizontal, iconOnly ? 8 : 12)
-                .frame(height: LocationPanelMetrics.actionHeight)
-                .background(Capsule().fill(enabled ? Organic.accent100 : Organic.neutral200))
-                .overlay(Capsule().strokeBorder(enabled ? Organic.accent300 : Organic.neutral300, lineWidth: 1))
-                .contentShape(Capsule())
+                .padding(.horizontal, iconOnly ? 0 : 12)
+                .frame(width: iconOnly ? LocationPanelMetrics.actionHeight : nil, height: LocationPanelMetrics.actionHeight)
+                .background(Capsule(style: .circular).fill(enabled ? Organic.accent100 : Organic.neutral200))
+                .overlay(Capsule(style: .circular).strokeBorder(enabled ? Organic.accent300 : Organic.neutral300, lineWidth: 1))
+                .contentShape(Capsule(style: .circular))
         }
         .buttonStyle(.plain)
         .fixedSize()
@@ -1169,15 +1169,15 @@ extension ContentView {
     private func clearLocationButton(iconOnly: Bool) -> some View {
         let canClear = appState.locationPresentation.canClear
         return Button { appState.requestClearLocation() } label: {
-            Label(L10n.text("action.clear", "Clear"), systemImage: "xmark.circle")
+            Label(L10n.text("action.clear", "Clear"), systemImage: iconOnly ? "xmark" : "xmark.circle")
                 .labelStyle(LocationActionLabelStyle(iconOnly: iconOnly))
                 .font(Organic.body(11.5, weight: .bold))
                 .foregroundStyle(canClear ? Organic.accent700 : Organic.neutral500)
-                .padding(.horizontal, iconOnly ? 8 : 12)
-                .frame(height: LocationPanelMetrics.actionHeight)
-                .background(Capsule().fill(canClear ? Organic.accent100 : Organic.neutral200))
-                .overlay(Capsule().strokeBorder(canClear ? Organic.accent400 : Organic.neutral300, lineWidth: 1))
-                .contentShape(Capsule())
+                .padding(.horizontal, iconOnly ? 0 : 12)
+                .frame(width: iconOnly ? LocationPanelMetrics.actionHeight : nil, height: LocationPanelMetrics.actionHeight)
+                .background(Capsule(style: .circular).fill(canClear ? Organic.accent100 : Organic.neutral200))
+                .overlay(Capsule(style: .circular).strokeBorder(canClear ? Organic.accent400 : Organic.neutral300, lineWidth: 1))
+                .contentShape(Capsule(style: .circular))
         }
         .buttonStyle(.plain)
         .fixedSize()

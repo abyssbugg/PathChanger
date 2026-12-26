@@ -20,7 +20,7 @@ enum StopTravelCardText {
             switch self {
             case .arrival: return "Getting there"
             case .jumpTiming: return "Jump timing"
-            case .hold: return "At each stop"
+            case .hold: return L10n.text("route.hold.label", "Wait")
             case .progression: return "Go through"
             case .repeatMode: return "Repeat"
             }

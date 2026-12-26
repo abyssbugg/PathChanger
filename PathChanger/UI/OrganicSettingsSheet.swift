@@ -231,38 +231,86 @@ struct OrganicSettingsSheet: View {
         }
     }
 
+    private var activeMapPreset: MapModePreset {
+        MapModePreset.active(style: mapStyle, showsTraffic: mapShowsTraffic)
+    }
+
+    private var satelliteLabelsBinding: Binding<Bool> {
+        Binding(
+            get: { MapModePreset.satelliteLabelsEnabled(style: mapStyle) },
+            set: { enabled in
+                var style = mapStyle
+                MapModePreset.setSatelliteLabelsEnabled(enabled, style: &style)
+                mapStyle = style
+            }
+        )
+    }
+
+    static func applyMapPreset(
+        _ preset: MapModePreset,
+        style: inout MapStyleType,
+        showsTraffic: inout Bool
+    ) {
+        preset.apply(style: &style, showsTraffic: &showsTraffic)
+    }
+
     private var mapSection: some View {
-        section("Map") {
-            row("Map style", nil) {
+        section(L10n.text("map.settings.section", "Map")) {
+            row(
+                L10n.text("map.settings.mode", "Map mode"),
+                L10n.text("map.settings.modeDetail", "Matches the map's globe menu")
+            ) {
                 OrganicSegmented(
-                    options: MapStyleType.allCases,
-                    selection: mapStyle,
-                    title: { $0.rawValue },
-                    onSelect: { mapStyle = $0 }
+                    options: MapModePreset.allCases,
+                    selection: activeMapPreset,
+                    title: { $0.title },
+                    onSelect: { preset in
+                        var style = mapStyle
+                        var traffic = mapShowsTraffic
+                        Self.applyMapPreset(preset, style: &style, showsTraffic: &traffic)
+                        mapStyle = style
+                        mapShowsTraffic = traffic
+                    }
                 )
                 .fixedSize()
             }
+            if activeMapPreset == .satellite {
+                divider
+                toggleRow(
+                    L10n.text("map.modes.labels", "Labels"),
+                    L10n.text("map.settings.labelsDetail", "Show road and place labels over Satellite imagery"),
+                    satelliteLabelsBinding
+                )
+            }
             divider
-            toggleRow("3D terrain", "Realistic elevation where Apple has elevation data", $mapElevation3D)
+            toggleRow(
+                L10n.text("map.modes.terrain3D", "3D terrain"),
+                L10n.text("map.settings.terrain3DDetail", "Realistic elevation where Apple has elevation data"),
+                $mapElevation3D
+            )
             divider
-            toggleRow("Traffic", Self.layerAvailabilityNote(for: mapStyle), $mapShowsTraffic)
+            toggleRow(L10n.text("map.modes.traffic", "Traffic"), Self.layerAvailabilityNote(for: mapStyle), $mapShowsTraffic)
                 .disabled(!MapLayerConfiguration.supportsTraffic(mapStyle))
             divider
-            toggleRow("Places", Self.layerAvailabilityNote(for: mapStyle), $mapShowsPlaces)
+            toggleRow(L10n.text("map.modes.places", "Places"), Self.layerAvailabilityNote(for: mapStyle), $mapShowsPlaces)
                 .disabled(!MapLayerConfiguration.supportsPlaces(mapStyle))
             divider
-            toggleRow("Show coordinates overlay", nil, $showCoordinatesOnMap)
+            toggleRow(L10n.text("map.settings.showCoordinates", "Show coordinates overlay"), nil, $showCoordinatesOnMap)
             divider
-            toggleRow("Keep location centred", "Pan the map to follow the pin while moving", $keepCentered)
+            toggleRow(
+                L10n.text("map.modes.keepCentered", "Keep location centered"),
+                L10n.text("map.settings.keepCenteredDetail", "Pan the map to follow the pin while moving"),
+                $keepCentered
+            )
             divider
             MapFollowStatusRow(status: MapFollowStatus.shared)
         }
     }
 
-    /// Why Traffic and Places are switched off: Satellite imagery has neither layer.
+    /// Why Traffic and Places are switched off: Satellite imagery without Labels has neither layer.
     static func layerAvailabilityNote(for style: MapStyleType) -> String? {
         MapLayerConfiguration.supportsTraffic(style) && MapLayerConfiguration.supportsPlaces(style)
-            ? nil : "Satellite imagery has no traffic or places"
+            ? nil : MapLayerConfiguration.satelliteLayerUnavailableNote
     }
 
     private var savedDataSection: some View {
@@ -473,9 +521,9 @@ struct OrganicOutlineButtonStyle: ButtonStyle {
             .foregroundStyle(isEnabled ? ink : Organic.neutral500)
             .padding(.horizontal, 12)
             .frame(height: 28)
-            .background(Capsule().fill(configuration.isPressed ? Organic.neutral200 : Organic.neutral100))
-            .overlay(Capsule().strokeBorder(isEnabled ? stroke : Organic.neutral300, lineWidth: 1))
-            .contentShape(Capsule())
+            .background(Capsule(style: .circular).fill(configuration.isPressed ? Organic.neutral200 : Organic.neutral100))
+            .overlay(Capsule(style: .circular).strokeBorder(isEnabled ? stroke : Organic.neutral300, lineWidth: 1))
+            .contentShape(Capsule(style: .circular))
             .fixedSize()
     }
 
