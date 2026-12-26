@@ -122,6 +122,167 @@ struct RemotePairingAdvertHintLimiter {
     }
 }
 
+/// Adaptive polling cadence for `DeviceManager.startAutoRefresh()`: polls quickly while
+/// waiting for a phone to come online (catching brief Wi-Fi Bonjour/usbmux bursts and
+/// fresh USB attachments), then relaxes once a live reachable device is already listed.
+enum DeviceDiscoveryRefreshPolicy {
+    static let fastInterval: TimeInterval = 10
+    static let steadyInterval: TimeInterval = 120
+
+    static func interval(hasLiveReachableDevice: Bool) -> TimeInterval {
+        hasLiveReachableDevice ? steadyInterval : fastInterval
+    }
+}
+
+/// Rate limits Bonjour-advert-triggered device refreshes while offline in Wi-Fi mode.
+/// Admits the first advert immediately, suppresses LAN churn for `window` seconds, and
+/// admits one withdrawal-replacement advert inside the window (matching iPhone wakeups).
+struct DiscoveryAdvertWakeLimiter {
+    static let window: TimeInterval = 10
+
+    private var lastAdmitted: Date?
+    private var replacementAdmittedInWindow = false
+
+    mutating func admit(at now: Date, news: RemotePairingAdvertNews = .appeared) -> Bool {
+        if let lastAdmitted {
+            let elapsed = now.timeIntervalSince(lastAdmitted)
+            if elapsed < Self.window {
+                guard news.isReplacement, elapsed >= 0, !replacementAdmittedInWindow else { return false }
+                replacementAdmittedInWindow = true
+                return true
+            }
+        }
+        lastAdmitted = now
+        replacementAdmittedInWindow = false
+        return true
+    }
+
+    mutating func reset() {
+        lastAdmitted = nil
+        replacementAdmittedInWindow = false
+    }
+}
+
+/// Drives offline Wi-Fi RemotePairing Bonjour browsing for `DeviceManager`: starts the
+/// browser only while offline in Wi-Fi mode, rate-limits advert wakes through
+/// `DiscoveryAdvertWakeLimiter`, and bounds browse restarts after failure.
+@MainActor
+final class DeviceDiscoveryAdvertCoordinator {
+    private let browser: (any RemotePairingAdvertBrowsing)?
+    private let restartSleeper: any RecoverySleeping
+    private let now: () -> Date
+    private var hints = DiscoveryAdvertWakeLimiter()
+    private var isBrowsing = false
+    private var browseFailures = 0
+    private var restartTask: Task<Void, Never>?
+    private var refreshTask: Task<Void, Never>?
+    private var refreshGeneration: UInt64 = 0
+    private var isArmed = false
+    private var canWake: (@MainActor () -> Bool)?
+    private var onWake: (@MainActor () async -> Void)?
+
+    init(
+        browser: (any RemotePairingAdvertBrowsing)?,
+        restartSleeper: any RecoverySleeping = TaskRecoverySleeper(),
+        now: @escaping () -> Date = Date.init
+    ) {
+        self.browser = browser
+        self.restartSleeper = restartSleeper
+        self.now = now
+    }
+
+    deinit {
+        restartTask?.cancel()
+        refreshTask?.cancel()
+    }
+
+    func update(
+        armed: Bool,
+        canWake: @escaping @MainActor () -> Bool = { true },
+        onWake: @escaping @MainActor () async -> Void
+    ) {
+        let wasArmed = isArmed
+        self.isArmed = armed
+        self.canWake = armed ? canWake : nil
+        self.onWake = armed ? onWake : nil
+        guard browser != nil else { return }
+        if !armed {
+            restartTask?.cancel()
+            restartTask = nil
+            refreshGeneration &+= 1
+            refreshTask?.cancel()
+            refreshTask = nil
+            browseFailures = 0
+            hints.reset()
+            stopBrowsing()
+            return
+        }
+        guard !wasArmed else { return }
+        startBrowsing()
+    }
+
+    func stopAll() {
+        update(armed: false, onWake: {})
+    }
+
+    private func startBrowsing() {
+        guard let browser, isArmed, !isBrowsing else { return }
+        isBrowsing = true
+        browser.start(
+            onAdvert: { [weak self] news in self?.handleAdvert(news) },
+            onFailure: { [weak self] in self?.handleFailure() }
+        )
+    }
+
+    private func stopBrowsing() {
+        guard let browser, isBrowsing else { return }
+        isBrowsing = false
+        browser.stop()
+    }
+
+    private func handleAdvert(_ news: RemotePairingAdvertNews) {
+        guard isBrowsing, isArmed, refreshTask == nil, canWake?() == true,
+              hints.admit(at: now(), news: news) else { return }
+        Logger.info(
+            news.isReplacement
+                ? "[DeviceDiscovery] RemotePairing advert replaced while offline; refreshing devices"
+                : "[DeviceDiscovery] RemotePairing advert appeared while offline; refreshing devices",
+            category: .device
+        )
+        let wake = onWake
+        refreshGeneration &+= 1
+        let generation = refreshGeneration
+        refreshTask = Task { [weak self] in
+            defer {
+                if let self, self.refreshGeneration == generation {
+                    self.refreshTask = nil
+                }
+            }
+            guard let self, !Task.isCancelled, self.isArmed, self.refreshGeneration == generation else { return }
+            await wake?()
+        }
+    }
+
+    private func handleFailure() {
+        guard isBrowsing else { return }
+        isBrowsing = false
+        browseFailures += 1
+        guard browseFailures <= RemotePairingBrowseRestart.maximumRestarts else { return }
+        let sleeper = restartSleeper
+        restartTask?.cancel()
+        restartTask = Task { [weak self] in
+            do {
+                try await sleeper.sleep(seconds: RemotePairingBrowseRestart.delay)
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled, self.isArmed else { return }
+            self.restartTask = nil
+            self.startBrowsing()
+        }
+    }
+}
+
 @MainActor
 final class NetworkRemotePairingAdvertBrowser: RemotePairingAdvertBrowsing {
     static let serviceType = "_remotepairing._tcp"
@@ -132,6 +293,12 @@ final class NetworkRemotePairingAdvertBrowser: RemotePairingAdvertBrowsing {
     private var tracker = RemotePairingAdvertTracker()
     /// Bumped by every start and stop, so a callback queued by an ended browse is ignored.
     private var generation: UInt64 = 0
+
+    deinit {
+        browser?.browseResultsChangedHandler = nil
+        browser?.stateUpdateHandler = nil
+        browser?.cancel()
+    }
 
     func start(onAdvert: @escaping @MainActor (RemotePairingAdvertNews) -> Void, onFailure: @escaping @MainActor () -> Void) {
         self.onAdvert = onAdvert
@@ -159,7 +326,7 @@ final class NetworkRemotePairingAdvertBrowser: RemotePairingAdvertBrowsing {
         }
         self.browser = browser
         browser.start(queue: .main)
-        Logger.info("[RemotePairingBrowse] Browsing for RemotePairing adverts while reconnecting", category: .device)
+        Logger.info("[RemotePairingBrowse] Browsing for RemotePairing adverts", category: .device)
     }
 
     func stop() {
