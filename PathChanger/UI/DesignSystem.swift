@@ -122,22 +122,12 @@ struct LocationRowPlan: Equatable {
     let searchWidth: CGFloat
     /// The width the modes leave for search (on their leading side).
     let side: CGFloat
-    /// Step 5: search is a magnifier button that expands the field over its own section when used.
+    /// Step 5: search is a magnifier button that opens the field below the row when used.
     var searchCollapsed = false
     /// How far the modes sit from the row's centre; 0 whenever centring fits, invariant to `searchFocused`.
     var modesOffset: CGFloat = 0
     /// Tighter icon-only mode pill when an 800 px row also shows Reapply or long status copy.
     var compactIconModes = false
-
-    /// Width for Search when expanded from its collapsed magnifier on narrow windows:
-    /// fills the leading room cleanly up to `sectionGap` before Status, capped at `searchMaxWidth`.
-    static func expandedSearchWidth(rowWidth: CGFloat, statusWidth: CGFloat) -> CGFloat {
-        min(
-            LocationPanelMetrics.searchMaxWidth,
-            max(LocationPanelMetrics.collapsedSearchWidth,
-                rowWidth - statusWidth - LocationPanelMetrics.sectionGap)
-        )
-    }
 
     /// One compaction step: the status form, whether the modes are icons, whether search is its magnifier.
     struct Step: Equatable {
@@ -200,23 +190,24 @@ struct LocationRowPlan: Equatable {
 
 /// WIN-2 step 5: the collapsed search section; click it, or Tab to it and press Return or Space, to open the field.
 struct CollapsedSearchButton: View {
+    var isExpanded = false
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(Organic.neutral700)
+                .foregroundStyle(isExpanded ? Organic.accent800 : Organic.neutral700)
                 .frame(width: 44, height: 44)
-                .background(Circle().fill(Organic.bg))
-                .overlay(Circle().strokeBorder(Organic.neutral300, lineWidth: 1))
+                .background(Circle().fill(isExpanded ? Organic.accent100 : Organic.bg))
+                .overlay(Circle().strokeBorder(isExpanded ? Organic.accent400 : Organic.neutral300, lineWidth: 1))
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .help(L10n.Accessibility.searchPlaceholder)
         .accessibilityLabel(L10n.Accessibility.search)
         .padding(LocationPanelMetrics.inset)
-        .locationSection("locationBar.search")
+        .locationSection(isExpanded ? nil : "locationBar.search")
     }
 }
 
@@ -289,11 +280,12 @@ struct MapOverlayFramesKey: PreferenceKey {
 
 extension View {
     /// Records this overlay's frame under `key` in debug builds (`MapOverlayFrames`).
-    @ViewBuilder
+    /// Keeps `self` structurally invariant when `key` toggles nil/non-nil so buttons never
+    /// lose identity or drop an in-flight click.
     func recordsMapOverlayFrame(_ key: String?) -> some View {
 #if DEBUG
-        if let key {
-            background(
+        background {
+            if let key {
                 GeometryReader { proxy in
                     let frame = proxy.frame(in: .global)
                     Color.clear
@@ -302,9 +294,7 @@ extension View {
                         .onChange(of: frame) { _, newFrame in MapOverlayFrames.frames[key] = newFrame }
                         .onDisappear { MapOverlayFrames.frames[key] = nil }
                 }
-            )
-        } else {
-            self
+            }
         }
 #else
         self

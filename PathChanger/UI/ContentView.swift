@@ -429,6 +429,7 @@ struct ContentView: View {
     /// The opened field's focus comes from the button's click or key, one run loop later.
     @State private var searchFocusRequested = false
     @State private var searchFocusAttempt = 0
+    @State private var searchInternalClickActive = false
     @State private var showErrorDialog = false
     @State private var cardOpen = false
     @State private var savedOpen = false
@@ -484,7 +485,8 @@ struct ContentView: View {
                         latitudeInput: $latitudeInput,
                         longitudeInput: $longitudeInput,
                         addressText: $addressText,
-                        onPickLocation: applyPlace
+                        onPickLocation: applyPlace,
+                        onOpenLookAround: { cardOpen = false; savedOpen = false; coachOpen = false }
                     )
 
                     mapChrome
@@ -512,7 +514,9 @@ struct ContentView: View {
             updateCoach()
         }
         .mirrorsSettingsPanel($showSettings, flag: $appState.isSettingsPanelShown)
-        .onChange(of: showSettings) { _, isShown in if isShown { searchFocused = false; searchExpanded = false; searchFocusRequested = false } }
+        .onChange(of: showSettings) { _, isShown in if isShown { searchFocused = false; searchExpanded = false; searchFocusRequested = false; showSearchResults = false; searchInternalClickActive = false; searchFocusAttempt &+= 1 } }
+        .onChange(of: searchExpanded) { _, isOpen in if !isOpen { showSearchResults = false } }
+        .onChange(of: appState.isSimulating) { was, now in if !was && now { dismissSearch() } }
         .onDisappear { appState.isSettingsPanelShown = false }
         .onChange(of: selectedMode) { oldMode, newMode in
             if newMode != .settings {
@@ -542,46 +546,37 @@ struct ContentView: View {
                 if error.type == .iosVersionUnsupported {
                     IOS18WarningDialogView(
                         deviceVersion: appState.selectedDevice?.iosVersion ?? "18+",
-                        onDismiss: {
-                            showErrorDialog = false
-                            appState.errorHandler.clearCurrentError()
-                        },
-                        onLearnMore: { url in
-                            NSWorkspace.shared.open(url)
-                        }
+                        onDismiss: { showErrorDialog = false; appState.errorHandler.clearCurrentError() },
+                        onLearnMore: { NSWorkspace.shared.open($0) }
                     )
                 } else {
                     EnhancedErrorDialogView(
                         error: error,
-                        onDismiss: {
-                            showErrorDialog = false
-                            appState.errorHandler.clearCurrentError()
-                        },
-                        onAction: { action in
-                            handleErrorAction(action)
-                            showErrorDialog = false
-                        },
-                        onLearnMore: { url in
-                            NSWorkspace.shared.open(url)
-                        }
+                        onDismiss: { showErrorDialog = false; appState.errorHandler.clearCurrentError() },
+                        onAction: { handleErrorAction($0); showErrorDialog = false },
+                        onLearnMore: { NSWorkspace.shared.open($0) }
                     )
                 }
             }
         }
-        .onReceive(appState.errorHandler.$currentError) { error in
-            if let error = error {
-                currentError = error
-                showErrorDialog = true
-            }
-        }
+        .onReceive(appState.errorHandler.$currentError) { if let error = $0 { currentError = error; showErrorDialog = true } }
     }
 
+    private var searchMonitorEnabled: Bool { !showSettings && !appState.isSettingsPanelShown }
+
     private var mapChrome: some View {
-        ZStack(alignment: .topLeading) {
-            VStack(alignment: .leading, spacing: 4) {
+        let expanded = locationRowPlan.searchCollapsed && searchExpanded
+        return ZStack(alignment: .topLeading) {
+            VStack(alignment: .leading, spacing: 6) {
                 locationPanel
-                if showSearchResults && !searchService.searchResults.isEmpty {
+                if expanded {
+                    searchBarPanel
+                        .frame(width: min(360, max(LocationPanelMetrics.searchMinWidth, locationRowWidth)))
+                        .onAppear { deliverDeferredSearchFocus() }
+                }
+                if showSearchResults && !searchService.searchResults.isEmpty && (!locationRowPlan.searchCollapsed || searchExpanded) {
                     searchResults
+                        .background(SearchClickMonitor(isEnabled: searchMonitorEnabled, onMouseDown: beginSearchInternalClick, onMouseUpAfterDown: endSearchInternalClick))
                 }
                 Spacer().allowsHitTesting(false)
             }
@@ -643,8 +638,12 @@ struct ContentView: View {
             HStack(spacing: 0) {
                 Group {
                     if plan.searchCollapsed {
-                        CollapsedSearchButton { searchFocusRequested = true; searchExpanded = true }
-                            .opacity(expanded ? 0 : 1).allowsHitTesting(!expanded).disabled(expanded).accessibilityHidden(expanded)
+                        CollapsedSearchButton(isExpanded: expanded) {
+                            if expanded { dismissSearch() } else { searchFocusRequested = true; searchExpanded = true }
+                        }
+                        .background(SearchClickMonitor(isEnabled: searchMonitorEnabled,
+                                                       onMouseDown: { if expanded { beginSearchInternalClick() } },
+                                                       onMouseUpAfterDown: endSearchInternalClick))
                     } else {
                         searchBarPanel
                     }
@@ -658,15 +657,7 @@ struct ContentView: View {
             modeBarPanel(iconOnly: plan.modesIconOnly)
                 .offset(x: plan.modesOffset)
                 .frame(maxWidth: .infinity)
-                .opacity(expanded ? 0 : 1).allowsHitTesting(!expanded).disabled(expanded).accessibilityHidden(expanded)
                 .accessibilitySortPriority(2)
-            if expanded {
-                // WIN-2 step 5: expanded Search cleanly replaces the modes (hidden above), stopping one gap before Status.
-                searchBarPanel
-                    .frame(width: LocationRowPlan.expandedSearchWidth(rowWidth: locationRowWidth, statusWidth: locationRowWidths.width(of: plan.status)))
-                    .accessibilitySortPriority(3)
-                    .onAppear { deliverDeferredSearchFocus() }
-            }
         }
         .frame(maxWidth: .infinity)
         .frame(height: LocationPanelMetrics.height)
@@ -706,6 +697,22 @@ struct ContentView: View {
     /// Escape or losing focus closes the opened field (WIN-2 step 5); the typed text stays in the search service.
     private func collapseSearch() { searchExpanded = false }
 
+    private func dismissSearch() { searchFocusAttempt &+= 1; searchFocusRequested = false; searchInternalClickActive = false; searchFocused = false; showSearchResults = false; collapseSearch() }
+
+    private func beginSearchInternalClick() { searchInternalClickActive = true }
+
+    private func endSearchInternalClick() {
+        guard searchInternalClickActive else { return }
+        searchInternalClickActive = false
+        if !searchFocused && !searchFocusRequested { collapseSearch(); showSearchResults = false }
+    }
+
+    private func requestSearchFocusFromClick() {
+        guard !searchFocused, !showSettings, !appState.isSettingsPanelShown else { return }
+        searchFocusAttempt &+= 1; let attempt = searchFocusAttempt; searchFocusRequested = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { if searchFocusAttempt == attempt, !searchFocused { searchFocusRequested = false } }
+    }
+
     private func applySearchFocus(_ action: SearchFocusPolicy.FocusRequestResult) {
         if action.shouldRequestFocus { searchFocusRequested = true }; if action.shouldExpand { searchExpanded = true }
         if action.shouldFocusImmediately { deliverDeferredSearchFocus() }
@@ -717,11 +724,14 @@ struct ContentView: View {
             guard searchFocusAttempt == attempt else { return }
             let step = SearchFocusPolicy.resolveDeferredFocusAttempt(showSettings: showSettings, isSettingsPanelShown: appState.isSettingsPanelShown, isSearchFocused: searchFocused)
             if step.shouldClearPendingRequest { searchFocusRequested = false }; if step.shouldCollapseSearch { collapseSearch() }
-            if step.shouldFocus { searchFocusRequested = true; searchFocused = true; DispatchQueue.main.async { if searchFocusAttempt == attempt { searchFocusRequested = false } } }
+            if step.shouldFocus { searchFocusRequested = true; searchFocused = true; DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { if searchFocusAttempt == attempt { searchFocusRequested = false } } }
         }
     }
 
-    private var searchBarPanel: some View { searchField.padding(LocationPanelMetrics.inset).locationSection("locationBar.search") }
+    private var searchBarPanel: some View {
+        searchField.padding(LocationPanelMetrics.inset).locationSection("locationBar.search")
+            .background(SearchClickMonitor(isEnabled: searchMonitorEnabled, onMouseDown: beginSearchInternalClick, onMouseUpAfterDown: endSearchInternalClick))
+    }
 
     private func modeBarPanel(iconOnly: Bool) -> some View {
         modePill(iconOnly: iconOnly, compact: locationRowPlan.compactIconModes).recordsMapOverlayFrame("modeGroup").padding(.horizontal, LocationPanelMetrics.inset)
@@ -754,6 +764,7 @@ struct ContentView: View {
             TextField(L10n.Accessibility.searchPlaceholder, text: $searchService.searchText)
                 .textFieldStyle(.plain)
                 .font(Organic.body(12.5, weight: .medium))
+                .background(SearchClickMonitor(isEnabled: searchMonitorEnabled, onMouseDown: requestSearchFocusFromClick))
                 .onChange(of: searchService.searchText) { _, newValue in showSearchResults = !newValue.isEmpty }
                 .onSubmit { commitSearch() }
                 .accessibilityLabel(L10n.Accessibility.search)
@@ -761,26 +772,21 @@ struct ContentView: View {
                 .onExitCommand { collapseSearch() }
                 .onChange(of: searchFocused) { _, focused in
                     // Owner decision (2026-12-06): no focus when the window opens, only from a click or a key.
-                    let change = SearchFocusPolicy.resolveFocusChange(focused: focused, wasRequested: searchFocusRequested, currentEvent: NSApp.currentEvent?.type)
+                    let change = SearchFocusPolicy.resolveFocusChange(focused: focused, wasRequested: searchFocusRequested || (!focused && searchInternalClickActive), currentEvent: NSApp.currentEvent?.type)
                     if change.shouldClearPendingRequest { searchFocusRequested = false }
                     if change.shouldRejectFocus { searchFocused = false }; if change.shouldCollapseSearch { collapseSearch() }
+                    if !focused && !searchInternalClickActive { showSearchResults = false }
                 }
             if searchService.isSearching { ProgressView().controlSize(.mini) }
             if locationRowPlan.searchCollapsed && searchExpanded {
-                Button { searchFocusAttempt &+= 1; searchFocusRequested = false; searchFocused = false; showSearchResults = false; collapseSearch() } label: {
+                Button { dismissSearch() } label: {
                     Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).foregroundStyle(Organic.neutral600).frame(width: 24, height: 24).background(Circle().fill(Organic.neutral200))
                 }.buttonStyle(.plain).help(L10n.Action.close).accessibilityLabel(L10n.Action.close)
             }
             Button(action: commitSearch) {
-                Image(systemName: "arrow.right")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(Organic.accentInk)
-                    .frame(width: 32, height: 32)
-                    .background(Circle().fill(Organic.accent))
-            }
-            .buttonStyle(.plain)
-            .help("Go to location")
-            .accessibilityLabel("Go to location")
+                Image(systemName: "arrow.right").font(.system(size: 12, weight: .bold)).foregroundStyle(Organic.accentInk)
+                    .frame(width: 32, height: 32).background(Circle().fill(Organic.accent))
+            }.buttonStyle(.plain).help("Go to location").accessibilityLabel("Go to location")
         }
         .padding(.leading, 11)
         .padding(.trailing, 6)
@@ -796,7 +802,6 @@ struct ContentView: View {
                 Button {
                     applyPlace(result.coordinate, name: result.name)
                     searchService.clearSearch()
-                    showSearchResults = false
                 } label: {
                     HStack(spacing: 9) {
                         Image(systemName: "mappin.circle")
@@ -1017,17 +1022,12 @@ struct ContentView: View {
         addressText = name
         appState.stageLocation(coordinate, for: selectedMode)
 
-        cardOpen = true
-        savedOpen = false
-        coachOpen = false
-        showSearchResults = false
+        cardOpen = true; savedOpen = false; coachOpen = false; dismissSearch()
     }
 
     private func commitSearch() {
         if let first = searchService.searchResults.first {
-            applyPlace(first.coordinate, name: first.name)
-            searchService.clearSearch()
-            showSearchResults = false
+            applyPlace(first.coordinate, name: first.name); searchService.clearSearch()
         }
     }
 
@@ -1067,7 +1067,7 @@ struct ContentView: View {
             LocationFavoritesManager.shared.recordRecent(name: name, coordinate: coordinate)
             LocationFavoritesManager.shared.rememberPlace(name: name, coordinate: coordinate)
         }
-        Task { await appState.startSimulation() }
+        dismissSearch(); Task { await appState.startSimulation() }
     }
 
     private func handleErrorAction(_ action: ErrorHandler.ErrorAction) {
@@ -1143,9 +1143,7 @@ extension ContentView {
         }
         let availability = appState.locationReapplyAvailability
         let enabled = availability.isAvailable
-        return AnyView(Button {
-            Task { await appState.reapplyLocation() }
-        } label: {
+        return AnyView(Button { dismissSearch(); Task { await appState.reapplyLocation() } } label: {
             Label(L10n.text("location.reapply.title", "Reapply location"), systemImage: "arrow.clockwise")
                 .labelStyle(LocationActionLabelStyle(iconOnly: iconOnly))
                 .font(Organic.body(11.5, weight: .semibold))

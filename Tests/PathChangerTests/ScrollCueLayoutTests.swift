@@ -289,10 +289,13 @@ final class PersistentScrollCueTests: XCTestCase {
         XCTAssertEqual(MapOverlayFrames.locationRow?.plan.searchCollapsed, true)
         XCTAssertEqual(MapOverlayFrames.locationRow?.searchFocused, true)
         let search = try XCTUnwrap(MapOverlayFrames.settled["locationBar.search"])
+        let modes = try XCTUnwrap(MapOverlayFrames.settled["locationBar.modes"])
         let status = try XCTUnwrap(MapOverlayFrames.settled["locationBar.status"])
         XCTAssertGreaterThan(search.width, LocationPanelMetrics.collapsedSearchWidth + 150)
-        XCTAssertLessThanOrEqual(search.maxX, status.minX - LocationPanelMetrics.sectionGap + 1.5,
-                                 "expanded search \(search) must stop one gap before status \(status)")
+        XCTAssertGreaterThanOrEqual(search.minY, modes.maxY + 4,
+                                    "expanded search \(search) must drop below the 5 modes \(modes) instead of covering them")
+        XCTAssertFalse(search.intersects(modes), "expanded search \(search) must never overlap modes \(modes)")
+        XCTAssertFalse(search.intersects(status), "expanded search \(search) must never overlap status \(status)")
     }
 
     /// UX-5: the window buttons sit in the title-bar row, which is one line at the top of the
@@ -693,19 +696,16 @@ final class LocationPanelBarsSourceTests: XCTestCase {
         XCTAssertTrue(problems.isEmpty, problems.joined(separator: "\n"))
     }
 
-    func testExpandedCollapsedSearchHidesModesAndTightNarrowRowNeverOverlaps() throws {
+    func testExpandedCollapsedSearchDropsBelowModesAndNeverOverlaps() throws {
         let content = try source("PathChanger/UI/ContentView.swift")
+        let chrome = body(of: "private var mapChrome: some View", until: "private var locationRowPlan", in: content) ?? ""
         let panel = body(of: "private var locationPanel: some View", until: "private var locationRowMeasurements", in: content) ?? ""
-        let modeBar = body(of: "modeBarPanel(iconOnly: plan.modesIconOnly)", until: "if expanded {", in: panel) ?? ""
-        for modifier in [".opacity(expanded ? 0 : 1)", ".allowsHitTesting(!expanded)", ".disabled(expanded)", ".accessibilityHidden(expanded)"] {
-            XCTAssertTrue(modeBar.contains(modifier), "modeBarPanel must apply \(modifier) while Search is expanded")
-        }
-        XCTAssertTrue(panel.contains("LocationRowPlan.expandedSearchWidth("))
+        let modeBar = body(of: "modeBarPanel(iconOnly: plan.modesIconOnly)", until: ".frame(maxWidth: .infinity)", in: panel) ?? ""
+        XCTAssertFalse(modeBar.contains(".opacity(expanded ? 0 : 1)"), "modeBarPanel must remain visible when Search opens below")
+        XCTAssertFalse(panel.contains("LocationRowPlan.expandedSearchWidth("), "expanded Search must drop cleanly below locationPanel, never sit over modes")
+        XCTAssertTrue(chrome.contains("if expanded {") && chrome.contains("searchBarPanel"), "expanded Search must render below locationPanel in mapChrome")
         let deliver = body(of: "private func deliverDeferredSearchFocus()", until: "private var searchBarPanel", in: content) ?? ""
         XCTAssertTrue(deliver.contains("guard searchFocusAttempt == attempt else { return }"), "stale deferred focus must abort after close")
-        XCTAssertEqual(LocationRowPlan.expandedSearchWidth(rowWidth: 768, statusWidth: 420), 338, accuracy: 0.5)
-        XCTAssertEqual(LocationRowPlan.expandedSearchWidth(rowWidth: 920, statusWidth: 420), LocationPanelMetrics.searchMaxWidth, accuracy: 0.5)
-        XCTAssertEqual(LocationRowPlan.expandedSearchWidth(rowWidth: 450, statusWidth: 420), LocationPanelMetrics.collapsedSearchWidth, accuracy: 0.5)
     }
 }
 
