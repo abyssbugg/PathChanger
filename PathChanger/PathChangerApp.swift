@@ -240,31 +240,21 @@ struct PathChangerApp: App {
 
                 Divider()
 
-                Button("Refresh Devices") {
-                    Task {
-                        await appState.refreshDevices()
-                    }
-                }
+                Button("Refresh Devices") { Task { await appState.refreshDevices() } }
                 .appShortcut(.refreshDevices)
                 .disabled(!appState.acceptsWindowShortcuts)
             }
 
             CommandMenu("Simulation") {
-                Button("Start Simulation") {
-                    Task { await appState.startSimulation() }
-                }
+                Button("Start Simulation") { appState.requestLocationSearchDismiss(); Task { await appState.startSimulation() } }
                 .appShortcut(.startSimulation)
                 .disabled(!appState.canStartSimulation || !appState.acceptsWindowShortcuts)
 
-                Button("Pause Simulation") {
-                    appState.pauseSimulation()
-                }
+                Button("Pause Simulation") { appState.pauseSimulation() }
                 .appShortcut(.pauseSimulation)
                 .disabled(!appState.canPauseSimulation || !appState.acceptsWindowShortcuts)
 
-                Button("Stop Simulation") {
-                    Task { await appState.stopSimulation() }
-                }
+                Button("Stop Simulation") { Task { await appState.stopSimulation() } }
                 .appShortcut(.stopSimulation)
                 .disabled(!appState.isSimulating || !appState.acceptsWindowShortcuts)
 
@@ -709,6 +699,11 @@ class AppState: ObservableObject, LocationTerminationHandling {
         guard acceptsWindowShortcuts else { return }
         locationSearchFocusRequest &+= 1
     }
+
+    /// Explicit user-initiated location starts (menu ⌘Space, Joystick engage) dismiss Search
+    /// without firing on background reconnect or stop-run receipts.
+    @Published private(set) var locationSearchDismissRequest: Int = 0
+    func requestLocationSearchDismiss() { locationSearchDismissRequest &+= 1 }
 
     /// The centred in-window Settings panel is shown (ContentView owns it). The joystick's
     /// arrow keys and the window's location and simulation shortcuts never act behind it
@@ -3150,6 +3145,7 @@ class AppState: ObservableObject, LocationTerminationHandling {
 
         let startID = UUID()
         joystickStartID = startID
+        requestLocationSearchDismiss()
         joystickStartTask = Task { @MainActor [weak self] in
             await self?.startSimulation()
             if self?.joystickStartID == startID {

@@ -425,3 +425,184 @@ extension GUIArrangementSnapshotTests {
         }
     }
 }
+
+@MainActor
+final class InteractiveLookAroundLayoutTests: XCTestCase {
+    private func source(_ relativePath: String) throws -> String {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        return try String(contentsOf: root.appendingPathComponent(relativePath), encoding: .utf8)
+    }
+
+    func testLookAroundUsesInteractiveMKLookAroundViewControllerAndEdgeToEdgeUpperSplitSizing() throws {
+        let modesSource = try source("PathChanger/UI/MapLookAroundAndModes.swift")
+        let bridgeSource = try source("PathChanger/UI/OrganicSlider.swift")
+        let simSource = try source("PathChanger/UI/SimulationView.swift")
+        XCTAssertTrue(modesSource.contains("InteractiveLookAroundView(scene: scene)"),
+                      "LookAroundOverlayCard must render InteractiveLookAroundView instead of non-interactive LookAroundPreview")
+        XCTAssertFalse(modesSource.contains("LookAroundPreview("),
+                       "SwiftUI LookAroundPreview letterboxes and disables inline navigation on macOS")
+        XCTAssertTrue(bridgeSource.contains("MKLookAroundViewController") && bridgeSource.contains("isNavigationEnabled = true"),
+                      "InteractiveLookAroundView must wrap MKLookAroundViewController with navigation enabled")
+        // Look Around must sit above mapControlColumn/JoystickControlView and keep leading inset + width cap for status pills.
+        let controlsIndex = try XCTUnwrap(simSource.range(of: "mapControlColumn")?.lowerBound)
+        let lookAroundIndex = try XCTUnwrap(simSource.range(of: "if lookAround.phase.isVisible")?.lowerBound)
+        XCTAssertGreaterThan(lookAroundIndex, controlsIndex,
+                             "LookAroundOverlayCard must render above mapControlColumn so map controls never float over the street panorama")
+        XCTAssertTrue(simSource.contains(".onChange(of: lookAround.phase.isAvailable)") && simSource.contains("onOpenLookAround?()"),
+                      "SimulationView must notify ContentView when Look Around opens so side cards step aside")
+        XCTAssertTrue(modesSource.contains(".frame(maxWidth: maxCardSize.width, alignment: .trailing)"),
+                      "statusPill must wrap inside maxCardSize.width")
+
+        // Edge-to-edge horizontally, upper-split vertically so the lower map & controls stay visible underneath.
+        let standardMap = CGSize(width: 1144, height: 600)
+        let normal = LookAroundOverlayCard.cardSize(in: standardMap, isExpanded: false)
+        let expanded = LookAroundOverlayCard.cardSize(in: standardMap, isExpanded: true)
+        XCTAssertEqual(normal.width, standardMap.width, accuracy: 0.5, "normal card spans full edge-to-edge width")
+        XCTAssertEqual(expanded.width, standardMap.width, accuracy: 0.5, "expanded card spans full edge-to-edge width")
+        XCTAssertGreaterThanOrEqual(normal.height, 180)
+        XCTAssertLessThanOrEqual(normal.height, 280, "normal card leaves lower map and mapControlColumn clear at standard size")
+        XCTAssertGreaterThan(expanded.height, normal.height, "expanded card grows taller")
+        XCTAssertLessThan(expanded.height, standardMap.height * 0.8, "expanded card still leaves a visible map strip below")
+
+        // Minimum 800x560 map area still fits cleanly without covering the whole map.
+        let minMap = CGSize(width: 764, height: 400)
+        let minNormal = LookAroundOverlayCard.cardSize(in: minMap, isExpanded: false)
+        XCTAssertEqual(minNormal.width, minMap.width, accuracy: 0.5)
+        XCTAssertLessThanOrEqual(minNormal.height, minMap.height * 0.5)
+    }
+
+    func testSearchClickMonitorAndAutoCloseOnApplyAreWired() throws {
+        let content = try source("PathChanger/UI/ContentView.swift")
+        let design = try source("PathChanger/UI/DesignSystem.swift")
+        let bridge = try source("PathChanger/UI/OrganicSlider.swift")
+        XCTAssertTrue(bridge.contains("struct SearchClickMonitor") && bridge.contains(".leftMouseDown") && bridge.contains(".leftMouseUp"),
+                      "SearchClickMonitor must capture leftMouseDown and leftMouseUp so first click focuses Search and internal clicks never collapse prematurely")
+        XCTAssertTrue(content.contains("SearchClickMonitor(isEnabled: searchMonitorEnabled, onMouseDown: requestSearchFocusFromClick)"),
+                      "TextField must attach SearchClickMonitor gated by searchMonitorEnabled")
+        XCTAssertTrue(content.contains("searchInternalClickActive"),
+                      "ContentView must suppress premature blur-collapse across mouseDown->mouseUp inside Search chrome")
+        XCTAssertTrue(content.contains("(!locationRowPlan.searchCollapsed || searchExpanded)"),
+                      "searchResults must never float orphaned when collapsed search is closed")
+        XCTAssertTrue(content.contains(".onChange(of: searchExpanded) { _, isOpen in showSearchResults = isOpen && !searchService.searchText.isEmpty }"),
+                      "reopening Search with a retained query must restore search results visibility")
+        XCTAssertTrue(content.contains(".onChange(of: appState.locationSearchDismissRequest) { _, _ in dismissSearch(clearQuery: true) }"),
+                      "explicit simulation starts must dismiss Search and clear stale query without firing on background receipts")
+        XCTAssertFalse(content.contains(".onChange(of: appState.isSimulating)"),
+                       "ContentView must not infer explicit starts from isSimulating transitions")
+        let appSource = try source("PathChanger/PathChangerApp.swift")
+        XCTAssertTrue(appSource.contains("appState.requestLocationSearchDismiss()") && appSource.contains("requestLocationSearchDismiss()"),
+                      "PathChangerApp must trigger locationSearchDismissRequest from Start Simulation and joystick start")
+        let state = AppState(startBackgroundServices: false)
+        XCTAssertEqual(state.locationSearchDismissRequest, 0)
+        state.requestLocationSearchDismiss()
+        XCTAssertEqual(state.locationSearchDismissRequest, 1, "requestLocationSearchDismiss must bump token for ContentView")
+        // Structural identity guard: recordsMapOverlayFrame must keep if let key inside .background so
+        // toggling CollapsedSearchButton.isExpanded never destroys the Button mid-click.
+        let recStart = try XCTUnwrap(design.range(of: "func recordsMapOverlayFrame(_ key: String?)"))
+        let recEnd = try XCTUnwrap(design.range(of: "func collectsMapOverlayFrames()", range: recStart.upperBound..<design.endIndex))
+        let recBody = String(design[recStart.lowerBound..<recEnd.lowerBound])
+        XCTAssertTrue(recBody.contains("background {\n            if let key"),
+                      "recordsMapOverlayFrame must keep self structurally invariant when key toggles")
+        let applyStart = try XCTUnwrap(content.range(of: "private func applyPlace("))
+        let applyEnd = try XCTUnwrap(content.range(of: "private func commitSearch()", range: applyStart.upperBound..<content.endIndex))
+        let applyBody = String(content[applyStart.lowerBound..<applyEnd.lowerBound])
+        XCTAssertTrue(applyBody.contains("dismissSearch(clearQuery: true)"),
+                      "applyPlace must auto-close Search and clear stale query as soon as a location is applied")
+        let moveStart = try XCTUnwrap(content.range(of: "private func performMove()"))
+        let moveEnd = try XCTUnwrap(content.range(of: "private func handleErrorAction(", range: moveStart.upperBound..<content.endIndex))
+        let moveBody = String(content[moveStart.lowerBound..<moveEnd.lowerBound])
+        XCTAssertTrue(moveBody.contains("dismissSearch(clearQuery: true)"),
+                      "performMove must also close Search and clear stale query when starting movement")
+    }
+
+    @MainActor
+    func testSearchClickMonitorDispatchesInsideClicksSuppressesDisabledAndCompletesDragOffMouseUp() async throws {
+        try PathChangerTestEnvironment.skipUnlessAppHosted("Dispatches synthetic NSEvent clicks through a real NSWindow.")
+        var downCount = 0
+        var upCount = 0
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 300, height: 200),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.orderBack(nil)
+        defer { window.orderOut(nil); window.close() }
+        let monitorView = SearchClickMonitor.MonitorView(
+            isEnabled: true,
+            onMouseDown: { downCount += 1 },
+            onMouseUpAfterDown: { upCount += 1 }
+        )
+        monitorView.frame = NSRect(x: 20, y: 20, width: 100, height: 40)
+        window.contentView?.addSubview(monitorView)
+
+        func send(_ type: NSEvent.EventType, at point: NSPoint) throws {
+            let event = try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+            ))
+            NSApp.postEvent(event, atStart: true)
+            if let dequeued = NSApp.nextEvent(
+                matching: [.leftMouseDown, .leftMouseUp],
+                until: Date().addingTimeInterval(0.1),
+                inMode: .default,
+                dequeue: true
+            ) {
+                NSApp.sendEvent(dequeued)
+            }
+        }
+
+        // Outside click is ignored.
+        try send(.leftMouseDown, at: NSPoint(x: 250, y: 150))
+        try send(.leftMouseUp, at: NSPoint(x: 250, y: 150))
+        await Task.yield()
+        XCTAssertEqual(downCount, 0)
+        XCTAssertEqual(upCount, 0)
+
+        // Inside click fires onMouseDown, and dragging off before mouseUp still fires onMouseUpAfterDown.
+        try send(.leftMouseDown, at: NSPoint(x: 50, y: 35))
+        XCTAssertEqual(downCount, 1)
+        try send(.leftMouseUp, at: NSPoint(x: 260, y: 160))
+        try await Task.sleep(nanoseconds: 30_000_000)
+        XCTAssertEqual(upCount, 1, "dragging off before mouseUp must still trigger onMouseUpAfterDown so internal-click state never sticks")
+
+        // Disabled monitor (e.g. OrganicSettingsSheet covering window) ignores clicks inside bounds.
+        monitorView.isEnabled = false
+        try send(.leftMouseDown, at: NSPoint(x: 50, y: 35))
+        try send(.leftMouseUp, at: NSPoint(x: 50, y: 35))
+        try await Task.sleep(nanoseconds: 30_000_000)
+        XCTAssertEqual(downCount, 1, "disabled SearchClickMonitor must ignore clicks behind Settings")
+        XCTAssertEqual(upCount, 1)
+
+        // Unmounting mid-down (e.g. searchResults disappearing before mouseUp) must still invoke onMouseUpAfterDown,
+        // and subsequent clicks after removal must not fire.
+        monitorView.isEnabled = true
+        try send(.leftMouseDown, at: NSPoint(x: 50, y: 35))
+        XCTAssertEqual(downCount, 2)
+        monitorView.removeFromSuperview()
+        try await Task.sleep(nanoseconds: 30_000_000)
+        XCTAssertEqual(upCount, 2, "unmounting mid-down must flush onMouseUpAfterDown so searchInternalClickActive never leaks")
+        try send(.leftMouseDown, at: NSPoint(x: 50, y: 35))
+        XCTAssertEqual(downCount, 2, "removed SearchClickMonitor must not fire")
+    }
+
+    func testInteractiveLookAroundCoordinatorDoesNotResetSameSceneOnRedraw() throws {
+        let bridge = try source("PathChanger/UI/OrganicSlider.swift")
+        let updateStart = try XCTUnwrap(bridge.range(of: "func updateNSViewController("))
+        let updateEnd = try XCTUnwrap(bridge.range(of: "struct SearchClickMonitor", range: updateStart.upperBound..<bridge.endIndex))
+        let updateBody = String(bridge[updateStart.lowerBound..<updateEnd.lowerBound])
+        XCTAssertTrue(updateBody.contains("if context.coordinator.shouldApplyScene(scene) {\n            nsViewController.scene = scene\n        }"),
+                      "updateNSViewController must guard scene assignment through coordinator.shouldApplyScene")
+        final class SceneToken {}
+        let coordinator = InteractiveLookAroundView.Coordinator()
+        let first = SceneToken()
+        let second = SceneToken()
+        XCTAssertTrue(coordinator.shouldApplyScene(first), "first scene must be applied")
+        XCTAssertFalse(coordinator.shouldApplyScene(first), "same scene reference must not re-assign MKLookAroundViewController.scene copy on redraw")
+        XCTAssertTrue(coordinator.shouldApplyScene(second), "a newly fetched scene must update the controller")
+        XCTAssertFalse(coordinator.shouldApplyScene(second), "subsequent redraws of the new scene must preserve camera orientation")
+    }
+}

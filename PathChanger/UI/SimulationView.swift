@@ -16,6 +16,7 @@ struct SimulationView: View {
     @Binding var longitudeInput: String
     @Binding var addressText: String
     var onPickLocation: ((LocationCoordinate, String) -> Void)?
+    var onOpenLookAround: (() -> Void)?
 
     @EnvironmentObject var appState: AppState
     @State private var position: MapCameraPosition = .region(
@@ -60,30 +61,6 @@ struct SimulationView: View {
                 // UI-008: the map controls come before the map's stops and places.
                 .accessibilitySortPriority(-1)
 
-            if lookAround.phase.isVisible {
-                GeometryReader { proxy in
-                    let topInset = LocationPanelMetrics.height + Organic.space4 + Organic.space3
-                    let trailingInset = MapOverlayLayout.inset + 36 + Organic.space3
-                    let leadingClearance: CGFloat = proxy.size.width >= 760 ? 386 : 24
-                    let maxCardWidth = max(240, proxy.size.width - leadingClearance - trailingInset)
-                    let maxCardHeight = max(160, proxy.size.height - topInset - 24)
-                    VStack {
-                        HStack {
-                            Spacer()
-                            LookAroundOverlayCard(
-                                controller: lookAround,
-                                maxCardSize: CGSize(width: maxCardWidth, height: maxCardHeight),
-                                onRefreshAtMapCenter: refreshLookAroundAtMapCenter
-                            )
-                            .padding(.top, topInset)
-                            .padding(.trailing, trailingInset)
-                            .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .topTrailing)))
-                        }
-                        Spacer()
-                    }
-                }
-            }
-
             VStack {
                 Spacer()
                 HStack(alignment: .bottom) {
@@ -100,12 +77,35 @@ struct SimulationView: View {
                 }
             }
 
-            VStack {
-                Spacer()
-                mapFooter
+            VStack { Spacer(); mapFooter }
+
+            if lookAround.phase.isVisible {
+                GeometryReader { proxy in
+                    let topInset = LocationPanelMetrics.height + Organic.space4 + Organic.space3
+                    let trailingInset = MapOverlayLayout.inset + 36 + Organic.space3
+                    let isScene = lookAround.phase.isAvailable
+                    let leadingInset = isScene ? MapOverlayLayout.inset + 4 : MapOverlayLayout.inset
+                    let maxCardWidth = max(240, proxy.size.width - leadingInset - (isScene ? MapOverlayLayout.inset : trailingInset))
+                    let maxCardHeight = max(160, proxy.size.height - topInset - 24)
+                    VStack {
+                        HStack {
+                            if !isScene { Spacer() }
+                            LookAroundOverlayCard(controller: lookAround,
+                                                  maxCardSize: CGSize(width: maxCardWidth, height: maxCardHeight),
+                                                  onRefreshAtMapCenter: refreshLookAroundAtMapCenter)
+                                .padding(.top, topInset)
+                                .padding(.leading, leadingInset)
+                                .padding(.trailing, isScene ? MapOverlayLayout.inset : trailingInset)
+                                .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
+                        }
+                        Spacer()
+                    }
+                }
+                .zIndex(10)
             }
         }
         .mapScope(mapScope)
+        .onChange(of: lookAround.phase.isAvailable) { _, available in if available { onOpenLookAround?() } }
         .onAppear {
             appState.activeMode = mode
             appState.placeNameResolver?.update(for: appState.locationPresentation.appliedCoordinate)
