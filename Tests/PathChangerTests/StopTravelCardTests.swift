@@ -96,7 +96,7 @@ final class StopTravelCardTests: XCTestCase {
         let expected: [(StopTravelCardText.Control, String, String)] = [
             (.arrival, "Getting there", "location.stops.arrival"),
             (.jumpTiming, "Jump timing", "location.stops.jumpTiming"),
-            (.hold, "Wait", "location.stops.hold"),
+            (.hold, L10n.text("route.hold.label", "Wait"), "location.stops.hold"),
             (.progression, "Go through", "location.stops.progression"),
             (.repeatMode, "Repeat", "location.stops.repeat"),
         ]
@@ -105,7 +105,7 @@ final class StopTravelCardTests: XCTestCase {
             XCTAssertEqual(control.accessibilityIdentifier, identifier)
             XCTAssertNotEqual(control.label, control.accessibilityIdentifier, "a label must never be the identifier")
         }
-        XCTAssertNotEqual(StopTravelCardText.Control.hold.label, "At each stop",
+        XCTAssertNotEqual(StopTravelCardText.Control.hold.label, L10n.Route.atEachStop,
                           "the hold slider row must not duplicate the 'At each stop' section heading directly above it")
         XCTAssertEqual(StopTravelCardText.progressIdentifier, "location.stops.progress")
     }

@@ -190,7 +190,9 @@ enum LookAroundNearbySearch {
         var firstError: Error?
         for ring in probeRings(around: center) {
             try Task.checkCancellation()
-            switch await probeRing(ring, fetch: fetch) {
+            let evaluation = await probeRing(ring, fetch: fetch)
+            try Task.checkCancellation()
+            switch evaluation {
             case .hit(let coord, let value):
                 return (coord, value)
             case .allFailed(let error), .cancelled(let error):
