@@ -701,7 +701,9 @@ final class LocationPanelBarsSourceTests: XCTestCase {
         let chrome = body(of: "private var mapChrome: some View", until: "private var locationRowPlan", in: content) ?? ""
         let panel = body(of: "private var locationPanel: some View", until: "private var locationRowMeasurements", in: content) ?? ""
         let modeBar = body(of: "modeBarPanel(iconOnly: plan.modesIconOnly)", until: ".frame(maxWidth: .infinity)", in: panel) ?? ""
-        XCTAssertFalse(modeBar.contains(".opacity(expanded ? 0 : 1)"), "modeBarPanel must remain visible when Search opens below")
+        XCTAssertFalse(modeBar.contains(".opacity(expanded"), "modeBarPanel must remain visible when Search opens below")
+        XCTAssertFalse(modeBar.contains(".disabled(expanded") || modeBar.contains(".allowsHitTesting(!expanded"),
+                       "modeBarPanel must remain interactive when Search opens below")
         XCTAssertFalse(panel.contains("LocationRowPlan.expandedSearchWidth("), "expanded Search must drop cleanly below locationPanel, never sit over modes")
         XCTAssertTrue(chrome.contains("if expanded {") && chrome.contains("searchBarPanel"), "expanded Search must render below locationPanel in mapChrome")
         let deliver = body(of: "private func deliverDeferredSearchFocus()", until: "private var searchBarPanel", in: content) ?? ""

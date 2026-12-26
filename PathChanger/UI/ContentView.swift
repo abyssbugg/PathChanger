@@ -515,8 +515,8 @@ struct ContentView: View {
         }
         .mirrorsSettingsPanel($showSettings, flag: $appState.isSettingsPanelShown)
         .onChange(of: showSettings) { _, isShown in if isShown { searchFocused = false; searchExpanded = false; searchFocusRequested = false; showSearchResults = false; searchInternalClickActive = false; searchFocusAttempt &+= 1 } }
-        .onChange(of: searchExpanded) { _, isOpen in if !isOpen { showSearchResults = false } }
-        .onChange(of: appState.isSimulating) { was, now in if !was && now { dismissSearch() } }
+        .onChange(of: searchExpanded) { _, isOpen in showSearchResults = isOpen && !searchService.searchText.isEmpty }
+        .onChange(of: appState.locationSearchDismissRequest) { _, _ in dismissSearch(clearQuery: true) }
         .onDisappear { appState.isSettingsPanelShown = false }
         .onChange(of: selectedMode) { oldMode, newMode in
             if newMode != .settings {
@@ -697,7 +697,10 @@ struct ContentView: View {
     /// Escape or losing focus closes the opened field (WIN-2 step 5); the typed text stays in the search service.
     private func collapseSearch() { searchExpanded = false }
 
-    private func dismissSearch() { searchFocusAttempt &+= 1; searchFocusRequested = false; searchInternalClickActive = false; searchFocused = false; showSearchResults = false; collapseSearch() }
+    private func dismissSearch(clearQuery: Bool = false) {
+        if clearQuery { searchService.clearSearch() }
+        searchFocusAttempt &+= 1; searchFocusRequested = false; searchInternalClickActive = false; searchFocused = false; showSearchResults = false; collapseSearch()
+    }
 
     private func beginSearchInternalClick() { searchInternalClickActive = true }
 
@@ -775,6 +778,7 @@ struct ContentView: View {
                     let change = SearchFocusPolicy.resolveFocusChange(focused: focused, wasRequested: searchFocusRequested || (!focused && searchInternalClickActive), currentEvent: NSApp.currentEvent?.type)
                     if change.shouldClearPendingRequest { searchFocusRequested = false }
                     if change.shouldRejectFocus { searchFocused = false }; if change.shouldCollapseSearch { collapseSearch() }
+                    if focused && !change.shouldRejectFocus && !searchService.searchText.isEmpty { showSearchResults = true }
                     if !focused && !searchInternalClickActive { showSearchResults = false }
                 }
             if searchService.isSearching { ProgressView().controlSize(.mini) }
@@ -799,10 +803,7 @@ struct ContentView: View {
     private var searchResults: some View {
         VStack(spacing: 1) {
             ForEach(searchService.searchResults.prefix(6)) { result in
-                Button {
-                    applyPlace(result.coordinate, name: result.name)
-                    searchService.clearSearch()
-                } label: {
+                Button { applyPlace(result.coordinate, name: result.name) } label: {
                     HStack(spacing: 9) {
                         Image(systemName: "mappin.circle")
                             .foregroundStyle(Organic.accent600)
@@ -1022,13 +1023,11 @@ struct ContentView: View {
         addressText = name
         appState.stageLocation(coordinate, for: selectedMode)
 
-        cardOpen = true; savedOpen = false; coachOpen = false; dismissSearch()
+        cardOpen = true; savedOpen = false; coachOpen = false; dismissSearch(clearQuery: true)
     }
 
     private func commitSearch() {
-        if let first = searchService.searchResults.first {
-            applyPlace(first.coordinate, name: first.name); searchService.clearSearch()
-        }
+        if let first = searchService.searchResults.first { applyPlace(first.coordinate, name: first.name) }
     }
 
     private func commitTeleport() {
@@ -1067,7 +1066,7 @@ struct ContentView: View {
             LocationFavoritesManager.shared.recordRecent(name: name, coordinate: coordinate)
             LocationFavoritesManager.shared.rememberPlace(name: name, coordinate: coordinate)
         }
-        dismissSearch(); Task { await appState.startSimulation() }
+        dismissSearch(clearQuery: true); Task { await appState.startSimulation() }
     }
 
     private func handleErrorAction(_ action: ErrorHandler.ErrorAction) {
@@ -1143,7 +1142,7 @@ extension ContentView {
         }
         let availability = appState.locationReapplyAvailability
         let enabled = availability.isAvailable
-        return AnyView(Button { dismissSearch(); Task { await appState.reapplyLocation() } } label: {
+        return AnyView(Button { dismissSearch(clearQuery: true); Task { await appState.reapplyLocation() } } label: {
             Label(L10n.text("location.reapply.title", "Reapply location"), systemImage: "arrow.clockwise")
                 .labelStyle(LocationActionLabelStyle(iconOnly: iconOnly))
                 .font(Organic.body(11.5, weight: .semibold))

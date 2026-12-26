@@ -484,8 +484,19 @@ final class InteractiveLookAroundLayoutTests: XCTestCase {
                       "ContentView must suppress premature blur-collapse across mouseDown->mouseUp inside Search chrome")
         XCTAssertTrue(content.contains("(!locationRowPlan.searchCollapsed || searchExpanded)"),
                       "searchResults must never float orphaned when collapsed search is closed")
-        XCTAssertTrue(content.contains(".onChange(of: appState.isSimulating)"),
-                      "starting simulation via menu shortcut or Joystick must also close Search")
+        XCTAssertTrue(content.contains(".onChange(of: searchExpanded) { _, isOpen in showSearchResults = isOpen && !searchService.searchText.isEmpty }"),
+                      "reopening Search with a retained query must restore search results visibility")
+        XCTAssertTrue(content.contains(".onChange(of: appState.locationSearchDismissRequest) { _, _ in dismissSearch(clearQuery: true) }"),
+                      "explicit simulation starts must dismiss Search and clear stale query without firing on background receipts")
+        XCTAssertFalse(content.contains(".onChange(of: appState.isSimulating)"),
+                       "ContentView must not infer explicit starts from isSimulating transitions")
+        let appSource = try source("PathChanger/PathChangerApp.swift")
+        XCTAssertTrue(appSource.contains("appState.requestLocationSearchDismiss()") && appSource.contains("requestLocationSearchDismiss()"),
+                      "PathChangerApp must trigger locationSearchDismissRequest from Start Simulation and joystick start")
+        let state = AppState(startBackgroundServices: false)
+        XCTAssertEqual(state.locationSearchDismissRequest, 0)
+        state.requestLocationSearchDismiss()
+        XCTAssertEqual(state.locationSearchDismissRequest, 1, "requestLocationSearchDismiss must bump token for ContentView")
         // Structural identity guard: recordsMapOverlayFrame must keep if let key inside .background so
         // toggling CollapsedSearchButton.isExpanded never destroys the Button mid-click.
         let recStart = try XCTUnwrap(design.range(of: "func recordsMapOverlayFrame(_ key: String?)"))
@@ -496,13 +507,13 @@ final class InteractiveLookAroundLayoutTests: XCTestCase {
         let applyStart = try XCTUnwrap(content.range(of: "private func applyPlace("))
         let applyEnd = try XCTUnwrap(content.range(of: "private func commitSearch()", range: applyStart.upperBound..<content.endIndex))
         let applyBody = String(content[applyStart.lowerBound..<applyEnd.lowerBound])
-        XCTAssertTrue(applyBody.contains("dismissSearch()"),
-                      "applyPlace must auto-close Search as soon as a location is applied")
+        XCTAssertTrue(applyBody.contains("dismissSearch(clearQuery: true)"),
+                      "applyPlace must auto-close Search and clear stale query as soon as a location is applied")
         let moveStart = try XCTUnwrap(content.range(of: "private func performMove()"))
         let moveEnd = try XCTUnwrap(content.range(of: "private func handleErrorAction(", range: moveStart.upperBound..<content.endIndex))
         let moveBody = String(content[moveStart.lowerBound..<moveEnd.lowerBound])
-        XCTAssertTrue(moveBody.contains("dismissSearch()"),
-                      "performMove must also close Search when a user starts or applies movement")
+        XCTAssertTrue(moveBody.contains("dismissSearch(clearQuery: true)"),
+                      "performMove must also close Search and clear stale query when starting movement")
     }
 
     @MainActor
@@ -578,7 +589,13 @@ final class InteractiveLookAroundLayoutTests: XCTestCase {
         XCTAssertEqual(downCount, 2, "removed SearchClickMonitor must not fire")
     }
 
-    func testInteractiveLookAroundCoordinatorDoesNotResetSameSceneOnRedraw() {
+    func testInteractiveLookAroundCoordinatorDoesNotResetSameSceneOnRedraw() throws {
+        let bridge = try source("PathChanger/UI/OrganicSlider.swift")
+        let updateStart = try XCTUnwrap(bridge.range(of: "func updateNSViewController("))
+        let updateEnd = try XCTUnwrap(bridge.range(of: "struct SearchClickMonitor", range: updateStart.upperBound..<bridge.endIndex))
+        let updateBody = String(bridge[updateStart.lowerBound..<updateEnd.lowerBound])
+        XCTAssertTrue(updateBody.contains("if context.coordinator.shouldApplyScene(scene) {\n            nsViewController.scene = scene\n        }"),
+                      "updateNSViewController must guard scene assignment through coordinator.shouldApplyScene")
         final class SceneToken {}
         let coordinator = InteractiveLookAroundView.Coordinator()
         let first = SceneToken()

@@ -828,7 +828,8 @@ struct LookAroundOverlayCard: View {
     }
 
     /// Edge-to-edge upper-split card dimensions: fills the offered width cleanly without
-    /// pillarboxing while keeping the lower portion of the map (and its controls) visible underneath.
+    /// pillarboxing while keeping a lower map strip visible underneath (taking priority over
+    /// overlapping trailing controls when expanded or on compact heights until dismissed).
     static func cardSize(in available: CGSize, isExpanded: Bool) -> CGSize {
         let width = max(240, available.width)
         let fraction: CGFloat = isExpanded ? 0.65 : 0.40
