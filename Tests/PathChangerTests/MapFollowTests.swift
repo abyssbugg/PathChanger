@@ -451,3 +451,224 @@ final class MapFollowStatusTests: XCTestCase {
                       "disabling centering publishes Off")
     }
 }
+
+// MARK: - 3D / 2D camera toggle, Apple Maps-style Map Modes & Look Around
+
+final class Map3DCameraToggleTests: XCTestCase {
+    private let region = MKCoordinateRegion(
+        center: CLLocationCoordinate2D(latitude: 36.3884, longitude: -86.4467),
+        span: MKCoordinateSpan(latitudeDelta: 0.02, longitudeDelta: 0.02)
+    )
+
+    func testToggling3DFromFlatCameraEntersDefault3DPitchKeepingCenterDistanceAndHeading() {
+        let flat = MapCameraState(centerCoordinate: region.center, distance: 1_800, heading: 75, pitch: 0)
+        let toggled = MapCameraState.toggled3D(from: flat, fallbackRegion: region)
+
+        XCTAssertTrue(toggled.is3DPitched)
+        XCTAssertEqual(toggled.pitch, MapCameraState.default3DPitch, accuracy: 1e-9)
+        XCTAssertEqual(toggled.distance, 1_800, accuracy: 1e-9)
+        XCTAssertEqual(toggled.heading, 75, accuracy: 1e-9)
+        XCTAssertEqual(toggled.centerCoordinate.latitude, region.center.latitude, accuracy: 1e-9)
+        XCTAssertEqual(toggled.centerCoordinate.longitude, region.center.longitude, accuracy: 1e-9)
+    }
+
+    func testToggling3DFromPitchedCameraFlattensToZeroPitchKeepingCenterDistanceAndHeading() {
+        let pitched = MapCameraState(centerCoordinate: region.center, distance: 1_800, heading: 75, pitch: 45)
+        let toggled = MapCameraState.toggled3D(from: pitched, fallbackRegion: region)
+
+        XCTAssertFalse(toggled.is3DPitched)
+        XCTAssertEqual(toggled.pitch, 0, accuracy: 1e-9)
+        XCTAssertEqual(toggled.distance, 1_800, accuracy: 1e-9)
+        XCTAssertEqual(toggled.heading, 75, accuracy: 1e-9)
+    }
+
+    func testToggling3DWithoutLastKnownCameraDerivesClampedDistanceFromRegion() {
+        let toggled = MapCameraState.toggled3D(from: nil, fallbackRegion: region)
+
+        XCTAssertTrue(toggled.is3DPitched)
+        XCTAssertEqual(toggled.pitch, MapCameraState.default3DPitch, accuracy: 1e-9)
+        XCTAssertGreaterThanOrEqual(toggled.distance, MapCameraState.minDistance)
+        XCTAssertLessThanOrEqual(toggled.distance, MapCameraState.maxDistance)
+        XCTAssertEqual(toggled.centerCoordinate.latitude, region.center.latitude, accuracy: 1e-9)
+    }
+
+    func testToggling3DGuardsNonFiniteCameraAndSpanAndUsesFiveDegreeThreshold() {
+        XCTAssertFalse(MapCameraState(centerCoordinate: region.center, distance: 1_000, heading: 0, pitch: 4.9).is3DPitched)
+        XCTAssertTrue(MapCameraState(centerCoordinate: region.center, distance: 1_000, heading: 0, pitch: 5.0).is3DPitched)
+        XCTAssertFalse(MapCameraState(centerCoordinate: region.center, distance: 1_000, heading: 0, pitch: .nan).is3DPitched)
+
+        let badCamera = MapCameraState(centerCoordinate: region.center, distance: .nan, heading: .infinity, pitch: 0)
+        let badSpanRegion = MKCoordinateRegion(
+            center: region.center,
+            span: MKCoordinateSpan(latitudeDelta: -1, longitudeDelta: .nan)
+        )
+        let sanitized = MapCameraState.toggled3D(from: badCamera, fallbackRegion: badSpanRegion)
+        XCTAssertTrue(sanitized.distance.isFinite && sanitized.distance >= MapCameraState.minDistance)
+        XCTAssertEqual(sanitized.heading, 0, accuracy: 1e-9)
+        XCTAssertEqual(sanitized.pitch, MapCameraState.default3DPitch, accuracy: 1e-9)
+    }
+}
+
+final class MapModePresetTests: XCTestCase {
+    func testActivePresetDerivesExploreDrivingAndSatelliteFromStyleAndTraffic() {
+        XCTAssertEqual(MapModePreset.active(style: .standard, showsTraffic: false), .explore)
+        XCTAssertEqual(MapModePreset.active(style: .standard, showsTraffic: true), .driving)
+        XCTAssertEqual(MapModePreset.active(style: .satellite, showsTraffic: false), .satellite)
+        XCTAssertEqual(MapModePreset.active(style: .hybrid, showsTraffic: true), .satellite)
+    }
+
+    func testApplyingPresetsMapsCleanlyAndPreservesExistingSatelliteOrHybrid() {
+        var style: MapStyleType = .standard
+        var traffic = false
+
+        MapModePreset.driving.apply(style: &style, showsTraffic: &traffic)
+        XCTAssertEqual(style, .standard)
+        XCTAssertTrue(traffic)
+
+        MapModePreset.explore.apply(style: &style, showsTraffic: &traffic)
+        XCTAssertEqual(style, .standard)
+        XCTAssertFalse(traffic)
+
+        MapModePreset.satellite.apply(style: &style, showsTraffic: &traffic)
+        XCTAssertEqual(style, .hybrid, "Switching from Standard to Satellite defaults to Hybrid with Labels")
+
+        // Clicking Satellite again while already Hybrid or Imagery preserves the chosen variant.
+        MapModePreset.satellite.apply(style: &style, showsTraffic: &traffic)
+        XCTAssertEqual(style, .hybrid)
+        style = .satellite
+        MapModePreset.satellite.apply(style: &style, showsTraffic: &traffic)
+        XCTAssertEqual(style, .satellite)
+    }
+
+    func testSatelliteLabelsToggleSwitchesHybridAndImageryWithoutClobberingStandard() {
+        var style: MapStyleType = .satellite
+        XCTAssertFalse(MapModePreset.satelliteLabelsEnabled(style: style))
+
+        MapModePreset.setSatelliteLabelsEnabled(true, style: &style)
+        XCTAssertEqual(style, .hybrid)
+        XCTAssertTrue(MapModePreset.satelliteLabelsEnabled(style: style))
+
+        MapModePreset.setSatelliteLabelsEnabled(false, style: &style)
+        XCTAssertEqual(style, .satellite)
+
+        style = .standard
+        MapModePreset.setSatelliteLabelsEnabled(false, style: &style)
+        XCTAssertEqual(style, .standard, "Satellite label helper never mutates Standard")
+    }
+}
+
+@MainActor
+final class LookAroundControllerTests: XCTestCase {
+    private actor ScriptedLookAroundFetcher: LookAroundSceneFetching {
+        private var handlers: [(LocationCoordinate) async throws -> MKLookAroundScene?] = []
+        private(set) var requestedCoordinates: [LocationCoordinate] = []
+
+        func enqueue(_ handler: @escaping (LocationCoordinate) async throws -> MKLookAroundScene?) {
+            handlers.append(handler)
+        }
+
+        func fetchScene(at coordinate: LocationCoordinate) async throws -> MKLookAroundScene? {
+            requestedCoordinates.append(coordinate)
+            guard !handlers.isEmpty else { return nil }
+            let next = handlers.removeFirst()
+            return try await next(coordinate)
+        }
+    }
+
+    private let firstPoint = LocationCoordinate(latitude: 37.7749, longitude: -122.4194)
+    private let secondPoint = LocationCoordinate(latitude: 36.3884, longitude: -86.4467)
+
+    func testTargetCoordinatePrefersAppliedThenDesiredThenRegionCenter() {
+        let center = CLLocationCoordinate2D(latitude: 51.5074, longitude: -0.1278)
+        XCTAssertEqual(
+            LookAroundController.targetCoordinate(applied: firstPoint, desired: secondPoint, regionCenter: center),
+            firstPoint
+        )
+        XCTAssertEqual(
+            LookAroundController.targetCoordinate(applied: nil, desired: secondPoint, regionCenter: center),
+            secondPoint
+        )
+        let fallback = LookAroundController.targetCoordinate(applied: nil, desired: nil, regionCenter: center)
+        XCTAssertEqual(fallback.latitude, center.latitude, accuracy: 1e-9)
+        XCTAssertEqual(fallback.longitude, center.longitude, accuracy: 1e-9)
+    }
+
+    func testUnavailableErrorStaleRequestAndDismissCancellationAreHonest() async throws {
+        let fetcher = ScriptedLookAroundFetcher()
+        let controller = LookAroundController(fetcher: fetcher)
+        XCTAssertEqual(controller.phase, .idle)
+        XCTAssertFalse(controller.phase.isVisible)
+        XCTAssertNil(controller.phase.activeCoordinate)
+
+        // Invalid coordinate resolves immediately to unavailable without calling fetcher.
+        let invalid = LocationCoordinate(latitude: 200, longitude: 0)
+        controller.requestLookAround(at: invalid)
+        XCTAssertEqual(controller.phase, .unavailable(invalid))
+        let callsAfterInvalid = await fetcher.requestedCoordinates.count
+        XCTAssertEqual(callsAfterInvalid, 0)
+
+        // Nil scene -> honest unavailable state
+        await fetcher.enqueue { _ in nil }
+        controller.requestLookAround(at: firstPoint)
+        try await waitUntil("unavailable") { controller.phase == .unavailable(self.firstPoint) }
+        XCTAssertTrue(controller.phase.isVisible)
+        XCTAssertNil(controller.phase.activeCoordinate)
+        controller.toggleExpanded()
+        XCTAssertFalse(controller.isExpanded, "cannot expand when no scene is available")
+
+        // Thrown error -> honest failed state
+        struct DummyLookupError: LocalizedError { var errorDescription: String? { "Network offline" } }
+        await fetcher.enqueue { _ in throw DummyLookupError() }
+        controller.requestLookAround(at: secondPoint)
+        try await waitUntil("failed") {
+            if case .failed(let coord, let message) = controller.phase {
+                return coord == self.secondPoint && message.contains("Network offline")
+            }
+            return false
+        }
+
+        // Rapid second request cancels/supersedes first slow request so stale completion never wins.
+        let gate = ReconnectTestGate()
+        await fetcher.enqueue { _ in
+            await gate.wait()
+            throw DummyLookupError()
+        }
+        await fetcher.enqueue { _ in nil }
+        controller.requestLookAround(at: firstPoint)
+        XCTAssertTrue(controller.phase.isLoading)
+        XCTAssertEqual(controller.phase.activeCoordinate, firstPoint)
+        controller.requestLookAround(at: secondPoint)
+        try await waitUntil("second request completes") { controller.phase == .unavailable(self.secondPoint) }
+        await gate.open()
+        for _ in 0..<10 { try? await Task.sleep(nanoseconds: 2_000_000) }
+        XCTAssertEqual(controller.phase, .unavailable(secondPoint), "stale first request must not overwrite second")
+
+        // Dismiss while a request is in flight stays idle even after the slow request resolves.
+        let dismissGate = ReconnectTestGate()
+        await fetcher.enqueue { _ in
+            await dismissGate.wait()
+            throw DummyLookupError()
+        }
+        controller.requestLookAround(at: firstPoint)
+        controller.dismiss()
+        XCTAssertEqual(controller.phase, .idle)
+        XCTAssertFalse(controller.isExpanded)
+        await dismissGate.open()
+        for _ in 0..<10 { try? await Task.sleep(nanoseconds: 2_000_000) }
+        XCTAssertEqual(controller.phase, .idle, "late completion after dismiss must stay idle")
+    }
+
+    func testSimulationMapCanvasRendersSingleLookAroundPin() throws {
+        let source = try MapLayerConfigurationTests.viewSource("PathChanger/UI/SimulationView.swift")
+        XCTAssertEqual(source.components(separatedBy: "LookAroundMapPinView()").count - 1, 1,
+                       "Look Around annotation pin must appear exactly once in SimulationMapCanvas")
+    }
+
+    private func waitUntil(_ what: String, _ condition: @MainActor () async -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(3)
+        while !(await condition()) {
+            if Date() > deadline { XCTFail("Timed out waiting for: \(what)"); return }
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+    }
+}

@@ -1,0 +1,632 @@
+//
+//  MapLookAroundAndModes.swift
+//  PathChanger
+//
+//  Apple Maps-style map controls for SimulationView:
+//  - One-tap 3D / 2D camera pitch toggle (`MapCameraState.toggled3D`)
+//  - Visual Map Modes popover (`MapModePreset`, `MapModesPopoverView`) backed honestly by
+//    the existing `@AppStorage` `MapStyleType` and `MapLayerConfiguration` keys
+//  - Native macOS 14+ street-level Look Around (`LookAroundController`, `LookAroundOverlayCard`,
+//    `LookAroundMapPinView`) via `MKLookAroundSceneRequest` and `LookAroundPreview`
+//
+
+import SwiftUI
+import MapKit
+
+// MARK: - 3D / 2D camera toggle
+
+extension MapCameraState {
+    static let default3DPitch: Double = 45
+    private static let pitchedThresholdDegrees: Double = 5
+    private static let defaultFallbackDistance: Double = 1_800
+
+    var is3DPitched: Bool {
+        pitch.isFinite && pitch >= Self.pitchedThresholdDegrees
+    }
+
+    static func toggled3D(from current: MapCameraState?, fallbackRegion: MKCoordinateRegion) -> MapCameraState {
+        let fallbackDistance = derivedDistance(from: fallbackRegion)
+        if let current {
+            let nextPitch = current.is3DPitched ? 0 : Self.default3DPitch
+            let safeDistance: Double = (current.distance.isFinite && current.distance > 0)
+                ? min(Self.maxDistance, max(Self.minDistance, current.distance))
+                : fallbackDistance
+            let safeHeading = current.heading.isFinite ? current.heading : 0
+            let safeCenter = CLLocationCoordinate2DIsValid(current.centerCoordinate)
+                ? current.centerCoordinate
+                : fallbackRegion.center
+            return MapCameraState(
+                centerCoordinate: safeCenter,
+                distance: safeDistance,
+                heading: safeHeading,
+                pitch: nextPitch
+            )
+        }
+        return MapCameraState(
+            centerCoordinate: fallbackRegion.center,
+            distance: fallbackDistance,
+            heading: 0,
+            pitch: Self.default3DPitch
+        )
+    }
+
+    private static func derivedDistance(from region: MKCoordinateRegion) -> Double {
+        let delta = region.span.latitudeDelta
+        let raw = (delta.isFinite && delta > 0) ? delta * 111_000 * 1.4 : Self.defaultFallbackDistance
+        return min(Self.maxDistance, max(Self.minDistance, raw))
+    }
+}
+
+// MARK: - Apple Maps-style Map Modes preset mapping
+
+/// Honest visual presets backed directly by public macOS 14+ MapKit styles and the existing
+/// `mapBaseStyle` / `mapShowsTraffic` / `mapShowsPlaces` preferences (no second storage key).
+enum MapModePreset: String, CaseIterable, Identifiable {
+    case explore
+    case driving
+    case satellite
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .explore: return L10n.text("map.modes.explore", "Explore")
+        case .driving: return L10n.text("map.modes.driving", "Driving")
+        case .satellite: return L10n.text("map.modes.satellite", "Satellite")
+        }
+    }
+
+    static func active(style: MapStyleType, showsTraffic: Bool) -> MapModePreset {
+        switch style {
+        case .satellite, .hybrid:
+            return .satellite
+        case .standard:
+            return showsTraffic ? .driving : .explore
+        }
+    }
+
+    func apply(style: inout MapStyleType, showsTraffic: inout Bool) {
+        switch self {
+        case .explore:
+            style = .standard
+            showsTraffic = false
+        case .driving:
+            style = .standard
+            showsTraffic = true
+        case .satellite:
+            // Preserve an existing Satellite/Hybrid selection instead of flipping Hybrid -> Imagery.
+            if style == .standard {
+                style = .hybrid
+            }
+        }
+    }
+
+    static func satelliteLabelsEnabled(style: MapStyleType) -> Bool {
+        style == .hybrid
+    }
+
+    static func setSatelliteLabelsEnabled(_ enabled: Bool, style: inout MapStyleType) {
+        guard style == .satellite || style == .hybrid else { return }
+        style = enabled ? .hybrid : .satellite
+    }
+}
+
+// MARK: - Native macOS 14+ Look Around controller
+
+protocol LookAroundSceneFetching: Sendable {
+    func fetchScene(at coordinate: LocationCoordinate) async throws -> MKLookAroundScene?
+}
+
+struct MapKitLookAroundSceneFetcher: LookAroundSceneFetching {
+    func fetchScene(at coordinate: LocationCoordinate) async throws -> MKLookAroundScene? {
+        let request = MKLookAroundSceneRequest(coordinate: coordinate.clLocationCoordinate2D)
+        return try await withTaskCancellationHandler {
+            try await request.scene
+        } onCancel: {
+            request.cancel()
+        }
+    }
+}
+
+enum LookAroundPhase: Equatable {
+    case idle
+    case loading(LocationCoordinate)
+    case available(LocationCoordinate, MKLookAroundScene)
+    case unavailable(LocationCoordinate)
+    case failed(LocationCoordinate, String)
+
+    static func == (lhs: LookAroundPhase, rhs: LookAroundPhase) -> Bool {
+        switch (lhs, rhs) {
+        case (.idle, .idle):
+            return true
+        case (.loading(let left), .loading(let right)):
+            return left == right
+        case (.available(let leftCoord, let leftScene), .available(let rightCoord, let rightScene)):
+            return leftCoord == rightCoord && ObjectIdentifier(leftScene) == ObjectIdentifier(rightScene)
+        case (.unavailable(let left), .unavailable(let right)):
+            return left == right
+        case (.failed(let leftCoord, let leftMsg), .failed(let rightCoord, let rightMsg)):
+            return leftCoord == rightCoord && leftMsg == rightMsg
+        default:
+            return false
+        }
+    }
+
+    var isVisible: Bool {
+        if case .idle = self { return false }
+        return true
+    }
+
+    var isLoading: Bool {
+        if case .loading = self { return true }
+        return false
+    }
+
+    var activeCoordinate: LocationCoordinate? {
+        switch self {
+        case .loading(let coord), .available(let coord, _):
+            return coord
+        case .idle, .unavailable, .failed:
+            return nil
+        }
+    }
+}
+
+@MainActor
+final class LookAroundController: ObservableObject {
+    @Published private(set) var phase: LookAroundPhase = .idle
+    @Published private(set) var isExpanded: Bool = false
+
+    private let fetcher: any LookAroundSceneFetching
+    private var requestTask: Task<Void, Never>?
+    private var requestGeneration: UInt64 = 0
+
+    init(fetcher: any LookAroundSceneFetching = MapKitLookAroundSceneFetcher()) {
+        self.fetcher = fetcher
+    }
+
+    deinit {
+        requestTask?.cancel()
+    }
+
+    static func targetCoordinate(
+        applied: LocationCoordinate?,
+        desired: LocationCoordinate?,
+        regionCenter: CLLocationCoordinate2D
+    ) -> LocationCoordinate {
+        applied ?? desired ?? LocationCoordinate(latitude: regionCenter.latitude, longitude: regionCenter.longitude)
+    }
+
+    func requestLookAround(at coordinate: LocationCoordinate) {
+        requestTask?.cancel()
+        requestGeneration &+= 1
+        let generation = requestGeneration
+        guard coordinate.isValid else {
+            isExpanded = false
+            phase = .unavailable(coordinate)
+            return
+        }
+        phase = .loading(coordinate)
+        let fetcher = self.fetcher
+        requestTask = Task { [weak self] in
+            defer {
+                if let self, self.requestGeneration == generation {
+                    self.requestTask = nil
+                }
+            }
+            do {
+                let scene = try await fetcher.fetchScene(at: coordinate)
+                guard let self, !Task.isCancelled, self.requestGeneration == generation else { return }
+                if let scene {
+                    self.phase = .available(coordinate, scene)
+                } else {
+                    self.isExpanded = false
+                    self.phase = .unavailable(coordinate)
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard let self, !Task.isCancelled, self.requestGeneration == generation else { return }
+                self.isExpanded = false
+                self.phase = .failed(coordinate, error.localizedDescription)
+            }
+        }
+    }
+
+    func toggleExpanded() {
+        guard case .available = phase else {
+            isExpanded = false
+            return
+        }
+        isExpanded.toggle()
+    }
+
+    func dismiss() {
+        requestGeneration &+= 1
+        requestTask?.cancel()
+        requestTask = nil
+        isExpanded = false
+        phase = .idle
+    }
+}
+
+// MARK: - Map Modes popover UI (Screenshot 2)
+
+struct MapModesPopoverView: View {
+    @Binding var mapStyle: MapStyleType
+    @Binding var mapElevation3D: Bool
+    @Binding var mapShowsTraffic: Bool
+    @Binding var mapShowsPlaces: Bool
+    @Binding var isKeepingCentered: Bool
+    let onClose: () -> Void
+
+    private var activePreset: MapModePreset {
+        MapModePreset.active(style: mapStyle, showsTraffic: mapShowsTraffic)
+    }
+
+    private var satelliteLabelsBinding: Binding<Bool> {
+        Binding(
+            get: { MapModePreset.satelliteLabelsEnabled(style: mapStyle) },
+            set: { enabled in
+                var style = mapStyle
+                MapModePreset.setSatelliteLabelsEnabled(enabled, style: &style)
+                mapStyle = style
+            }
+        )
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text(L10n.text("map.modes.title", "Map Modes"))
+                    .font(Organic.body(14, weight: .bold))
+                    .foregroundStyle(Organic.neutral800)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(Organic.neutral700)
+                        .frame(width: 24, height: 24)
+                        .background(Organic.neutral200)
+                        .clipShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .help(L10n.Action.close)
+                .accessibilityLabel(L10n.Action.close)
+            }
+
+            HStack(spacing: 10) {
+                ForEach(MapModePreset.allCases) { preset in
+                    presetCard(preset)
+                }
+            }
+
+            VStack(spacing: 0) {
+                if activePreset == .satellite {
+                    toggleRow(
+                        title: L10n.text("map.modes.labels", "Labels"),
+                        subtitle: nil,
+                        isOn: satelliteLabelsBinding,
+                        disabled: false
+                    )
+                    Divider().overlay(Organic.neutral300)
+                }
+                toggleRow(
+                    title: L10n.text("map.modes.traffic", "Traffic"),
+                    subtitle: MapLayerConfiguration.supportsTraffic(mapStyle)
+                        ? nil
+                        : L10n.text("map.modes.trafficRequiresLabels", "Enable Labels to show traffic on Satellite"),
+                    isOn: $mapShowsTraffic,
+                    disabled: !MapLayerConfiguration.supportsTraffic(mapStyle)
+                )
+                Divider().overlay(Organic.neutral300)
+                toggleRow(
+                    title: L10n.text("map.modes.places", "Places"),
+                    subtitle: MapLayerConfiguration.supportsPlaces(mapStyle)
+                        ? nil
+                        : L10n.text("map.modes.placesRequiresLabels", "Enable Labels to show places on Satellite"),
+                    isOn: $mapShowsPlaces,
+                    disabled: !MapLayerConfiguration.supportsPlaces(mapStyle)
+                )
+                Divider().overlay(Organic.neutral300)
+                toggleRow(
+                    title: L10n.text("map.modes.terrain3D", "3D Terrain"),
+                    subtitle: nil,
+                    isOn: $mapElevation3D,
+                    disabled: false
+                )
+                Divider().overlay(Organic.neutral300)
+                toggleRow(
+                    title: L10n.text("map.modes.keepCentered", "Keep the point centered"),
+                    subtitle: nil,
+                    isOn: $isKeepingCentered,
+                    disabled: false
+                )
+            }
+            .background(Organic.neutral100)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(Organic.neutral300, lineWidth: 1)
+            )
+
+            Text(L10n.text("map.modes.footnote", "Apple MapKit on macOS provides Explore, Driving traffic, and Satellite layers."))
+                .font(Organic.body(10.5))
+                .foregroundStyle(Organic.neutral700)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(14)
+        .frame(width: 288)
+        .background(Organic.bg)
+    }
+
+    private func presetCard(_ preset: MapModePreset) -> some View {
+        let selected = activePreset == preset
+        return Button {
+            var style = mapStyle
+            var traffic = mapShowsTraffic
+            preset.apply(style: &style, showsTraffic: &traffic)
+            mapStyle = style
+            mapShowsTraffic = traffic
+        } label: {
+            VStack(spacing: 6) {
+                MapModeThumbnail(preset: preset)
+                    .frame(width: 78, height: 64)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(selected ? Organic.accent600 : Organic.neutral300, lineWidth: selected ? 2.5 : 1)
+                    )
+                Text(preset.title)
+                    .font(Organic.body(11.5, weight: selected ? .semibold : .medium))
+                    .foregroundStyle(selected ? Organic.accent700 : Organic.neutral800)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("map.mode.\(preset.rawValue)")
+    }
+
+    private func toggleRow(
+        title: String,
+        subtitle: String?,
+        isOn: Binding<Bool>,
+        disabled: Bool
+    ) -> some View {
+        HStack(alignment: .center, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(Organic.body(12.5, weight: .medium))
+                    .foregroundStyle(Organic.neutral800)
+                if let subtitle {
+                    Text(subtitle)
+                        .font(Organic.body(10))
+                        .foregroundStyle(Organic.neutral700)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 4)
+            Toggle("", isOn: isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .disabled(disabled)
+                .accessibilityLabel(title)
+                .accessibilityHint(subtitle ?? "")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+    }
+}
+
+private struct MapModeThumbnail: View {
+    let preset: MapModePreset
+
+    var body: some View {
+        ZStack {
+            switch preset {
+            case .explore:
+                Color(red: 0.23, green: 0.28, blue: 0.34)
+                Canvas { context, size in
+                    let park = Path(roundedRect: CGRect(x: 6, y: 8, width: 22, height: 22), cornerRadius: 4)
+                    context.fill(park, with: .color(Color(red: 0.24, green: 0.45, blue: 0.36)))
+                    var road = Path()
+                    road.move(to: CGPoint(x: 0, y: size.height * 0.72))
+                    road.addLine(to: CGPoint(x: size.width, y: size.height * 0.26))
+                    context.stroke(road, with: .color(Color(red: 0.14, green: 0.17, blue: 0.22)), lineWidth: 7)
+                    var side = Path()
+                    side.move(to: CGPoint(x: size.width * 0.42, y: 0))
+                    side.addLine(to: CGPoint(x: size.width * 0.68, y: size.height))
+                    context.stroke(side, with: .color(Color(red: 0.38, green: 0.45, blue: 0.54)), lineWidth: 4)
+                }
+            case .driving:
+                Color(red: 0.22, green: 0.26, blue: 0.32)
+                Canvas { context, size in
+                    var highway = Path()
+                    highway.move(to: CGPoint(x: size.width * 0.14, y: size.height))
+                    highway.addLine(to: CGPoint(x: size.width * 0.78, y: 0))
+                    context.stroke(highway, with: .color(Color(red: 0.85, green: 0.22, blue: 0.24)), lineWidth: 7)
+                    var fastLane = Path()
+                    fastLane.move(to: CGPoint(x: size.width * 0.52, y: size.height))
+                    fastLane.addLine(to: CGPoint(x: size.width * 0.96, y: size.height * 0.38))
+                    context.stroke(fastLane, with: .color(Color(red: 0.94, green: 0.74, blue: 0.20)), lineWidth: 5)
+                }
+            case .satellite:
+                LinearGradient(
+                    colors: [Color(red: 0.20, green: 0.31, blue: 0.19), Color(red: 0.34, green: 0.41, blue: 0.27)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                Canvas { context, size in
+                    var road = Path()
+                    road.move(to: CGPoint(x: 0, y: size.height * 0.25))
+                    road.addLine(to: CGPoint(x: size.width, y: size.height * 0.78))
+                    context.stroke(road, with: .color(Color(red: 0.68, green: 0.69, blue: 0.65)), lineWidth: 6)
+                    let block = Path(roundedRect: CGRect(x: 42, y: 12, width: 18, height: 12), cornerRadius: 2)
+                    context.fill(block, with: .color(Color(red: 0.76, green: 0.74, blue: 0.69)))
+                }
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+// MARK: - Look Around floating preview card & map pin (Screenshot 3)
+
+struct LookAroundOverlayCard: View {
+    @ObservedObject var controller: LookAroundController
+    var maxCardSize: CGSize = CGSize(width: 540, height: 340)
+
+    var body: some View {
+        switch controller.phase {
+        case .idle:
+            EmptyView()
+        case .loading:
+            statusPill(
+                text: L10n.text("map.lookAround.loading", "Loading Look Around…"),
+                showsSpinner: true
+            )
+        case .unavailable:
+            statusPill(
+                text: L10n.text("map.lookAround.unavailable", "Look Around isn't available here"),
+                showsSpinner: false
+            )
+        case .failed(_, let message):
+            statusPill(
+                text: message.isEmpty
+                    ? L10n.text("map.lookAround.unavailable", "Look Around isn't available here")
+                    : message,
+                showsSpinner: false
+            )
+        case .available(_, let scene):
+            availableCard(scene: scene)
+        }
+    }
+
+    private func availableCard(scene: MKLookAroundScene) -> some View {
+        let desiredWidth: CGFloat = controller.isExpanded ? 540 : 340
+        let desiredHeight: CGFloat = controller.isExpanded ? 340 : 216
+        let width = max(240, min(desiredWidth, maxCardSize.width))
+        let height = max(160, min(desiredHeight, maxCardSize.height))
+        return ZStack(alignment: .top) {
+            LookAroundPreview(
+                initialScene: scene,
+                allowsNavigation: true,
+                showsRoadLabels: true,
+                pointsOfInterest: .all,
+                badgePosition: .bottomTrailing
+            )
+            .id(ObjectIdentifier(scene))
+            .frame(width: width, height: height)
+
+            HStack {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        controller.toggleExpanded()
+                    }
+                } label: {
+                    Image(systemName: controller.isExpanded
+                          ? "arrow.down.right.and.arrow.up.left"
+                          : "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Organic.neutral800)
+                        .frame(width: 30, height: 30)
+                        .background(Organic.neutral100.opacity(0.9))
+                        .clipShape(Circle())
+                        .overlay(Circle().stroke(Organic.neutral300, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .help(controller.isExpanded
+                      ? L10n.text("map.lookAround.collapse", "Collapse Look Around")
+                      : L10n.text("map.lookAround.expand", "Expand Look Around"))
+                .accessibilityLabel(controller.isExpanded
+                                    ? L10n.text("map.lookAround.collapse", "Collapse Look Around")
+                                    : L10n.text("map.lookAround.expand", "Expand Look Around"))
+                .accessibilityIdentifier("map.lookAround.expand")
+
+                Spacer()
+
+                Button {
+                    controller.dismiss()
+                } label: {
+                    Text(L10n.text("map.lookAround.done", "Done"))
+                        .font(Organic.body(12, weight: .semibold))
+                        .foregroundStyle(Organic.neutral800)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Organic.neutral100.opacity(0.9))
+                        .clipShape(Capsule())
+                        .overlay(Capsule().stroke(Organic.neutral300, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("map.lookAround.done")
+            }
+            .padding(10)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(Organic.neutral300, lineWidth: 1)
+        )
+        .shadow(color: Organic.shadow.opacity(0.24), radius: 14, y: 6)
+        .onExitCommand { controller.dismiss() }
+        .accessibilityIdentifier("map.lookAround.card")
+    }
+
+    private func statusPill(text: String, showsSpinner: Bool) -> some View {
+        HStack(spacing: 8) {
+            if showsSpinner {
+                ProgressView()
+                    .controlSize(.small)
+            } else {
+                Image(systemName: "binoculars.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Organic.neutral700)
+                    .accessibilityHidden(true)
+            }
+            Text(text)
+                .font(Organic.body(12, weight: .medium))
+                .foregroundStyle(Organic.neutral800)
+                .lineLimit(2)
+            Button {
+                controller.dismiss()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(Organic.neutral700)
+                    .frame(width: 20, height: 20)
+                    .background(Organic.neutral200)
+                    .clipShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .help(L10n.Action.close)
+            .accessibilityLabel(L10n.Action.close)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Organic.neutral100.opacity(0.95))
+        .clipShape(Capsule())
+        .overlay(Capsule().stroke(Organic.neutral300, lineWidth: 1))
+        .shadow(color: Organic.shadow.opacity(0.14), radius: 8, y: 3)
+        .accessibilityIdentifier("map.lookAround.status")
+    }
+}
+
+struct LookAroundMapPinView: View {
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(Organic.accent600)
+                .frame(width: 30, height: 30)
+                .overlay(Circle().stroke(Organic.neutral100, lineWidth: 2.5))
+                .shadow(color: Organic.shadow.opacity(0.25), radius: 5, y: 2)
+            Image(systemName: "binoculars.fill")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Organic.neutral100)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(L10n.text("map.lookAround.pin", "Look Around location"))
+    }
+}

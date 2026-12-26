@@ -258,9 +258,13 @@ final class DesignSystemContrastTests: XCTestCase {
     static let organicFiles = [
         "ContentView", "ModeContextCard", "OrganicChrome", "OrganicSettingsSheet", "SavedPlacesCard",
         "OrganicSlider", "JoystickControlView", "JoystickReadout", "StopTravelCardText", "SimulationView",
-        "DesignSystem", "SettingsPanelSections"
+        "MapLookAroundAndModes", "DesignSystem", "SettingsPanelSections"
     ].map { "PathChanger/UI/\($0).swift" }
-    private static let mapOverlayFiles: Set<String> = ["PathChanger/UI/SimulationView.swift", "PathChanger/UI/JoystickControlView.swift"]
+    private static let mapOverlayFiles: Set<String> = [
+        "PathChanger/UI/SimulationView.swift",
+        "PathChanger/UI/JoystickControlView.swift",
+        "PathChanger/UI/MapLookAroundAndModes.swift"
+    ]
     private static let cardSurfaces = ["bg", "surface", "neutral100", "neutral200"]
     private static let inkTokens: Set<String> = Set(
         ["text", "danger"] + (4...9).flatMap { ["neutral\($0)00", "accent\($0)00", "sage\($0)00"] }

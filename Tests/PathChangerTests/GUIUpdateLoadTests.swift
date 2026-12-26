@@ -666,11 +666,13 @@ final class SimulationMapCanvasEqualityTests: XCTestCase {
         routeStops: [LocationCoordinate] = [LocationCoordinate(latitude: 35.1, longitude: 139.1)],
         mapStyle: MapStyleType = .standard,
         mapLayer: MapLayerConfiguration = .default,
+        lookAroundCoordinate: LocationCoordinate? = nil,
         cameraPosition: MapCameraPosition = .automatic
     ) -> SimulationMapCanvas {
         SimulationMapCanvas(
             marker: marker, mode: mode, legs: legs, trailSegments: trailSegments, routeStops: routeStops,
             mapStyle: mapStyle, mapLayer: mapLayer, mapScope: Self.mapScope,
+            lookAroundCoordinate: lookAroundCoordinate,
             cameraPosition: cameraPosition, position: .constant(cameraPosition),
             onCameraChangeEnd: { _, _ in }, onTap: { _ in }, onRemoveStop: { _ in }
         )
@@ -699,6 +701,7 @@ final class SimulationMapCanvasEqualityTests: XCTestCase {
             ("stops", canvas(routeStops: [moved])),
             ("map style", canvas(mapStyle: .satellite)),
             ("map layer", canvas(mapLayer: MapLayerConfiguration(elevation3D: true, showsTraffic: true, showsPlaces: false))),
+            ("look around pin", canvas(lookAroundCoordinate: moved)),
             ("camera position", canvas(cameraPosition: .region(MKCoordinateRegion(
                 center: moved.clLocationCoordinate2D,
                 span: MKCoordinateSpan(latitudeDelta: 0.05, longitudeDelta: 0.05))))),
