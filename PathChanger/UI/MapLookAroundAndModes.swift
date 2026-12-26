@@ -180,10 +180,28 @@ enum LookAroundNearbySearch {
         }
     }
 
-    /// Runs bounded expanding-ring probes using a generic async lookup (so tests can exercise
-    /// immediate ring-hit short-circuit & sibling cancellation, error propagation, and
-    /// cancellation without needing a live `MKLookAroundScene`).
+    /// Runs bounded expanding-ring probes under a single overall deadline (so exact + all rings
+    /// can never stall past `overallTimeoutSeconds`), using a generic async lookup for testability.
     static func resolve<Value: Sendable>(
+        around center: LocationCoordinate,
+        overallTimeoutSeconds: TimeInterval = 12,
+        fetch: @escaping @Sendable (LocationCoordinate) async throws -> Value?
+    ) async throws -> (LocationCoordinate, Value)? {
+        guard let nanos = LookAroundCancellableBridge.timeoutNanoseconds(for: overallTimeoutSeconds) else {
+            return try await resolveUnbounded(around: center, fetch: fetch)
+        }
+        return try await withThrowingTaskGroup(of: (LocationCoordinate, Value)?.self) { group in
+            group.addTask { try await resolveUnbounded(around: center, fetch: fetch) }
+            group.addTask {
+                try await Task.sleep(nanoseconds: nanos)
+                throw LookAroundLookupTimeoutError()
+            }
+            defer { group.cancelAll() }
+            return try await group.next() ?? nil
+        }
+    }
+
+    private static func resolveUnbounded<Value: Sendable>(
         around center: LocationCoordinate,
         fetch: @escaping @Sendable (LocationCoordinate) async throws -> Value?
     ) async throws -> (LocationCoordinate, Value)? {
@@ -295,13 +313,14 @@ enum LookAroundCancellableBridge {
 
     private static let maxTimeoutSeconds: TimeInterval = 86_400
 
-    private static func timeoutNanoseconds(for timeoutSeconds: TimeInterval) -> UInt64? {
+    static func timeoutNanoseconds(for timeoutSeconds: TimeInterval) -> UInt64? {
         guard timeoutSeconds.isFinite && timeoutSeconds > 0 else { return nil }
         return UInt64(max(1, (min(timeoutSeconds, maxTimeoutSeconds) * 1_000_000_000).rounded()))
     }
 
     static func run<Value: Sendable>(
         timeoutSeconds: TimeInterval = 10,
+        onTimeoutCancelled: (@Sendable () -> Void)? = nil,
         start: @escaping (@escaping @Sendable (Result<Value?, Error>) -> Void) -> Void,
         onCancel: @escaping @Sendable () -> Void
     ) async throws -> Value? {
@@ -331,7 +350,10 @@ enum LookAroundCancellableBridge {
                 if let timerNanos {
                     let timer = Task {
                         try? await Task.sleep(nanoseconds: timerNanos)
-                        guard !Task.isCancelled else { return }
+                        if Task.isCancelled {
+                            onTimeoutCancelled?()
+                            return
+                        }
                         complete(.failure(LookAroundLookupTimeoutError()), invokeCancel: true)
                     }
                     let alreadyDone: Bool = state.withLock { slot in

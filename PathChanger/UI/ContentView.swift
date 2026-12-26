@@ -714,6 +714,7 @@ struct ContentView: View {
     private func deliverDeferredSearchFocus() {
         searchFocusAttempt &+= 1; let attempt = searchFocusAttempt
         DispatchQueue.main.async {
+            guard searchFocusAttempt == attempt else { return }
             let step = SearchFocusPolicy.resolveDeferredFocusAttempt(showSettings: showSettings, isSettingsPanelShown: appState.isSettingsPanelShown, isSearchFocused: searchFocused)
             if step.shouldClearPendingRequest { searchFocusRequested = false }; if step.shouldCollapseSearch { collapseSearch() }
             if step.shouldFocus { searchFocusRequested = true; searchFocused = true; DispatchQueue.main.async { if searchFocusAttempt == attempt { searchFocusRequested = false } } }
@@ -766,7 +767,7 @@ struct ContentView: View {
                 }
             if searchService.isSearching { ProgressView().controlSize(.mini) }
             if locationRowPlan.searchCollapsed && searchExpanded {
-                Button { searchFocusRequested = false; searchFocused = false; showSearchResults = false; collapseSearch() } label: {
+                Button { searchFocusAttempt &+= 1; searchFocusRequested = false; searchFocused = false; showSearchResults = false; collapseSearch() } label: {
                     Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).foregroundStyle(Organic.neutral600).frame(width: 24, height: 24).background(Circle().fill(Organic.neutral200))
                 }.buttonStyle(.plain).help(L10n.Action.close).accessibilityLabel(L10n.Action.close)
             }

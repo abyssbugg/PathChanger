@@ -898,20 +898,42 @@ final class LookAroundControllerTests: XCTestCase {
             try await waitUntil("timeout cancels underlying request") { await timeoutTracker.cancelCount == 1 }
         }
 
-        // 4. Normal completion (value, nil, error) cancels timeout cleanly and never invokes onCancel;
+        // 4. Normal completion (value, nil, error) cancels timeout task cleanly and never invokes onCancel;
         //    non-finite timeoutSeconds (.infinity) is guarded without trapping.
+        struct BridgeError: Error {}
         let normalCancel = CancelTracker()
+        let timersCancelled = OSAllocatedUnfairLock(initialState: 0)
         let resultValue: String? = try await LookAroundCancellableBridge.run(timeoutSeconds: .infinity) { finish in
             finish(.success("ok"))
         } onCancel: { Task { await normalCancel.recordCancel() } }
         XCTAssertEqual(resultValue, "ok")
-        let emptyValue: String? = try await LookAroundCancellableBridge.run(timeoutSeconds: 0.05) { finish in
-            finish(.success(nil))
-        } onCancel: { Task { await normalCancel.recordCancel() } }
+        let emptyValue: String? = try await LookAroundCancellableBridge.run(timeoutSeconds: 10, onTimeoutCancelled: {
+            timersCancelled.withLock { $0 += 1 }
+        }) { finish in finish(.success(nil)) } onCancel: { Task { await normalCancel.recordCancel() } }
         XCTAssertNil(emptyValue)
-        try await Task.sleep(nanoseconds: 80_000_000)
+        do {
+            let _: String? = try await LookAroundCancellableBridge.run(timeoutSeconds: 10, onTimeoutCancelled: {
+                timersCancelled.withLock { $0 += 1 }
+            }) { finish in finish(.failure(BridgeError())) } onCancel: { Task { await normalCancel.recordCancel() } }
+            XCTFail("error completion must propagate")
+        } catch is BridgeError {}
+        try await waitUntil("both timeout tasks cancelled") { timersCancelled.withLock { $0 == 2 } }
         let normalCancelCount = await normalCancel.cancelCount
         XCTAssertEqual(normalCancelCount, 0, "normal completion must cancel timeout and never call onCancel")
+
+        // 4b. Overall deadline bounds exact + rings together instead of stacking timeouts across rings.
+        let overallStart = Date()
+        do {
+            let _: (LocationCoordinate, String)? = try await LookAroundNearbySearch.resolve(
+                around: center, overallTimeoutSeconds: 0.08
+            ) { coord in
+                if coord == center { return nil }
+                return try await LookAroundCancellableBridge.run(timeoutSeconds: 10) { _ in } onCancel: {}
+            }
+            XCTFail("overall deadline must throw timeout")
+        } catch is LookAroundLookupTimeoutError {
+            XCTAssertLessThan(Date().timeIntervalSince(overallStart), 1.0)
+        }
 
         // 5. Deterministically pre-cancelled task never calls start or onCancel.
         let preGate = ReconnectTestGate()

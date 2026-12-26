@@ -266,6 +266,21 @@ final class PersistentScrollCueTests: XCTestCase {
         }
         XCTAssertEqual(MapOverlayFrames.locationRow?.plan.searchCollapsed, true, "harness: 800x560 starts collapsed")
         XCTAssertEqual(try XCTUnwrap(MapOverlayFrames.settled["locationBar.search"]?.width), LocationPanelMetrics.collapsedSearchWidth, accuracy: 1.0)
+        // Verify mounted ContentView actually renders compactIconModes narrower than normal icon-only modes
+        // and that its measured width clears both section gaps even under a tight 470 pt status bar at 800 px.
+        let measured = try XCTUnwrap(MapOverlayFrames.locationRow?.widths)
+        XCTAssertGreaterThan(measured.modesCompactIconOnly, 0)
+        XCTAssertLessThan(measured.modesCompactIconOnly, measured.modesIconOnly - 20)
+        let tightPlan = LocationRowPlan.make(rowWidth: size.width - 32,
+                                             widths: LocationRowPlan.Widths(modesLabelled: measured.modesLabelled,
+                                                                            modesIconOnly: measured.modesIconOnly,
+                                                                            modesCompactIconOnly: measured.modesCompactIconOnly,
+                                                                            status: [680, 660, 620, 550, 470]),
+                                             searchFocused: false)
+        XCTAssertTrue(tightPlan.compactIconModes)
+        let compactMinX = (size.width - 32 - measured.modesCompactIconOnly) / 2 + tightPlan.modesOffset
+        XCTAssertGreaterThanOrEqual(compactMinX - tightPlan.searchWidth, LocationPanelMetrics.sectionGap - 0.5)
+        XCTAssertGreaterThanOrEqual((size.width - 32 - 470) - (compactMinX + measured.modesCompactIconOnly), LocationPanelMetrics.sectionGap - 0.5)
         state.requestLocationSearchFocus()
         await TestAppWindow.settle(window, root, size: size) {
             MapOverlayFrames.locationRow?.searchFocused == true
@@ -678,35 +693,19 @@ final class LocationPanelBarsSourceTests: XCTestCase {
         XCTAssertTrue(problems.isEmpty, problems.joined(separator: "\n"))
     }
 
-    /// Expanding collapsed Search on narrow windows must hide the mode bar instead of drawing Search
-    /// over 4 modes while leaving Joystick sticking out, and must fill cleanly up to `sectionGap`
-    /// before Status; tight 800 px rows with Reapply + long status must also avoid overlap.
     func testExpandedCollapsedSearchHidesModesAndTightNarrowRowNeverOverlaps() throws {
         let content = try source("PathChanger/UI/ContentView.swift")
         let panel = body(of: "private var locationPanel: some View", until: "private var locationRowMeasurements", in: content) ?? ""
-        XCTAssertTrue(panel.contains(".opacity(expanded ? 0 : 1)") && panel.contains(".allowsHitTesting(!expanded)"),
-                      "expanded collapsed Search must hide and disable hit-testing on modeBarPanel so Search never overlaps the 5 modes")
-        XCTAssertTrue(panel.contains("LocationRowPlan.expandedSearchWidth("),
-                      "expanded Search width must come from LocationRowPlan.expandedSearchWidth")
-
-        // Expanded Search width fills the leading room up to sectionGap before Status, capped at searchMaxWidth.
+        let modeBar = body(of: "modeBarPanel(iconOnly: plan.modesIconOnly)", until: "if expanded {", in: panel) ?? ""
+        for modifier in [".opacity(expanded ? 0 : 1)", ".allowsHitTesting(!expanded)", ".disabled(expanded)", ".accessibilityHidden(expanded)"] {
+            XCTAssertTrue(modeBar.contains(modifier), "modeBarPanel must apply \(modifier) while Search is expanded")
+        }
+        XCTAssertTrue(panel.contains("LocationRowPlan.expandedSearchWidth("))
+        let deliver = body(of: "private func deliverDeferredSearchFocus()", until: "private var searchBarPanel", in: content) ?? ""
+        XCTAssertTrue(deliver.contains("guard searchFocusAttempt == attempt else { return }"), "stale deferred focus must abort after close")
         XCTAssertEqual(LocationRowPlan.expandedSearchWidth(rowWidth: 768, statusWidth: 420), 338, accuracy: 0.5)
-        XCTAssertEqual(LocationRowPlan.expandedSearchWidth(rowWidth: 920, statusWidth: 420),
-                       LocationPanelMetrics.searchMaxWidth, accuracy: 0.5)
-        XCTAssertEqual(LocationRowPlan.expandedSearchWidth(rowWidth: 450, statusWidth: 420),
-                       LocationPanelMetrics.collapsedSearchWidth, accuracy: 0.5)
-
-        // Tight 800 px row with Reapply + Reconnecting (status 470 pt > normal 440 pt budget):
-        // compactIconModes drops the 5-mode bar from 240 pt to 200 pt so all 3 sections still clear sectionGap.
-        let tight = LocationRowPlan.Widths(modesLabelled: 460, modesIconOnly: 240, modesCompactIconOnly: 200,
-                                           status: [680, 660, 620, 550, 470])
-        let plan = LocationRowPlan.make(rowWidth: 768, widths: tight, searchFocused: false)
-        XCTAssertTrue(plan.searchCollapsed)
-        XCTAssertTrue(plan.modesIconOnly)
-        XCTAssertTrue(plan.compactIconModes, "800 px row with 470 pt status must engage compactIconModes to avoid overlap")
-        let modesMinX = (768 - tight.modesCompactIconOnly) / 2 + plan.modesOffset
-        XCTAssertGreaterThanOrEqual(modesMinX - plan.searchWidth, LocationPanelMetrics.sectionGap - 0.5)
-        XCTAssertGreaterThanOrEqual((768 - 470) - (modesMinX + tight.modesCompactIconOnly), LocationPanelMetrics.sectionGap - 0.5)
+        XCTAssertEqual(LocationRowPlan.expandedSearchWidth(rowWidth: 920, statusWidth: 420), LocationPanelMetrics.searchMaxWidth, accuracy: 0.5)
+        XCTAssertEqual(LocationRowPlan.expandedSearchWidth(rowWidth: 450, statusWidth: 420), LocationPanelMetrics.collapsedSearchWidth, accuracy: 0.5)
     }
 }
 

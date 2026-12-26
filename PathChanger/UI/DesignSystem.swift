@@ -41,10 +41,8 @@ enum WindowLayout {
 }
 
 /// UI-005: where overlays sit on the map. One inset separates every overlay from the
-/// map's edges and from its neighbours. Measured on 598ac22 (1180×760 and 1800×1100,
-/// Light and Dark alike): MapKit drew its pitch control on top of the zoom buttons, the
-/// panel handle sat at x = 0 under an open card, and the joystick dial and a tall card
-/// covered MapKit's Apple Maps logo and Legal link.
+/// map's edges and from its neighbours — except the resting panel handle, which sits
+/// flush at the leading edge (`panelHandleRestingLeading = 0`) as a side drawer tab.
 enum MapOverlayLayout {
     /// Gap between a map overlay and the map's edge or a neighbouring overlay.
     static let inset: CGFloat = Organic.space4
