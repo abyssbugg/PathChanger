@@ -759,3 +759,221 @@ final class RemotePairingRecordStoreFolderTests: XCTestCase {
                        fileManager.home.appendingPathComponent(".pymobiledevice3").standardizedFileURL.path)
     }
 }
+
+// MARK: - Fast initial device discovery (adaptive polling + Wi-Fi Bonjour advert wake)
+
+@MainActor
+final class FastDeviceDiscoveryTests: XCTestCase {
+    private let udid = "00008130-0011223344556677"
+
+    private func makeManager(
+        sleeper: ControlledReconnectSleeper,
+        browser: FakeRemotePairingAdvertBrowser? = nil,
+        clock: ReconnectTestClock? = nil,
+        mode: DeviceManager.ConnectionMode = .wifi,
+        usbmuxJSON: @escaping @Sendable () -> String
+    ) -> DeviceManager {
+        let testClock = clock ?? ReconnectTestClock()
+        let suiteName = "com.pathchanger.tests.fastdiscovery"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        let manager = DeviceManager(
+            startBackgroundServices: false,
+            settings: defaults,
+            autoRefreshSleeper: sleeper,
+            discoveryAdvertBrowser: browser,
+            discoveryNow: { testClock.now }
+        )
+        manager.connectionMode = mode
+        manager.subprocessRunner = { _, arguments, _ in
+            if arguments.contains("usbmux") {
+                return BoundedSeparatedProcessResult(termination: .exited(0), stdout: usbmuxJSON(), stderr: "")
+            }
+            return BoundedSeparatedProcessResult(termination: .exited(0), stdout: "[]", stderr: "")
+        }
+        addTeardownBlock { @MainActor in
+            manager.stopAutoRefresh()
+            defaults.removePersistentDomain(forName: suiteName)
+        }
+        return manager
+    }
+
+    private func networkUsbmuxJSON(for udid: String) -> String {
+        #"[{"Identifier":"\#(udid)","ConnectionType":"Network","ProductType":"iPhone17,1","DeviceName":"Owner iPhone"}]"#
+    }
+
+    func testRefreshPolicyUsesFastIntervalWithoutLiveDeviceAndSteadyIntervalWhenLive() {
+        XCTAssertEqual(DeviceDiscoveryRefreshPolicy.interval(hasLiveReachableDevice: false), 10)
+        XCTAssertEqual(DeviceDiscoveryRefreshPolicy.interval(hasLiveReachableDevice: true), 120)
+    }
+
+    func testDiscoveryAdvertWakeLimiterRateLimitsPlainAdvertsAndAdmitsOneReplacement() {
+        let start = Date(timeIntervalSinceReferenceDate: 8_000_000)
+        var limiter = DiscoveryAdvertWakeLimiter()
+        let window = DiscoveryAdvertWakeLimiter.window
+        XCTAssertEqual(window, 10)
+        XCTAssertTrue(limiter.admit(at: start))
+        XCTAssertFalse(limiter.admit(at: start.addingTimeInterval(2)))
+        XCTAssertTrue(limiter.admit(at: start.addingTimeInterval(3), news: .replacement))
+        XCTAssertFalse(limiter.admit(at: start.addingTimeInterval(4), news: .replacement))
+        XCTAssertTrue(limiter.admit(at: start.addingTimeInterval(window)))
+        XCTAssertFalse(limiter.admit(at: start.addingTimeInterval(window - 30)), "clock rollback stays closed")
+    }
+
+    func testAutoRefreshUsesFastIntervalWhenOfflineAndSlowsOnceLiveDeviceAppears() async throws {
+        let sleeper = ControlledReconnectSleeper()
+        let lock = NSLock()
+        var currentJSON = "[]"
+        let manager = makeManager(sleeper: sleeper) {
+            lock.withLock { currentJSON }
+        }
+
+        manager.startAutoRefresh()
+        try await waitUntil("fast initial sleep") { await sleeper.recordedRequests() == [10] }
+
+        lock.withLock { currentJSON = self.networkUsbmuxJSON(for: self.udid) }
+        await sleeper.releaseOldest()
+        try await waitUntil("device discovered") { manager.devices.map(\.id) == [self.udid] }
+        try await waitUntil("steady sleep after discovery") { await sleeper.recordedRequests() == [10, 120] }
+    }
+
+    func testAutoRefreshReturnsToFastIntervalImmediatelyWhenLastLiveDeviceDrops() async throws {
+        let sleeper = ControlledReconnectSleeper()
+        let lock = NSLock()
+        var currentJSON = networkUsbmuxJSON(for: udid)
+        let manager = makeManager(sleeper: sleeper) {
+            lock.withLock { currentJSON }
+        }
+
+        await manager.refreshDevices()
+        XCTAssertEqual(manager.devices.map(\.id), [udid])
+        manager.startAutoRefresh()
+        try await waitUntil("steady sleep") { await sleeper.recordedRequests() == [120] }
+
+        lock.withLock { currentJSON = "[]" }
+        await manager.refreshDevices()
+        try await waitUntil("device dropped") { manager.devices.isEmpty }
+        try await waitUntil("restarted at fast interval") { await sleeper.recordedRequests() == [120, 10] }
+    }
+
+    func testWiFiDiscoveryArmsAdvertBrowserWhenOfflineAndRefreshesImmediatelyOnAdvert() async throws {
+        let sleeper = ControlledReconnectSleeper()
+        let browser = FakeRemotePairingAdvertBrowser()
+        let clock = ReconnectTestClock()
+        let lock = NSLock()
+        var currentJSON = "[]"
+        var usbmuxCalls = 0
+        let manager = makeManager(sleeper: sleeper, browser: browser, clock: clock, mode: .wifi) {
+            lock.withLock {
+                usbmuxCalls += 1
+                return currentJSON
+            }
+        }
+
+        manager.startAutoRefresh()
+        try await waitUntil("browser armed while offline") { browser.isBrowsing }
+
+        // An opaque advert alone must not fabricate visibility: an empty scan leaves devices empty.
+        browser.advertAppeared()
+        try await waitUntil("first advert scan completes") {
+            lock.withLock { usbmuxCalls } == 1 && !manager.isScanning && !manager.isDiscoveryAdvertWakeInFlight
+        }
+        XCTAssertTrue(manager.devices.isEmpty)
+        XCTAssertTrue(browser.isBrowsing)
+
+        // Rapid plain adverts inside the rate-limit window do not spam scans (task already finished, so limiter blocks it).
+        clock.now += 2
+        browser.advertAppeared()
+        await settle()
+        XCTAssertEqual(lock.withLock { usbmuxCalls }, 1)
+
+        // Replacement advert inside the window wakes one scan and discovers the phone, then stops browsing.
+        lock.withLock { currentJSON = self.networkUsbmuxJSON(for: self.udid) }
+        clock.now += 1
+        browser.advertReplaced()
+        try await waitUntil("phone discovered via advert wake") { manager.devices.map(\.id) == [self.udid] }
+        try await waitUntil("browser stops once live device found") { !browser.isBrowsing }
+    }
+
+    func testUSBModeAndStopAutoRefreshDisarmDiscoveryAdvertBrowser() async throws {
+        let previousPreferred = TunneldManager.shared.preferredMode
+        addTeardownBlock { @MainActor in
+            TunneldManager.shared.preferredMode = previousPreferred
+        }
+        let sleeper = ControlledReconnectSleeper()
+        let browser = FakeRemotePairingAdvertBrowser()
+        let manager = makeManager(sleeper: sleeper, browser: browser, mode: .wifi) { "[]" }
+
+        manager.startAutoRefresh()
+        try await waitUntil("browser armed in wifi mode") { browser.isBrowsing }
+
+        manager.setConnectionMode(.usb)
+        try await waitUntil("usb mode task settled") {
+            !browser.isBrowsing && TunneldManager.shared.preferredMode == .usb && !manager.isScanning
+        }
+
+        manager.setConnectionMode(.wifi)
+        try await waitUntil("wifi mode task settled") {
+            browser.isBrowsing && TunneldManager.shared.preferredMode == .wifi && !manager.isScanning
+        }
+
+        manager.stopAutoRefresh()
+        XCTAssertFalse(browser.isBrowsing)
+        browser.deliverLateAdvert()
+        await settle()
+        XCTAssertFalse(browser.isBrowsing)
+    }
+
+    func testDiscoveryBrowseFailureRespectsBackoffCapAcrossRefreshesAndDisarmCancelsRestart() async throws {
+        let sleeper = ControlledReconnectSleeper()
+        let restartSleeper = ControlledReconnectSleeper()
+        let browser = FakeRemotePairingAdvertBrowser()
+        let suiteName = "com.pathchanger.tests.fastdiscovery.restart"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        let manager = DeviceManager(
+            startBackgroundServices: false,
+            settings: defaults,
+            autoRefreshSleeper: sleeper,
+            discoveryAdvertBrowser: browser,
+            discoveryBrowseRestartSleeper: restartSleeper
+        )
+        manager.connectionMode = .wifi
+        manager.subprocessRunner = { _, _, _ in
+            BoundedSeparatedProcessResult(termination: .exited(0), stdout: "[]", stderr: "")
+        }
+        addTeardownBlock { @MainActor in
+            manager.stopAutoRefresh()
+            defaults.removePersistentDomain(forName: suiteName)
+        }
+
+        manager.startAutoRefresh()
+        try await waitUntil("initial browse") { browser.isBrowsing }
+
+        for restart in 1...RemotePairingBrowseRestart.maximumRestarts {
+            browser.fail()
+            try await waitUntil("restart delay \(restart)") { await restartSleeper.pendingCount() == 1 }
+            // Periodic refresh while waiting in backoff must not bypass the delay.
+            await manager.refreshDevices()
+            XCTAssertFalse(browser.isBrowsing)
+            XCTAssertEqual(browser.startCount, restart)
+            await restartSleeper.releaseOldest()
+            try await waitUntil("restart \(restart)") { browser.startCount == restart + 1 }
+        }
+        browser.fail()
+        await manager.refreshDevices()
+        await settle()
+        let pending = await restartSleeper.pendingCount()
+        XCTAssertEqual(pending, 0, "bounded restarts stop after maximumRestarts even across refreshes")
+        XCTAssertEqual(browser.startCount, RemotePairingBrowseRestart.maximumRestarts + 1)
+
+        // Re-arming after disarm starts a fresh failure budget, and disarming cancels a pending restart.
+        manager.stopAutoRefresh()
+        manager.startAutoRefresh()
+        try await waitUntil("fresh browse after re-arm") { browser.isBrowsing }
+        browser.fail()
+        try await waitUntil("pending restart") { await restartSleeper.pendingCount() == 1 }
+        manager.stopAutoRefresh()
+        try await waitUntil("restart cancelled on disarm") { await restartSleeper.cancellationCount() == 1 }
+    }
+}

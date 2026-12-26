@@ -760,3 +760,159 @@ extension DeviceDiscoveryReconciliationTests {
         }
     }
 }
+
+@MainActor
+final class FastDeviceDiscoveryRegressionTests: XCTestCase {
+    private let udid = "00008130-0011223344556677"
+
+    private func waitFor(_ what: String, _ condition: @MainActor () async -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(3)
+        while !(await condition()) {
+            if Date() > deadline { XCTFail("Timed out waiting for: \(what)"); return }
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+    }
+
+    /// Finding #3: 3rd usbmux transport miss via `refreshTransportAvailability` switches a 120s
+    /// steady sleep to 10s independently of held-connection loss.
+    func testSteadySleepDropsToFastIntervalAfterThirdTransportMissAlone() async throws {
+        let sleeper = ControlledReconnectSleeper()
+        let suiteName = "com.pathchanger.tests.fastdiscovery.transportmiss"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        let phone = #"[{"Identifier":"\#(udid)","ConnectionType":"Network","ProductType":"iPhone17,1","DeviceName":"iPhone"}]"#
+        let lock = NSLock()
+        var currentJSON = phone
+        let manager = DeviceManager(startBackgroundServices: false, settings: defaults, autoRefreshSleeper: sleeper)
+        manager.connectionMode = .wifi
+        manager.subprocessRunner = { _, arguments, _ in
+            let out = arguments.contains("usbmux") ? lock.withLock { currentJSON } : "[]"
+            return BoundedSeparatedProcessResult(termination: .exited(0), stdout: out, stderr: "")
+        }
+        addTeardownBlock { @MainActor in
+            manager.stopAutoRefresh()
+            defaults.removePersistentDomain(forName: suiteName)
+        }
+
+        await manager.refreshDevices()
+        manager.startAutoRefresh()
+        try await waitFor("steady 120s sleep") { await sleeper.recordedRequests() == [120] }
+
+        lock.withLock { currentJSON = "[]" }
+        for _ in 0..<3 {
+            await manager.refreshTransportAvailability(browseBonjour: { _, _ in false })
+        }
+        try await waitFor("fast 10s sleep after 3rd transport miss") { await sleeper.recordedRequests() == [120, 10] }
+    }
+
+    /// Held-connection loss alone (while usbmux is empty and only the held connection kept the
+    /// device live) switches a 120s steady sleep back to 10s even when a failed usbmux refresh runs.
+    func testSteadySleepDropsToFastIntervalAfterHeldConnectionLossAlone() async throws {
+        let sleeper = ControlledReconnectSleeper()
+        let suiteName = "com.pathchanger.tests.fastdiscovery.heldloss"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        var heldID: String? = udid
+        let manager = DeviceManager(startBackgroundServices: false, settings: defaults, autoRefreshSleeper: sleeper)
+        manager.connectionMode = .wifi
+        manager.heldConnectionDeviceIdProvider = { heldID }
+        manager.subprocessRunner = { _, _, _ in
+            BoundedSeparatedProcessResult(termination: .exited(1), stdout: "", stderr: "usbmux offline")
+        }
+        addTeardownBlock { @MainActor in
+            manager.stopAutoRefresh()
+            defaults.removePersistentDomain(forName: suiteName)
+        }
+
+        manager.devices = [Device(id: udid, displayName: "iPhone", connectionType: .wifi)]
+        manager.startAutoRefresh()
+        try await waitFor("steady 120s sleep from held connection") { await sleeper.recordedRequests() == [120] }
+
+        heldID = nil
+        await manager.refreshDevices() // fails usbmux, still reconciles via defer
+        try await waitFor("fast 10s sleep after held connection loss") { await sleeper.recordedRequests() == [120, 10] }
+    }
+
+    /// Finding #4: stopping auto-refresh right after an advert (before the queued Task runs)
+    /// must not run `refreshDevices()`; back-to-back adverts before Task #1 runs must not overlap
+    /// or consume the replacement allowance.
+    func testAdvertStopBeforeTaskRunsDoesNotScanAndBackToBackAdvertsDoNotOverlap() async throws {
+        let sleeper = ControlledReconnectSleeper()
+        let browser = FakeRemotePairingAdvertBrowser()
+        let clock = ReconnectTestClock()
+        let lock = NSLock()
+        var calls = 0
+        let suiteName = "com.pathchanger.tests.fastdiscovery.advert"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        let manager = DeviceManager(
+            startBackgroundServices: false,
+            settings: defaults,
+            autoRefreshSleeper: sleeper,
+            discoveryAdvertBrowser: browser,
+            discoveryNow: { clock.now }
+        )
+        manager.connectionMode = .wifi
+        manager.subprocessRunner = { _, arguments, _ in
+            if arguments.contains("usbmux") { lock.withLock { calls += 1 } }
+            return BoundedSeparatedProcessResult(termination: .exited(0), stdout: "[]", stderr: "")
+        }
+        addTeardownBlock { @MainActor in
+            manager.stopAutoRefresh()
+            defaults.removePersistentDomain(forName: suiteName)
+        }
+
+        manager.startAutoRefresh()
+        try await waitFor("armed") { browser.isBrowsing }
+        browser.advertAppeared()
+        manager.stopAutoRefresh() // before queued wake task runs
+        for _ in 0..<15 { try? await Task.sleep(nanoseconds: 2_000_000) }
+        XCTAssertEqual(lock.withLock { calls }, 0, "cancelled/disarmed advert task must not scan")
+
+        manager.startAutoRefresh()
+        try await waitFor("re-armed") { browser.isBrowsing }
+        browser.advertAppeared()
+        browser.advertReplaced() // queued back-to-back before Task #1 runs
+        try await waitFor("first scan completes fully") {
+            lock.withLock { calls } == 1 && !manager.isScanning && !manager.isDiscoveryAdvertWakeInFlight
+        }
+        XCTAssertEqual(lock.withLock { calls }, 1, "back-to-back advert while task queued must not spawn a second scan")
+
+        // Replacement token was NOT wasted while Task #1 was queued: a replacement now wakes one scan.
+        clock.now += 1
+        browser.advertReplaced()
+        try await waitFor("replacement after task completion wakes once") {
+            lock.withLock { calls } == 2 && !manager.isScanning && !manager.isDiscoveryAdvertWakeInFlight
+        }
+    }
+
+    /// Finding #5 / F-24: DeviceManager must deallocate cleanly even with an active discovery
+    /// advert browser and sleeping auto-refresh loop.
+    func testDeviceManagerWithActiveDiscoveryBrowserDeallocatesCleanly() async throws {
+        let sleeper = ControlledReconnectSleeper()
+        let browser = FakeRemotePairingAdvertBrowser()
+        let suiteName = "com.pathchanger.tests.fastdiscovery.deinit"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        addTeardownBlock { defaults.removePersistentDomain(forName: suiteName) }
+
+        weak var weakManager: DeviceManager?
+        do {
+            let manager = DeviceManager(
+                startBackgroundServices: false,
+                settings: defaults,
+                autoRefreshSleeper: sleeper,
+                discoveryAdvertBrowser: browser
+            )
+            manager.connectionMode = .wifi
+            manager.startAutoRefresh()
+            try await waitFor("sleeping & browsing") {
+                let pending = await sleeper.pendingCount()
+                return browser.isBrowsing && pending == 1
+            }
+            weakManager = manager
+        }
+        try await waitFor("deallocated") { weakManager == nil }
+        XCTAssertNil(weakManager, "DeviceManager must not retain itself through auto-refresh or advert coordinator")
+    }
+}
