@@ -492,6 +492,7 @@
 "map.lookAround.done" = "Done";
 "map.lookAround.pin" = "Look Around location";
 "map.lookAround.refresh" = "Look around here";
+"map.lookAround.timeout" = "Look Around timed out. Try again.";
 "route.hold.label" = "Wait";
 "route.hold.accessibilityLabel" = "Wait at each stop";
 "map.settings.section" = "Map";

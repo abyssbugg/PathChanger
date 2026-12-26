@@ -59,9 +59,10 @@ enum MapOverlayLayout {
     /// attribution row, one inset clear of it.
     static var bottomLeadingClearance: CGFloat { attributionRowHeight + inset }
 
-    /// The panel handle's resting place, with no card open: one inset from the map's leading edge.
+    /// The panel handle's resting place, with no card open: flush against the map's leading edge
+    /// so the mode card pops out from the window side instead of floating inside the map.
     /// An open card carries the handle on its trailing edge instead (UX-7, `attachesPanelHandle`).
-    static var panelHandleRestingLeading: CGFloat { inset }
+    static let panelHandleRestingLeading: CGFloat = 0
 }
 
 /// The location panel's fixed geometry (UX-3b): one row of three sections; the mode card is placed right under it.
@@ -111,6 +112,7 @@ struct LocationRowPlan: Equatable {
     struct Widths: Equatable {
         var modesLabelled: CGFloat = 0
         var modesIconOnly: CGFloat = 0
+        var modesCompactIconOnly: CGFloat = 0
         var status: [CGFloat] = Array(repeating: 0, count: StatusForm.allCases.count)
 
         /// The measured width of one status form (0 before measuring).
@@ -126,6 +128,18 @@ struct LocationRowPlan: Equatable {
     var searchCollapsed = false
     /// How far the modes sit from the row's centre; 0 whenever centring fits, invariant to `searchFocused`.
     var modesOffset: CGFloat = 0
+    /// Tighter icon-only mode pill when an 800 px row also shows Reapply or long status copy.
+    var compactIconModes = false
+
+    /// Width for Search when expanded from its collapsed magnifier on narrow windows:
+    /// fills the leading room cleanly up to `sectionGap` before Status, capped at `searchMaxWidth`.
+    static func expandedSearchWidth(rowWidth: CGFloat, statusWidth: CGFloat) -> CGFloat {
+        min(
+            LocationPanelMetrics.searchMaxWidth,
+            max(LocationPanelMetrics.collapsedSearchWidth,
+                rowWidth - statusWidth - LocationPanelMetrics.sectionGap)
+        )
+    }
 
     /// One compaction step: the status form, whether the modes are icons, whether search is its magnifier.
     struct Step: Equatable {
@@ -175,12 +189,14 @@ struct LocationRowPlan: Equatable {
         for step in steps {
             if let fit = planFor(step) { return fit }
         }
+        let useCompactIcons = widths.modesCompactIconOnly > 0
+        let fallbackModesW = useCompactIcons ? widths.modesCompactIconOnly : widths.modesIconOnly
         let statusW = widths.status[StatusForm.connectionCompact.rawValue]
         let searchW = LocationPanelMetrics.collapsedSearchWidth
         let modesCenter = (searchW + (rowWidth - statusW)) / 2
-        let side = max(searchW, (modesCenter - widths.modesIconOnly / 2) - gap)
+        let side = max(searchW, (modesCenter - fallbackModesW / 2) - gap)
         return LocationRowPlan(status: .connectionCompact, modesIconOnly: true, searchWidth: searchW, side: side,
-                               searchCollapsed: true, modesOffset: modesCenter - rowWidth / 2)
+                               searchCollapsed: true, modesOffset: modesCenter - rowWidth / 2, compactIconModes: useCompactIcons)
     }
 }
 
@@ -312,10 +328,25 @@ extension View {
         recordsMapOverlayFrame("modeCard").padding(ModeContextCard.placementInsets)
     }
 
-    /// UI-005: the panel handle at rest, with no card open: one inset from the map's leading edge.
+    /// Panel handle at rest, with no card open: flush against the map's leading edge.
     func restingPanelHandlePlacement() -> some View {
         recordsMapOverlayFrame("panelHandle")
             .padding(.leading, MapOverlayLayout.panelHandleRestingLeading)
+    }
+
+    /// Flush drawer pull-tab styling: flat along its leading side (docked to the window edge when
+    /// closed, or flush against an open card's trailing edge) and rounded on its outer trailing side.
+    func panelHandleTabStyle() -> some View {
+        let shape = UnevenRoundedRectangle(
+            topLeadingRadius: 0, bottomLeadingRadius: 0,
+            bottomTrailingRadius: 10, topTrailingRadius: 10,
+            style: .continuous
+        )
+        return frame(width: 17, height: 46)
+            .background(Organic.neutral100)
+            .clipShape(shape)
+            .overlay(shape.stroke(Organic.neutral300, lineWidth: 1))
+            .shadow(color: Organic.shadow.opacity(0.08), radius: 3, y: 1)
     }
 
     /// UX-7 (ux-batch addendum-1): an open card, the mode card or the Saved card, carries the panel handle

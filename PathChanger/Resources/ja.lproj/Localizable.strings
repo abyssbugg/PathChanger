@@ -492,6 +492,7 @@
 "map.lookAround.done" = "完了";
 "map.lookAround.pin" = "Look Around の位置";
 "map.lookAround.refresh" = "この周辺を Look Around で表示";
+"map.lookAround.timeout" = "Look Around がタイムアウトしました。もう一度お試しください。";
 "route.hold.label" = "待機";
 "route.hold.accessibilityLabel" = "各地点での待機時間";
 "map.settings.section" = "地図";

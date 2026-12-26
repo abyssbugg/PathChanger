@@ -644,7 +644,7 @@ struct ContentView: View {
                 Group {
                     if plan.searchCollapsed {
                         CollapsedSearchButton { searchFocusRequested = true; searchExpanded = true }
-                            .opacity(expanded ? 0 : 1).accessibilityHidden(expanded)
+                            .opacity(expanded ? 0 : 1).allowsHitTesting(!expanded).disabled(expanded).accessibilityHidden(expanded)
                     } else {
                         searchBarPanel
                     }
@@ -658,11 +658,12 @@ struct ContentView: View {
             modeBarPanel(iconOnly: plan.modesIconOnly)
                 .offset(x: plan.modesOffset)
                 .frame(maxWidth: .infinity)
+                .opacity(expanded ? 0 : 1).allowsHitTesting(!expanded).disabled(expanded).accessibilityHidden(expanded)
                 .accessibilitySortPriority(2)
             if expanded {
-                // WIN-2 step 5: the field opens over its own section (and the modes beside it), never over status.
+                // WIN-2 step 5: expanded Search cleanly replaces the modes (hidden above), stopping one gap before Status.
                 searchBarPanel
-                    .frame(width: min(LocationPanelMetrics.searchBaseWidth, max(LocationPanelMetrics.collapsedSearchWidth, locationRowWidth - locationRowWidths.width(of: plan.status) - LocationPanelMetrics.sectionGap)))
+                    .frame(width: LocationRowPlan.expandedSearchWidth(rowWidth: locationRowWidth, statusWidth: locationRowWidths.width(of: plan.status)))
                     .accessibilitySortPriority(3)
                     .onAppear { deliverDeferredSearchFocus() }
             }
@@ -690,6 +691,8 @@ struct ContentView: View {
                     .reportsWidth { locationRowWidths.modesLabelled = $0 }
                 modePill(iconOnly: true).padding(.horizontal, LocationPanelMetrics.inset).fixedSize()
                     .reportsWidth { locationRowWidths.modesIconOnly = $0 }
+                modePill(iconOnly: true, compact: true).padding(.horizontal, LocationPanelMetrics.inset).fixedSize()
+                    .reportsWidth { locationRowWidths.modesCompactIconOnly = $0 }
                 ForEach(LocationRowPlan.StatusForm.allCases, id: \.self) { form in
                     statusBarPanel(form, records: false).fixedSize()
                         .reportsWidth { locationRowWidths.status[form.rawValue] = $0 }
@@ -720,7 +723,7 @@ struct ContentView: View {
     private var searchBarPanel: some View { searchField.padding(LocationPanelMetrics.inset).locationSection("locationBar.search") }
 
     private func modeBarPanel(iconOnly: Bool) -> some View {
-        modePill(iconOnly: iconOnly).recordsMapOverlayFrame("modeGroup").padding(.horizontal, LocationPanelMetrics.inset)
+        modePill(iconOnly: iconOnly, compact: locationRowPlan.compactIconModes).recordsMapOverlayFrame("modeGroup").padding(.horizontal, LocationPanelMetrics.inset)
             .locationSection("locationBar.modes").recordsMapOverlayFrame(iconOnly ? "locationModes.iconOnly" : "locationModes.labelled")
     }
 
@@ -761,8 +764,11 @@ struct ContentView: View {
                     if change.shouldClearPendingRequest { searchFocusRequested = false }
                     if change.shouldRejectFocus { searchFocused = false }; if change.shouldCollapseSearch { collapseSearch() }
                 }
-            if searchService.isSearching {
-                ProgressView().controlSize(.mini)
+            if searchService.isSearching { ProgressView().controlSize(.mini) }
+            if locationRowPlan.searchCollapsed && searchExpanded {
+                Button { searchFocusRequested = false; searchFocused = false; showSearchResults = false; collapseSearch() } label: {
+                    Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).foregroundStyle(Organic.neutral600).frame(width: 24, height: 24).background(Circle().fill(Organic.neutral200))
+                }.buttonStyle(.plain).help(L10n.Action.close).accessibilityLabel(L10n.Action.close)
             }
             Button(action: commitSearch) {
                 Image(systemName: "arrow.right")
@@ -777,7 +783,7 @@ struct ContentView: View {
         }
         .padding(.leading, 11)
         .padding(.trailing, 6)
-        .frame(minWidth: 180, maxWidth: .infinity)
+        .frame(minWidth: locationRowPlan.searchCollapsed && searchExpanded ? 0 : 180, maxWidth: .infinity)
         .frame(height: 44)
         .background(Capsule(style: .circular).fill(Organic.bg))
         .overlay(Capsule(style: .circular).strokeBorder(Organic.neutral300, lineWidth: 1))
@@ -856,7 +862,7 @@ struct ContentView: View {
 
     /// The five modes as one segmented row: every label in full, or icon-only (UX-3b step d) with the
     /// label kept as the VoiceOver label and in the tooltip.
-    private func modePill(iconOnly: Bool) -> some View {
+    private func modePill(iconOnly: Bool, compact: Bool = false) -> some View {
         HStack(spacing: 2) {
             ForEach(AppMode.mapModes) { mode in
                 let isActive = selectedMode == mode && cardOpen
@@ -878,8 +884,8 @@ struct ContentView: View {
                         }
                     }
                     .foregroundStyle(isActive ? Organic.accentInk : (isSelected ? Organic.accent800 : Organic.neutral700))
-                    .padding(.horizontal, iconOnly ? 13 : 11)
-                    .frame(minWidth: 44, minHeight: 44)
+                    .padding(.horizontal, iconOnly ? (compact ? 9 : 13) : 11)
+                    .frame(minWidth: iconOnly && compact ? 36 : 44, minHeight: 44)
                     .background(
                         Capsule().fill(isActive ? Organic.accent : (isSelected ? Organic.accent100 : Color.clear))
                     )
@@ -939,14 +945,7 @@ struct ContentView: View {
                 .font(.system(size: 10, weight: .bold))
                 .foregroundStyle(Organic.neutral600)
                 .rotationEffect(.degrees(cardOpen || savedOpen ? 0 : 180))
-                .frame(width: 17, height: 46)
-                .background(Organic.neutral100)
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .stroke(Organic.neutral300, lineWidth: 1)
-                )
-                .shadow(color: Organic.shadow.opacity(0.08), radius: 3, y: 1)
+                .panelHandleTabStyle()
         }
         .buttonStyle(.plain)
         .help(PanelHandlePresentation.label(cardOpen: cardOpen, savedOpen: savedOpen, modeTitle: selectedMode.cardTitle)).accessibilityLabel(PanelHandlePresentation.label(cardOpen: cardOpen, savedOpen: savedOpen, modeTitle: selectedMode.cardTitle))

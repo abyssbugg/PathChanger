@@ -902,19 +902,21 @@ extension GUIArrangementSnapshotTests {
         }
     }
 
-    /// UI-005 + UX-7: at rest the panel handle sits one inset from the map's leading edge, centred on the map.
+    /// UX-7 + owner side-drawer polish: at rest the panel handle sits flush at the map's leading edge
+    /// (`MapOverlayLayout.panelHandleRestingLeading == 0`) so the mode card pops out from the window edge.
     /// An open card, the mode card or the Saved card, carries it on its trailing edge: no gap (within 0.5 pt),
     /// the handle within the card's height, so the card appears to come out of the handle.
     func testThePanelHandleRestsInsetAndIsAttachedToAnOpenCard() async throws {
         try PathChangerTestEnvironment.skipUnlessAppHosted("Measures the app's window, MapKit or sheet layout with its localized strings, which needs the app host.")
+        XCTAssertEqual(MapOverlayLayout.panelHandleRestingLeading, 0,
+                       "resting panel handle must hug the window's leading edge instead of floating out into the map")
         for size in Self.overlayWindowSizes {
             let closed = await measureOverlays(makeState(mode: .jump, stops: [s0]), ContentViewInitialState(mode: .jump, cardOpen: false),
                                                size: size, name: "handle-closed-\(label(size))")
-            if let handle = closed.overlays["panelHandle"], let required = closed.requiredInset {
-                XCTAssertEqual(handle.minX - closed.map.minX, required, accuracy: 0.5,
-                               "closed: the handle \(handle) rests one inset from the map's leading edge (\(label(size)))")
-                // Resting place unchanged: measured on 9fc1a29 (before UX-7) at both sizes, (16, 383) at 1180×760 and
-                // (16, 553) at 1800×1100, a 17×46 handle whose centre is 26 pt below the map's centre.
+            if let handle = closed.overlays["panelHandle"] {
+                XCTAssertEqual(handle.minX - closed.map.minX, MapOverlayLayout.panelHandleRestingLeading, accuracy: 0.5,
+                               "closed: the handle \(handle) rests flush against the map's leading edge (\(label(size)))")
+                // Vertical resting place unchanged: 17×46 handle whose centre is 26 pt below the map's centre.
                 XCTAssertEqual(handle.midY - closed.map.midY, 26, accuracy: 0.5, "closed: the handle keeps its resting height (\(label(size)))")
                 XCTAssertEqual(handle.size, CGSize(width: 17, height: 46), "closed: the handle keeps its size (\(label(size)))")
             } else {

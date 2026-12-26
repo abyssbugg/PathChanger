@@ -12,6 +12,7 @@
 
 import SwiftUI
 import MapKit
+import os
 
 // MARK: - 3D / 2D camera toggle
 
@@ -236,18 +237,153 @@ enum LookAroundNearbySearch {
     }
 }
 
+struct LookAroundLookupTimeoutError: LocalizedError, Sendable {
+    var errorDescription: String? {
+        L10n.text("map.lookAround.timeout", "Look Around timed out. Try again.")
+    }
+}
+
+private final class UncheckedSendableBox<Wrapped>: @unchecked Sendable {
+    let value: Wrapped
+    init(_ value: Wrapped) { self.value = value }
+}
+
+/// Bridges a callback API whose `cancel()` may not invoke its completion handler (such as
+/// Apple MapKit's `MKLookAroundSceneRequest` on macOS, where `cancel()` silently drops the
+/// completion handler and hangs Swift's synthesized `async var scene` forever).
+/// Guarantees one-shot continuation resumption on completion, task cancellation, or timeout,
+/// and serializes `onCancel` strictly after `start` returns (never before or concurrently).
+enum LookAroundCancellableBridge {
+    private enum StartPhase: Sendable {
+        case notStarted
+        case starting
+        case started
+    }
+
+    private struct CompletionAction<Value: Sendable>: Sendable {
+        let continuation: CheckedContinuation<Value?, Error>?
+        let timeoutTask: Task<Void, Never>?
+        let shouldCancel: Bool
+    }
+
+    private struct GateState<Value: Sendable>: Sendable {
+        var continuation: CheckedContinuation<Value?, Error>?
+        var finished = false
+        var phase: StartPhase = .notStarted
+        var pendingCancel = false
+        var timeoutTask: Task<Void, Never>?
+
+        mutating func finish(invokeCancel: Bool) -> CompletionAction<Value> {
+            guard !finished else {
+                return CompletionAction(continuation: nil, timeoutTask: nil, shouldCancel: false)
+            }
+            finished = true
+            let current = continuation
+            continuation = nil
+            let pendingTimer = timeoutTask
+            timeoutTask = nil
+            let shouldCancelNow: Bool
+            if invokeCancel {
+                shouldCancelNow = phase == .started
+                if phase == .starting { pendingCancel = true }
+            } else {
+                shouldCancelNow = false
+            }
+            return CompletionAction(continuation: current, timeoutTask: pendingTimer, shouldCancel: shouldCancelNow)
+        }
+    }
+
+    private static let maxTimeoutSeconds: TimeInterval = 86_400
+
+    private static func timeoutNanoseconds(for timeoutSeconds: TimeInterval) -> UInt64? {
+        guard timeoutSeconds.isFinite && timeoutSeconds > 0 else { return nil }
+        return UInt64(max(1, (min(timeoutSeconds, maxTimeoutSeconds) * 1_000_000_000).rounded()))
+    }
+
+    static func run<Value: Sendable>(
+        timeoutSeconds: TimeInterval = 10,
+        start: @escaping (@escaping @Sendable (Result<Value?, Error>) -> Void) -> Void,
+        onCancel: @escaping @Sendable () -> Void
+    ) async throws -> Value? {
+        let state = OSAllocatedUnfairLock(initialState: GateState<Value>())
+
+        @Sendable func complete(_ result: Result<Value?, Error>, invokeCancel: Bool = false) {
+            let action = state.withLock { $0.finish(invokeCancel: invokeCancel) }
+            action.timeoutTask?.cancel()
+            if action.shouldCancel { onCancel() }
+            action.continuation?.resume(with: result)
+        }
+
+        let timerNanos = timeoutNanoseconds(for: timeoutSeconds)
+
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let alreadyFinished: Bool = state.withLock { slot in
+                    if slot.finished { return true }
+                    slot.continuation = continuation
+                    slot.phase = .starting
+                    return false
+                }
+                if alreadyFinished {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                if let timerNanos {
+                    let timer = Task {
+                        try? await Task.sleep(nanoseconds: timerNanos)
+                        guard !Task.isCancelled else { return }
+                        complete(.failure(LookAroundLookupTimeoutError()), invokeCancel: true)
+                    }
+                    let alreadyDone: Bool = state.withLock { slot in
+                        if slot.finished { return true }
+                        slot.timeoutTask = timer
+                        return false
+                    }
+                    if alreadyDone { timer.cancel() }
+                }
+                start { result in complete(result) }
+                let deferredCancel: Bool = state.withLock { slot in
+                    slot.phase = .started
+                    let pending = slot.pendingCancel
+                    slot.pendingCancel = false
+                    return pending
+                }
+                if deferredCancel { onCancel() }
+            }
+        } onCancel: {
+            complete(.failure(CancellationError()), invokeCancel: true)
+        }
+    }
+}
+
 protocol LookAroundSceneFetching: Sendable {
     func fetchScene(at coordinate: LocationCoordinate) async throws -> MKLookAroundScene?
 }
 
 struct MapKitLookAroundSceneFetcher: LookAroundSceneFetching {
+    let timeoutSeconds: TimeInterval
+
+    init(timeoutSeconds: TimeInterval = 10) {
+        self.timeoutSeconds = timeoutSeconds
+    }
+
     func fetchScene(at coordinate: LocationCoordinate) async throws -> MKLookAroundScene? {
-        let request = MKLookAroundSceneRequest(coordinate: coordinate.clLocationCoordinate2D)
-        return try await withTaskCancellationHandler {
-            try await request.scene
-        } onCancel: {
-            request.cancel()
-        }
+        let requestBox = UncheckedSendableBox(MKLookAroundSceneRequest(coordinate: coordinate.clLocationCoordinate2D))
+        return try await LookAroundCancellableBridge.run(
+            timeoutSeconds: timeoutSeconds,
+            start: { finish in
+                requestBox.value.getSceneWithCompletionHandler { scene, error in
+                    if let error {
+                        finish(.failure(error))
+                    } else {
+                        finish(.success(scene))
+                    }
+                }
+            },
+            onCancel: {
+                requestBox.value.cancel()
+            }
+        )
     }
 }
 
