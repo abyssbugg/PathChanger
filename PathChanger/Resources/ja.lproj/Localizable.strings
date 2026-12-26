@@ -478,12 +478,11 @@
 "map.modes.driving" = "運転";
 "map.modes.satellite" = "航空写真";
 "map.modes.traffic" = "交通状況";
-"map.modes.trafficRequiresLabels" = "航空写真で交通状況を表示するにはラベルを有効にしてください";
-"map.modes.placesRequiresLabels" = "航空写真で場所を表示するにはラベルを有効にしてください";
 "map.modes.labels" = "ラベル";
 "map.modes.places" = "場所";
 "map.modes.terrain3D" = "3D 地形";
-"map.modes.keepCentered" = "地点を中央に保つ";
+"map.modes.keepCentered" = "現在位置を中央に維持";
+"map.modes.satelliteLayerRequiresLabels" = "航空写真で交通状況や場所を表示するにはラベルを有効にしてください";
 "map.modes.footnote" = "macOS の Apple MapKit では地図・運転（交通状況）・航空写真レイヤーを利用できます。";
 "map.lookAround.button" = "Look Around を表示";
 "map.lookAround.loading" = "Look Around を読み込み中…";
@@ -492,3 +491,4 @@
 "map.lookAround.collapse" = "Look Around を縮小";
 "map.lookAround.done" = "完了";
 "map.lookAround.pin" = "Look Around の位置";
+"map.lookAround.refresh" = "この周辺を Look Around で表示";

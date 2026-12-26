@@ -880,71 +880,75 @@ final class LocationRowPlanTests: XCTestCase {
                                              LocationPanelMetrics.searchBaseWidth + (1800 - 32 - LocationPanelMetrics.referenceRowWidth) / 4))
     }
 
-    /// The step a plan is at: its index in `LocationRowPlan.steps`, or the steps' count for step 6 (modes moved).
-    private func step(_ plan: LocationRowPlan) -> Int {
-        if plan.modesOffset != 0 { return LocationRowPlan.steps.count }
-        return LocationRowPlan.steps.firstIndex {
-            $0.status == plan.status && $0.modesIconOnly == plan.modesIconOnly && $0.searchCollapsed == plan.searchCollapsed
-        } ?? -1
-    }
-
-    /// WIN-2 (owner queue v2): each step only when the one before does not fit, in the owner's order.
-    func testStepsEngageInTheOwnersOrderAsTheRowShrinks() {
-        // A compact status under search's 240 pt minimum, so collapsing search (step 5) can free room on its own.
+    /// Compaction progresses monotonically: labelled modes -> icon-only modes -> collapsed search,
+    /// with zero overlap at every row width.
+    func testCompactionProgressesMonotonicallyWithNoOverlap() {
         let narrow = LocationRowPlan.Widths(modesLabelled: 440, modesIconOnly: 240, status: [520, 400, 330, 300, 200])
-        func at(_ row: CGFloat) -> Int { step(LocationRowPlan.make(rowWidth: row, widths: narrow, searchFocused: false)) }
-        // Where each step stops fitting: labelled side 520/400/330, icon-only side 330/300/240, collapsed 200.
-        let expected: [(CGFloat, Int)] = [(1500, 0), (1499, 1), (1260, 1), (1259, 2), (1120, 2), (1119, 3), (920, 3), (919, 4),
-                                          (860, 4), (859, 5), (740, 5), (739, 6), (660, 6), (659, 7)]
-        for (row, index) in expected { XCTAssertEqual(at(row), index, "row \(row)") }
-        var previous = 0
-        for row in stride(from: CGFloat(1800), through: 500, by: -1) {
-            XCTAssertGreaterThanOrEqual(at(row), previous, "row \(row): no step comes back as the row shrinks")
-            previous = at(row)
+        func tier(_ candidate: LocationRowPlan) -> Int {
+            if candidate.searchCollapsed { return 2 }
+            return candidate.modesIconOnly ? 1 : 0
         }
-        XCTAssertEqual(LocationRowPlan.steps.map { $0.status }, [.titled, .valuesOnly, .iconActions, .iconActions, .appliedShort, .connectionCompact, .connectionCompact])
-        XCTAssertEqual(LocationRowPlan.steps.map { $0.modesIconOnly }, [false, false, false, true, true, true, true])
-        XCTAssertEqual(LocationRowPlan.steps.map { $0.searchCollapsed }, [false, false, false, false, false, false, true])
+        var previousTier = 0
+        var previousStatus = 0
+        for row in stride(from: CGFloat(1800), through: 520, by: -10) {
+            let result = LocationRowPlan.make(rowWidth: row, widths: narrow, searchFocused: false)
+            XCTAssertGreaterThanOrEqual(tier(result), previousTier, "row \(row): mode/search compaction must be monotonic")
+            if tier(result) == previousTier {
+                XCTAssertGreaterThanOrEqual(result.status.rawValue, previousStatus, "row \(row): status compaction monotonic")
+            }
+            previousTier = tier(result)
+            previousStatus = result.status.rawValue
+            let modesW = result.modesIconOnly ? narrow.modesIconOnly : narrow.modesLabelled
+            let modesMinX = (row - modesW) / 2 + result.modesOffset
+            XCTAssertGreaterThanOrEqual(modesMinX - result.searchWidth, LocationPanelMetrics.sectionGap - 0.5, "row \(row)")
+            XCTAssertGreaterThanOrEqual((row - narrow.width(of: result.status)) - (modesMinX + modesW),
+                                        LocationPanelMetrics.sectionGap - 0.5, "row \(row)")
+        }
     }
 
-    func testSearchNeverExceedsItsSideAndTakesTheWholeSideWhileFocused() {
-        for row in stride(from: CGFloat(900), through: 2400, by: 50) {
-            let unfocused = plan(row)
-            XCTAssertLessThanOrEqual(unfocused.searchWidth, unfocused.side, "row \(row)")
-            XCTAssertLessThanOrEqual(unfocused.searchWidth, LocationPanelMetrics.searchMaxWidth, "row \(row)")
-            XCTAssertEqual(plan(row, focused: true).searchWidth, unfocused.side, "row \(row)")
+    func testSearchNeverExceedsItsSideAndNeverMovesModeBarOnFocus() {
+        for widthsCase in [widths, measured] {
+            for row in stride(from: CGFloat(768), through: 2400, by: 24) {
+                let unfocused = LocationRowPlan.make(rowWidth: row, widths: widthsCase, searchFocused: false)
+                let focused = LocationRowPlan.make(rowWidth: row, widths: widthsCase, searchFocused: true)
+                XCTAssertEqual(focused.modesOffset, unfocused.modesOffset, accuracy: 0.001, "row \(row)")
+                XCTAssertLessThanOrEqual(unfocused.searchWidth, unfocused.side + 0.001, "row \(row)")
+                XCTAssertLessThanOrEqual(unfocused.searchWidth, LocationPanelMetrics.searchMaxWidth, "row \(row)")
+                if !unfocused.searchCollapsed { XCTAssertEqual(focused.searchWidth, unfocused.side, accuracy: 0.001, "row \(row)") }
+            }
         }
     }
 
     /// The widths measured on this Mac (modes 460 labelled / 240 icon-only; status forms 649 to 419.5).
     private let measured = LocationRowPlan.Widths(modesLabelled: 460, modesIconOnly: 240, status: [649, 631.5, 587.5, 519.5, 419.5])
 
-    /// WIN-2 step 6 at the 800 pt minimum: every step applied, the modes moved toward the magnifier just enough.
-    func testTheMinimumWindowIsOneRowWithEveryStepApplied() {
-        let minimum = LocationRowPlan.make(rowWidth: WindowLayout.minimumContentSize.width - 32, widths: measured, searchFocused: false)
+    func testTheMinimumWindowIsOneRowWithBalancedModeSpacing() {
+        let rowWidth = WindowLayout.minimumContentSize.width - 32
+        let minimum = LocationRowPlan.make(rowWidth: rowWidth, widths: measured, searchFocused: false)
         XCTAssertEqual(minimum.status, .connectionCompact)
         XCTAssertTrue(minimum.modesIconOnly)
         XCTAssertTrue(minimum.searchCollapsed)
         XCTAssertEqual(minimum.searchWidth, LocationPanelMetrics.collapsedSearchWidth)
-        let centred = (768 - 240) / 2 - LocationPanelMetrics.sectionGap
-        XCTAssertEqual(minimum.modesOffset, -(419.5 - centred), "the status side is exactly the compact status")
-        XCTAssertGreaterThanOrEqual(minimum.side, LocationPanelMetrics.collapsedSearchWidth, "the magnifier still fits")
+        let modesMinX = (rowWidth - measured.modesIconOnly) / 2 + minimum.modesOffset
+        XCTAssertEqual(modesMinX - minimum.searchWidth, (rowWidth - measured.status[4]) - (modesMinX + measured.modesIconOnly), accuracy: 0.5)
     }
 
-    func testTheModesLeaveTheCentreOnlyWhereTheCompactStatusNoLongerFits() {
-        let threshold = measured.modesIconOnly + 2 * (measured.status[4] + LocationPanelMetrics.sectionGap)
-        XCTAssertEqual(LocationRowPlan.make(rowWidth: threshold, widths: measured, searchFocused: false).modesOffset, 0)
-        XCTAssertEqual(LocationRowPlan.make(rowWidth: threshold - 1, widths: measured, searchFocused: false).modesOffset, -0.5,
-                       "one point less row is half a point less on each side")
-        for window in [WindowLayout.oneRowDesignSize.width, 1440, 1728, 1800] {
-            XCTAssertEqual(LocationRowPlan.make(rowWidth: window - 32, widths: measured, searchFocused: false).modesOffset, 0, "\(window)")
+    func testMacBookWidthsKeepLabelledModesInsteadOfWastingLeadingSlack() {
+        for windowWidth in [WindowLayout.oneRowDesignSize.width, CGFloat(1280)] {
+            let rowWidth = windowWidth - 32
+            let result = LocationRowPlan.make(rowWidth: rowWidth, widths: measured, searchFocused: false)
+            XCTAssertFalse(result.modesIconOnly, "\(Int(windowWidth)) pt window keeps labelled 5 modes")
+            XCTAssertFalse(result.searchCollapsed, "\(Int(windowWidth)) pt window keeps expanded search")
+            XCTAssertGreaterThanOrEqual(result.searchWidth, LocationPanelMetrics.searchMinWidth)
         }
-        // 960 pt: the modes move, but the side they leave still holds the search field, so it does not collapse.
+        // Wide windows with normal status keep the 5 modes dead-center.
+        let standardWide = LocationRowPlan.Widths(modesLabelled: 460, modesIconOnly: 240, status: [520, 460, 420, 380, 340])
+        for window in [CGFloat(1728), CGFloat(1800)] {
+            XCTAssertEqual(LocationRowPlan.make(rowWidth: window - 32, widths: standardWide, searchFocused: false).modesOffset, 0, "\(window)")
+        }
         let medium = LocationRowPlan.make(rowWidth: 928, widths: measured, searchFocused: false)
         XCTAssertFalse(medium.searchCollapsed)
-        XCTAssertEqual(medium.side, 2 * ((928 - 240) / 2 - 10) - 419.5)
-        XCTAssertEqual(medium.searchWidth, medium.side)
-        XCTAssertEqual(LocationRowPlan.make(rowWidth: 928, widths: measured, searchFocused: true).searchWidth, medium.side)
+        XCTAssertTrue(medium.modesIconOnly)
     }
 
     /// Escape or losing focus closes the opened search field and keeps what was typed (WIN-2 step 5).

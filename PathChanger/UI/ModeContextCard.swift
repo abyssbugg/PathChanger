@@ -285,8 +285,8 @@ struct ModeContextCard: View {
                 .font(Organic.mono(12))
                 .padding(.horizontal, 10)
                 .frame(height: Organic.controlHeight)
-                .background(Capsule().fill(Organic.bg))
-                .overlay(Capsule().strokeBorder(Organic.neutral400, lineWidth: 1))
+                .background(Capsule(style: .circular).fill(Organic.bg))
+                .overlay(Capsule(style: .circular).strokeBorder(Organic.neutral400, lineWidth: 1))
                 .onSubmit(onCommitCoords)
                 .accessibilityLabel(label)
         }
@@ -439,7 +439,7 @@ struct ModeContextCard: View {
         HStack(spacing: 10) {
             Text(title).font(Organic.body(12, weight: .semibold)).foregroundStyle(Organic.neutral700)
             Spacer()
-            Toggle(title, isOn: value).labelsHidden().tint(Organic.accent600).controlSize(.small)
+            Toggle(title, isOn: value).labelsHidden().toggleStyle(.switch).tint(Organic.accent600).controlSize(.small)
         }
     }
 
@@ -534,9 +534,9 @@ struct ModeContextCard: View {
                     .foregroundStyle(Organic.sage800)
                     .frame(maxWidth: .infinity)
                     .frame(height: Self.footerButtonHeight)
-                    .background(Capsule().fill(Organic.sage100))
-                    .overlay(Capsule().strokeBorder(Organic.sage300, lineWidth: 1))
-                    .contentShape(Capsule())
+                    .background(Capsule(style: .circular).fill(Organic.sage100))
+                    .overlay(Capsule(style: .circular).strokeBorder(Organic.sage300, lineWidth: 1))
+                    .contentShape(Capsule(style: .circular))
                     .disabled(!appState.locationPresentation.isMovementActive)
                     .opacity(appState.locationPresentation.isMovementActive ? 1 : 0.55)
                 } else {
@@ -572,9 +572,9 @@ struct ModeContextCard: View {
                             .foregroundStyle(Organic.sage800)
                             .padding(.horizontal, 14)
                             .frame(height: Self.footerButtonHeight)
-                            .background(Capsule().fill(Organic.sage100))
-                            .overlay(Capsule().strokeBorder(Organic.sage300, lineWidth: 1))
-                            .contentShape(Capsule())
+                            .background(Capsule(style: .circular).fill(Organic.sage100))
+                            .overlay(Capsule(style: .circular).strokeBorder(Organic.sage300, lineWidth: 1))
+                            .contentShape(Capsule(style: .circular))
                         }
                         .buttonStyle(.plain)
                         .fixedSize()
@@ -590,9 +590,9 @@ struct ModeContextCard: View {
                             .foregroundStyle(Organic.neutral800)
                             .padding(.horizontal, 14)
                             .frame(height: Self.footerButtonHeight)
-                            .background(Capsule().fill(Organic.neutral100))
-                            .overlay(Capsule().strokeBorder(Organic.neutral400, lineWidth: 1))
-                            .contentShape(Capsule())
+                            .background(Capsule(style: .circular).fill(Organic.neutral100))
+                            .overlay(Capsule(style: .circular).strokeBorder(Organic.neutral400, lineWidth: 1))
+                            .contentShape(Capsule(style: .circular))
                     }
                     .buttonStyle(.plain)
                     .fixedSize()
@@ -1193,7 +1193,7 @@ struct StopOptionsSection: View, Equatable {
                 )
                 .tint(Organic.accent600)
                 .controlSize(.small)
-                .accessibilityLabel(control.label)
+                .accessibilityLabel("Wait at each stop")
                 .accessibilityValue(StopTravelCardText.holdAccessibilityValue(seconds))
                 .accessibilityHint(StopTravelCardText.holdNote(settings) ?? "")
                 .accessibilityIdentifier(control.accessibilityIdentifier)

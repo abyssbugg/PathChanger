@@ -231,16 +231,41 @@ struct OrganicSettingsSheet: View {
         }
     }
 
+    private var activeMapPreset: MapModePreset {
+        MapModePreset.active(style: mapStyle, showsTraffic: mapShowsTraffic)
+    }
+
+    private var satelliteLabelsBinding: Binding<Bool> {
+        Binding(
+            get: { MapModePreset.satelliteLabelsEnabled(style: mapStyle) },
+            set: { enabled in
+                var style = mapStyle
+                MapModePreset.setSatelliteLabelsEnabled(enabled, style: &style)
+                mapStyle = style
+            }
+        )
+    }
+
     private var mapSection: some View {
         section("Map") {
-            row("Map style", nil) {
+            row("Map mode", "Matches the map's globe menu") {
                 OrganicSegmented(
-                    options: MapStyleType.allCases,
-                    selection: mapStyle,
-                    title: { $0.rawValue },
-                    onSelect: { mapStyle = $0 }
+                    options: MapModePreset.allCases,
+                    selection: activeMapPreset,
+                    title: { $0.title },
+                    onSelect: { preset in
+                        var style = mapStyle
+                        var traffic = mapShowsTraffic
+                        preset.apply(style: &style, showsTraffic: &traffic)
+                        mapStyle = style
+                        mapShowsTraffic = traffic
+                    }
                 )
                 .fixedSize()
+            }
+            if activeMapPreset == .satellite {
+                divider
+                toggleRow("Labels", "Show road and place labels over Satellite imagery", satelliteLabelsBinding)
             }
             divider
             toggleRow("3D terrain", "Realistic elevation where Apple has elevation data", $mapElevation3D)
@@ -253,16 +278,16 @@ struct OrganicSettingsSheet: View {
             divider
             toggleRow("Show coordinates overlay", nil, $showCoordinatesOnMap)
             divider
-            toggleRow("Keep location centred", "Pan the map to follow the pin while moving", $keepCentered)
+            toggleRow("Keep location centered", "Pan the map to follow the pin while moving", $keepCentered)
             divider
             MapFollowStatusRow(status: MapFollowStatus.shared)
         }
     }
 
-    /// Why Traffic and Places are switched off: Satellite imagery has neither layer.
+    /// Why Traffic and Places are switched off: Satellite imagery without Labels has neither layer.
     static func layerAvailabilityNote(for style: MapStyleType) -> String? {
         MapLayerConfiguration.supportsTraffic(style) && MapLayerConfiguration.supportsPlaces(style)
-            ? nil : "Satellite imagery has no traffic or places"
+            ? nil : MapLayerConfiguration.satelliteLayerUnavailableNote
     }
 
     private var savedDataSection: some View {
@@ -473,9 +498,9 @@ struct OrganicOutlineButtonStyle: ButtonStyle {
             .foregroundStyle(isEnabled ? ink : Organic.neutral500)
             .padding(.horizontal, 12)
             .frame(height: 28)
-            .background(Capsule().fill(configuration.isPressed ? Organic.neutral200 : Organic.neutral100))
-            .overlay(Capsule().strokeBorder(isEnabled ? stroke : Organic.neutral300, lineWidth: 1))
-            .contentShape(Capsule())
+            .background(Capsule(style: .circular).fill(configuration.isPressed ? Organic.neutral200 : Organic.neutral100))
+            .overlay(Capsule(style: .circular).strokeBorder(isEnabled ? stroke : Organic.neutral300, lineWidth: 1))
+            .contentShape(Capsule(style: .circular))
             .fixedSize()
     }
 

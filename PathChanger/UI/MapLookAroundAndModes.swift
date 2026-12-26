@@ -111,7 +111,114 @@ enum MapModePreset: String, CaseIterable, Identifiable {
     }
 }
 
+extension MapLayerConfiguration {
+    /// Shared availability note used by both Settings and the on-map Map Modes popover when
+    /// Satellite imagery has Labels switched off.
+    static var satelliteLayerUnavailableNote: String {
+        L10n.text(
+            "map.modes.satelliteLayerRequiresLabels",
+            "Enable Labels to show traffic or places on Satellite"
+        )
+    }
+}
+
 // MARK: - Native macOS 14+ Look Around controller
+
+enum LookAroundNearbySearch {
+    /// Bounded expanding rings (in meters) used when an off-road coordinate (house, building, yard)
+    /// has no Look Around scene at the exact point but the adjacent street does.
+    static let ringRadiiMeters: [Double] = [45, 90, 160]
+    private static let cardinalBearings: [Double] = [0, 90, 180, 270]
+    private static let diagonalBearings: [Double] = [45, 135, 225, 315]
+
+    static func probeRings(around center: LocationCoordinate) -> [[LocationCoordinate]] {
+        guard center.isValid else { return [] }
+        return ringRadiiMeters.enumerated().map { index, meters in
+            let bearings = index.isMultiple(of: 2) ? cardinalBearings : diagonalBearings
+            return bearings.compactMap { bearing in
+                let candidate = Geo.move(from: center, distanceMeters: meters, bearingDegrees: bearing)
+                return candidate.isValid ? candidate : nil
+            }
+        }
+    }
+
+    private struct RingProbeOutcome<Value: Sendable>: Sendable {
+        let index: Int
+        let coordinate: LocationCoordinate
+        let result: Result<Value?, Error>
+    }
+
+    private enum RingEvaluation<Value> {
+        case hit(LocationCoordinate, Value)
+        case miss(firstError: Error?)
+        case allFailed(Error)
+    }
+
+    /// Runs bounded expanding-ring probes using a generic async lookup (so tests can exercise
+    /// ring-hit short-circuit, deterministic bearing-order tie-breaking, error propagation, and
+    /// cancellation without needing a live `MKLookAroundScene`).
+    static func resolve<Value: Sendable>(
+        around center: LocationCoordinate,
+        fetch: @escaping @Sendable (LocationCoordinate) async throws -> Value?
+    ) async throws -> (LocationCoordinate, Value)? {
+        if let exact = try await fetch(center) { return (center, exact) }
+        var firstError: Error?
+        for ring in probeRings(around: center) {
+            try Task.checkCancellation()
+            let outcomes = await probeRing(ring, fetch: fetch)
+            try Task.checkCancellation()
+            switch try evaluateRing(outcomes) {
+            case .hit(let coord, let value):
+                return (coord, value)
+            case .allFailed(let error):
+                throw error
+            case .miss(let ringError):
+                if firstError == nil { firstError = ringError }
+            }
+        }
+        if let firstError { throw firstError }
+        return nil
+    }
+
+    private static func probeRing<Value: Sendable>(
+        _ ring: [LocationCoordinate],
+        fetch: @escaping @Sendable (LocationCoordinate) async throws -> Value?
+    ) async -> [RingProbeOutcome<Value>] {
+        await withTaskGroup(of: RingProbeOutcome<Value>.self) { group in
+            for (index, candidate) in ring.enumerated() {
+                group.addTask {
+                    do {
+                        return RingProbeOutcome(index: index, coordinate: candidate, result: .success(try await fetch(candidate)))
+                    } catch {
+                        return RingProbeOutcome(index: index, coordinate: candidate, result: .failure(error))
+                    }
+                }
+            }
+            var collected: [RingProbeOutcome<Value>] = []
+            for await item in group { collected.append(item) }
+            return collected.sorted { $0.index < $1.index }
+        }
+    }
+
+    private static func evaluateRing<Value>(_ outcomes: [RingProbeOutcome<Value>]) throws -> RingEvaluation<Value> {
+        var sawNil = false
+        var ringError: Error?
+        for item in outcomes {
+            switch item.result {
+            case .success(let value?):
+                return .hit(item.coordinate, value)
+            case .success(nil):
+                sawNil = true
+            case .failure(let error) where error is CancellationError:
+                throw error
+            case .failure(let error):
+                if ringError == nil { ringError = error }
+            }
+        }
+        if let ringError, !sawNil { return .allFailed(ringError) }
+        return .miss(firstError: ringError)
+    }
+}
 
 protocol LookAroundSceneFetching: Sendable {
     func fetchScene(at coordinate: LocationCoordinate) async throws -> MKLookAroundScene?
@@ -192,9 +299,32 @@ final class LookAroundController: ObservableObject {
     static func targetCoordinate(
         applied: LocationCoordinate?,
         desired: LocationCoordinate?,
-        regionCenter: CLLocationCoordinate2D
+        visibleRegion: MKCoordinateRegion
     ) -> LocationCoordinate {
-        applied ?? desired ?? LocationCoordinate(latitude: regionCenter.latitude, longitude: regionCenter.longitude)
+        if let applied, Self.region(visibleRegion, contains: applied) {
+            return applied
+        }
+        if let desired, Self.region(visibleRegion, contains: desired) {
+            return desired
+        }
+        return LocationCoordinate(
+            latitude: visibleRegion.center.latitude,
+            longitude: visibleRegion.center.longitude
+        )
+    }
+
+    private static func region(_ region: MKCoordinateRegion, contains coordinate: LocationCoordinate) -> Bool {
+        guard coordinate.isValid,
+              region.center.latitude.isFinite, region.center.longitude.isFinite,
+              region.span.latitudeDelta.isFinite, region.span.longitudeDelta.isFinite,
+              region.span.latitudeDelta > 0, region.span.longitudeDelta > 0 else {
+            return false
+        }
+        let halfLat = region.span.latitudeDelta * 0.5
+        let halfLon = region.span.longitudeDelta * 0.5
+        let latDelta = abs(coordinate.latitude - region.center.latitude)
+        let lonDelta = abs(Geo.normalizedLongitude(coordinate.longitude - region.center.longitude))
+        return latDelta <= halfLat && lonDelta <= halfLon
     }
 
     func requestLookAround(at coordinate: LocationCoordinate) {
@@ -215,10 +345,12 @@ final class LookAroundController: ObservableObject {
                 }
             }
             do {
-                let scene = try await fetcher.fetchScene(at: coordinate)
+                let match = try await LookAroundNearbySearch.resolve(around: coordinate) { candidate in
+                    try await fetcher.fetchScene(at: candidate)
+                }
                 guard let self, !Task.isCancelled, self.requestGeneration == generation else { return }
-                if let scene {
-                    self.phase = .available(coordinate, scene)
+                if let match {
+                    self.phase = .available(match.0, match.1)
                 } else {
                     self.isExpanded = false
                     self.phase = .unavailable(coordinate)
@@ -316,7 +448,7 @@ struct MapModesPopoverView: View {
                     title: L10n.text("map.modes.traffic", "Traffic"),
                     subtitle: MapLayerConfiguration.supportsTraffic(mapStyle)
                         ? nil
-                        : L10n.text("map.modes.trafficRequiresLabels", "Enable Labels to show traffic on Satellite"),
+                        : MapLayerConfiguration.satelliteLayerUnavailableNote,
                     isOn: $mapShowsTraffic,
                     disabled: !MapLayerConfiguration.supportsTraffic(mapStyle)
                 )
@@ -325,20 +457,20 @@ struct MapModesPopoverView: View {
                     title: L10n.text("map.modes.places", "Places"),
                     subtitle: MapLayerConfiguration.supportsPlaces(mapStyle)
                         ? nil
-                        : L10n.text("map.modes.placesRequiresLabels", "Enable Labels to show places on Satellite"),
+                        : MapLayerConfiguration.satelliteLayerUnavailableNote,
                     isOn: $mapShowsPlaces,
                     disabled: !MapLayerConfiguration.supportsPlaces(mapStyle)
                 )
                 Divider().overlay(Organic.neutral300)
                 toggleRow(
-                    title: L10n.text("map.modes.terrain3D", "3D Terrain"),
+                    title: L10n.text("map.modes.terrain3D", "3D terrain"),
                     subtitle: nil,
                     isOn: $mapElevation3D,
                     disabled: false
                 )
                 Divider().overlay(Organic.neutral300)
                 toggleRow(
-                    title: L10n.text("map.modes.keepCentered", "Keep the point centered"),
+                    title: L10n.text("map.modes.keepCentered", "Keep location centered"),
                     subtitle: nil,
                     isOn: $isKeepingCentered,
                     disabled: false
@@ -478,6 +610,7 @@ private struct MapModeThumbnail: View {
 struct LookAroundOverlayCard: View {
     @ObservedObject var controller: LookAroundController
     var maxCardSize: CGSize = CGSize(width: 540, height: 340)
+    var onRefreshAtMapCenter: (() -> Void)?
 
     var body: some View {
         Group {
@@ -551,6 +684,22 @@ struct LookAroundOverlayCard: View {
 
                 Spacer()
 
+                if let onRefreshAtMapCenter {
+                    Button(action: onRefreshAtMapCenter) {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Organic.neutral800)
+                            .frame(width: 30, height: 30)
+                            .background(Organic.neutral100.opacity(0.9))
+                            .clipShape(Circle())
+                            .overlay(Circle().stroke(Organic.neutral300, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .help(L10n.text("map.lookAround.refresh", "Look around here"))
+                    .accessibilityLabel(L10n.text("map.lookAround.refresh", "Look around here"))
+                    .accessibilityIdentifier("map.lookAround.refresh")
+                }
+
                 Button {
                     controller.dismiss()
                 } label: {
@@ -560,8 +709,8 @@ struct LookAroundOverlayCard: View {
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
                         .background(Organic.neutral100.opacity(0.9))
-                        .clipShape(Capsule())
-                        .overlay(Capsule().stroke(Organic.neutral300, lineWidth: 1))
+                        .clipShape(Capsule(style: .circular))
+                        .overlay(Capsule(style: .circular).stroke(Organic.neutral300, lineWidth: 1))
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("map.lookAround.done")
@@ -592,6 +741,20 @@ struct LookAroundOverlayCard: View {
                 .font(Organic.body(12, weight: .medium))
                 .foregroundStyle(Organic.neutral800)
                 .lineLimit(2)
+            if !showsSpinner, let onRefreshAtMapCenter {
+                Button(action: onRefreshAtMapCenter) {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(Organic.neutral700)
+                        .frame(width: 22, height: 22)
+                        .background(Organic.neutral200)
+                        .clipShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .help(L10n.text("map.lookAround.refresh", "Look around here"))
+                .accessibilityLabel(L10n.text("map.lookAround.refresh", "Look around here"))
+                .accessibilityIdentifier("map.lookAround.refresh")
+            }
             Button {
                 controller.dismiss()
             } label: {
@@ -609,8 +772,8 @@ struct LookAroundOverlayCard: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(Organic.neutral100.opacity(0.95))
-        .clipShape(Capsule())
-        .overlay(Capsule().stroke(Organic.neutral300, lineWidth: 1))
+        .clipShape(Capsule(style: .circular))
+        .overlay(Capsule(style: .circular).stroke(Organic.neutral300, lineWidth: 1))
         .shadow(color: Organic.shadow.opacity(0.14), radius: 8, y: 3)
         .accessibilityIdentifier("map.lookAround.status")
     }

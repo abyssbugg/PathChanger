@@ -72,7 +72,8 @@ struct SimulationView: View {
                             Spacer()
                             LookAroundOverlayCard(
                                 controller: lookAround,
-                                maxCardSize: CGSize(width: maxCardWidth, height: maxCardHeight)
+                                maxCardSize: CGSize(width: maxCardWidth, height: maxCardHeight),
+                                onRefreshAtMapCenter: refreshLookAroundAtMapCenter
                             )
                             .padding(.top, topInset)
                             .padding(.trailing, trailingInset)
@@ -364,7 +365,7 @@ struct SimulationView: View {
                 let target = LookAroundController.targetCoordinate(
                     applied: appState.locationPresentation.appliedCoordinate,
                     desired: appState.locationPresentation.desiredCoordinate,
-                    regionCenter: currentRegion.center
+                    visibleRegion: currentRegion
                 )
                 lookAround.requestLookAround(at: target)
             }
@@ -522,6 +523,14 @@ struct SimulationView: View {
             appState.lastError = error.localizedDescription
             appState.statusMessage = error.localizedDescription
         }
+    }
+}
+
+private extension SimulationView {
+    func refreshLookAroundAtMapCenter() {
+        lookAround.requestLookAround(
+            at: LocationCoordinate(latitude: currentRegion.center.latitude, longitude: currentRegion.center.longitude)
+        )
     }
 }
 

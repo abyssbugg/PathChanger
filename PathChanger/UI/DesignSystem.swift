@@ -90,14 +90,13 @@ enum LocationPanelMetrics {
     static let appliedValueMaxWidth: CGFloat = 160
 }
 
-/// The form of each section at a given row width; one row at every width (WIN-2, owner queue v2). Each step
-/// applies only when the one before it does not fit, in this order (reversed as the row grows):
-/// 1 status values without their titles (titles stay the tooltip and VoiceOver label), 2 icon-only Reapply and
-/// Clear, 3 icon-only modes, 4 the short Applied value, then Connection as Ready plus its transport glyph,
-/// 5 search collapsed to a magnifier button. The modes stay centred on the row, so search and status share equal
-/// sides; only when even step 5 cannot fit centred (narrow windows) do they move toward search, by the least
-/// amount that fits (Agent A, owner-delegated 2026-12-09: the status text is state truth, centring is layout).
-/// A wider row gives the extra space to search and the gaps, never to bigger controls.
+/// The form of each section at a given row width; one row at every width. Each step in `steps` applies
+/// only when the one before it does not fit (`searchMin + gap + modes + gap + status <= rowWidth`):
+/// labelled 5 modes stay visible across status compaction (`titled` -> `valuesOnly` -> `iconActions` ->
+/// `appliedShort` -> `connectionCompact`) before collapsing to icon-only modes and then collapsing Search
+/// to its magnifier button. When Search is open, the modes stay as close to the window's centre line as
+/// resting Search and Status allow (anchored to resting Search width so focus/blur never moves the mode bar);
+/// when Search is collapsed, the modes sit symmetrically between the magnifier button and Status.
 struct LocationRowPlan: Equatable {
     /// Most to least room: titles, values only, icon actions, then the Applied cell without its place name,
     /// then the Connection cell as Ready plus its measured-transport glyph (owner decision 2026-12-07).
@@ -125,7 +124,7 @@ struct LocationRowPlan: Equatable {
     let side: CGFloat
     /// Step 5: search is a magnifier button that expands the field over its own section when used.
     var searchCollapsed = false
-    /// How far the modes sit from the row's centre (negative: toward search); 0 whenever centring fits.
+    /// How far the modes sit from the row's centre; 0 whenever centring fits, invariant to `searchFocused`.
     var modesOffset: CGFloat = 0
 
     /// One compaction step: the status form, whether the modes are icons, whether search is its magnifier.
@@ -135,11 +134,13 @@ struct LocationRowPlan: Equatable {
         let searchCollapsed: Bool
     }
 
-    /// The compaction steps, most room first (WIN-2).
+    /// The compaction steps, most room first.
     static let steps: [Step] = [
         Step(status: .titled, modesIconOnly: false, searchCollapsed: false),
         Step(status: .valuesOnly, modesIconOnly: false, searchCollapsed: false),
         Step(status: .iconActions, modesIconOnly: false, searchCollapsed: false),
+        Step(status: .appliedShort, modesIconOnly: false, searchCollapsed: false),
+        Step(status: .connectionCompact, modesIconOnly: false, searchCollapsed: false),
         Step(status: .iconActions, modesIconOnly: true, searchCollapsed: false),
         Step(status: .appliedShort, modesIconOnly: true, searchCollapsed: false),
         Step(status: .connectionCompact, modesIconOnly: true, searchCollapsed: false),
@@ -151,30 +152,35 @@ struct LocationRowPlan: Equatable {
             return LocationRowPlan(status: .titled, modesIconOnly: false,
                                    searchWidth: LocationPanelMetrics.searchBaseWidth, side: .greatestFiniteMagnitude)
         }
-        func side(_ modes: CGFloat) -> CGFloat { max(0, (rowWidth - modes) / 2 - LocationPanelMetrics.sectionGap) }
+        let gap = LocationPanelMetrics.sectionGap
         let cap = min(LocationPanelMetrics.searchMaxWidth,
                       LocationPanelMetrics.searchBaseWidth + max(0, rowWidth - LocationPanelMetrics.referenceRowWidth) / 4)
-        for step in steps {
-            let available = side(step.modesIconOnly ? widths.modesIconOnly : widths.modesLabelled)
-            let search = step.searchCollapsed ? LocationPanelMetrics.collapsedSearchWidth : LocationPanelMetrics.searchMinWidth
-            guard available >= max(search, widths.status[step.status.rawValue]) else { continue }
-            if step.searchCollapsed {
-                return LocationRowPlan(status: step.status, modesIconOnly: true, searchWidth: LocationPanelMetrics.collapsedSearchWidth,
-                                       side: available, searchCollapsed: true)
-            }
-            return LocationRowPlan(status: step.status, modesIconOnly: step.modesIconOnly,
-                                   searchWidth: searchFocused ? available : min(available, cap), side: available)
+
+        func planFor(_ step: Step) -> LocationRowPlan? {
+            let modesW = step.modesIconOnly ? widths.modesIconOnly : widths.modesLabelled
+            let statusW = widths.status[step.status.rawValue]
+            let searchMin = step.searchCollapsed ? LocationPanelMetrics.collapsedSearchWidth : LocationPanelMetrics.searchMinWidth
+            let leadingRoom = rowWidth - statusW - modesW - 2 * gap
+            guard leadingRoom >= searchMin else { return nil }
+            let restingSearchW = step.searchCollapsed ? LocationPanelMetrics.collapsedSearchWidth : min(leadingRoom, cap)
+            let modesCenter: CGFloat = step.searchCollapsed
+                ? (restingSearchW + (rowWidth - statusW)) / 2
+                : min(rowWidth - statusW - gap - modesW / 2, max(restingSearchW + gap + modesW / 2, rowWidth / 2))
+            let side = max(restingSearchW, (modesCenter - modesW / 2) - gap)
+            let searchW = step.searchCollapsed ? LocationPanelMetrics.collapsedSearchWidth : (searchFocused ? side : restingSearchW)
+            return LocationRowPlan(status: step.status, modesIconOnly: step.modesIconOnly, searchWidth: searchW,
+                                   side: side, searchCollapsed: step.searchCollapsed, modesOffset: modesCenter - rowWidth / 2)
         }
-        // Step 6: the modes move toward search by the least amount the status needs; search keeps its field
-        // while the side left to it holds the field's minimum, and collapses only below that.
-        let centred = side(widths.modesIconOnly)
-        let shift = min(max(0, widths.status[StatusForm.connectionCompact.rawValue] - centred),
-                        max(0, centred - LocationPanelMetrics.collapsedSearchWidth))
-        let leading = centred - shift
-        let collapsed = leading < LocationPanelMetrics.searchMinWidth
-        return LocationRowPlan(status: .connectionCompact, modesIconOnly: true,
-                               searchWidth: collapsed ? LocationPanelMetrics.collapsedSearchWidth : (searchFocused ? leading : min(leading, cap)),
-                               side: leading, searchCollapsed: collapsed, modesOffset: -shift)
+
+        for step in steps {
+            if let fit = planFor(step) { return fit }
+        }
+        let statusW = widths.status[StatusForm.connectionCompact.rawValue]
+        let searchW = LocationPanelMetrics.collapsedSearchWidth
+        let modesCenter = (searchW + (rowWidth - statusW)) / 2
+        let side = max(searchW, (modesCenter - widths.modesIconOnly / 2) - gap)
+        return LocationRowPlan(status: .connectionCompact, modesIconOnly: true, searchWidth: searchW, side: side,
+                               searchCollapsed: true, modesOffset: modesCenter - rowWidth / 2)
     }
 }
 
@@ -689,64 +695,7 @@ extension OrganicGroupHeader where Trailing == EmptyView {
     }
 }
 
-// MARK: - Panel scroll view with always-visible scroll bars (UI-002/UI-003)
-
-/// The scroll region of a panel that can overflow (the mode cards and the Settings panel).
-/// Owner decision 2026-12-01: these regions keep a classic, always-visible scroll bar,
-/// overriding the system "show scroll bars when scrolling" preference here only, so an
-/// overflowing panel always shows there is more. `.scrollIndicators(.visible)` alone leaves
-/// the overlay scroller auto-hiding (measured), so an anchor inside the content finds the
-/// backing `NSScrollView` and re-applies the style whenever the system preference changes.
-struct PersistentScrollView<Content: View>: View {
-    private let content: Content
-
-    init(@ViewBuilder content: () -> Content) {
-        self.content = content()
-    }
-
-    var body: some View {
-        ScrollView {
-            content.background(PersistentScrollBarsAnchor())
-        }
-        .scrollBounceBehavior(.basedOnSize)
-        .scrollIndicators(.visible)
-    }
-}
-
-private struct PersistentScrollBarsAnchor: NSViewRepresentable {
-    func makeNSView(context: Context) -> AnchorView { AnchorView() }
-    func updateNSView(_ nsView: AnchorView, context: Context) { nsView.apply() }
-
-    final class AnchorView: NSView {
-        private var styleObserver: NSObjectProtocol?
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            apply()
-            guard styleObserver == nil, window != nil else { return }
-            styleObserver = NotificationCenter.default.addObserver(
-                forName: NSScroller.preferredScrollerStyleDidChangeNotification, object: nil, queue: .main
-            ) { [weak self] _ in
-                MainActor.assumeIsolated { self?.apply() }
-            }
-        }
-
-        override func layout() {
-            super.layout()
-            apply()
-        }
-
-        func apply() {
-            guard let scroll = enclosingScrollView else { return }
-            if scroll.scrollerStyle != .legacy { scroll.scrollerStyle = .legacy }
-            if scroll.autohidesScrollers { scroll.autohidesScrollers = false }
-        }
-
-        deinit {
-            if let styleObserver { NotificationCenter.default.removeObserver(styleObserver) }
-        }
-    }
-}
+// PersistentScrollView moved to OrganicSlider.swift so DesignSystem.swift stays under its file-length limit.
 
 // MARK: - UX-3b location row cells (moved from ContentView.swift so that file stays under its size limit)
 

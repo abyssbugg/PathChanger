@@ -1315,12 +1315,12 @@ final class MapPreferenceSharingTests: XCTestCase {
         XCTAssertFalse(movedSections.contains("defaultMapStyle"))
     }
 
-    /// Satellite imagery has no traffic or place layers: Settings says why the switch is off.
+    /// Satellite imagery without Labels has no traffic or place layers: Settings says why the switch is off.
     func testTheLayerNoteExplainsSatellite() {
         XCTAssertNil(OrganicSettingsSheet.layerAvailabilityNote(for: .standard))
         XCTAssertNil(OrganicSettingsSheet.layerAvailabilityNote(for: .hybrid))
         XCTAssertEqual(OrganicSettingsSheet.layerAvailabilityNote(for: .satellite),
-                       "Satellite imagery has no traffic or places")
+                       MapLayerConfiguration.satelliteLayerUnavailableNote)
     }
 }
 
