@@ -45,9 +45,9 @@ REQUIRED_CAPABILITIES = frozenset({
 })
 # Target environment builder for CPython 3.x on macOS (default: shipped Python 3.13).
 def parse_python_version(value: str) -> Tuple[int, int]:
-    match = re.fullmatch(r"3\.([1-9][0-9]*)", value.strip(), re.ASCII)
+    match = re.fullmatch(r"3\.(1[1-9]|[2-9][0-9])", value.strip(), re.ASCII)
     if not match or int(match.group(1)) < 11:
-        raise CheckError(f"unsupported Python version {value!r} (expected 3.11+ minor such as 3.13 or 3.14)")
+        raise CheckError(f"unsupported Python version {value!r} (expected 3.11-3.99 minor such as 3.13 or 3.14)")
     return (3, int(match.group(1)))
 
 

@@ -200,6 +200,7 @@ def wheel_checks():
     expect_error("parse_python_version refuses patch version", outcome(lock.parse_python_version, "3.14.1"), "unsupported Python")
     expect_error("parse_python_version refuses leading zeros", outcome(lock.parse_python_version, "3.014"), "unsupported Python")
     expect_error("parse_python_version refuses non-ASCII digits", outcome(lock.parse_python_version, "3.١٤"), "unsupported Python")
+    expect_error("parse_python_version refuses 3-digit minor", outcome(lock.parse_python_version, "3.100"), "unsupported Python")
     expect_ok("cp314 wheel serves Python 3.14 on arm64",
               outcome(lock.wheel_supports, "a-1-cp314-cp314-macosx_11_0_arm64.whl", arm, (3, 14)), True)
     expect_ok("cp313-only wheel does not serve Python 3.14",
@@ -303,22 +304,34 @@ def cli_checks():
     report(code == 2, "CLI usage error exits 2", repr(code))
     import tempfile
     with tempfile.TemporaryDirectory() as work:
+        py314_cli_lock = LOCK + f"native314==2.0 --hash=sha256:{H3}\n"
+        py314_cli_files = good_files()
+        py314_cli_files[("native314", "2.0")] = [("native314-2.0-cp314-cp314-macosx_11_0_arm64.whl", H3, False)]
         lock_file = Path(work, "probe.lock")
-        lock_file.write_text(LOCK, encoding="utf-8")
+        lock_file.write_text(py314_cli_lock, encoding="utf-8")
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            default_code = lock.main(
+                ["verify-pypi", str(lock_file), "--platform", "macosx_14_0_arm64"],
+                fetch=pypi(py314_cli_files),
+                now=NOW,
+            )
+        report(default_code == 1 and "native314" in err.getvalue(),
+               "CLI verify-pypi rejects cp314-only wheel under default 3.13", repr((default_code, err.getvalue())))
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             ok_code = lock.main(
                 ["verify-pypi", str(lock_file), "--platform", "macosx_14_0_arm64", "--python-version", "3.14"],
-                fetch=pypi(good_files()),
+                fetch=pypi(py314_cli_files),
                 now=NOW,
             )
         report(ok_code == 0 and "verified" in out.getvalue(),
-               "CLI verify-pypi --python-version 3.14 succeeds for universal/abi3 lock", repr((ok_code, out.getvalue(), err.getvalue())))
+               "CLI verify-pypi --python-version 3.14 forwards target minor to wheel check", repr((ok_code, out.getvalue(), err.getvalue())))
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             bad_code = lock.main(
                 ["verify-pypi", str(lock_file), "--platform", "macosx_14_0_arm64", "--python-version", "3.014"],
-                fetch=pypi(good_files()),
+                fetch=pypi(py314_cli_files),
                 now=NOW,
             )
         report(bad_code == 1 and "unsupported Python" in err.getvalue(),

@@ -20,7 +20,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: python-compatibility-probe
+  group: python-compatibility-probe-${{ github.event.inputs.python_version || '3.14' }}
   cancel-in-progress: false
 
 env:
