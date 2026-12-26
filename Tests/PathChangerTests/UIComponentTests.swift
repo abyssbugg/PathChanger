@@ -1320,7 +1320,7 @@ final class MapPreferenceSharingTests: XCTestCase {
         XCTAssertNil(OrganicSettingsSheet.layerAvailabilityNote(for: .standard))
         XCTAssertNil(OrganicSettingsSheet.layerAvailabilityNote(for: .hybrid))
         XCTAssertEqual(OrganicSettingsSheet.layerAvailabilityNote(for: .satellite),
-                       MapLayerConfiguration.satelliteLayerUnavailableNote)
+                       "Enable Labels to show traffic or places on Satellite")
     }
 }
 

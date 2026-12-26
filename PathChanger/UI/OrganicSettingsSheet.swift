@@ -246,9 +246,20 @@ struct OrganicSettingsSheet: View {
         )
     }
 
+    static func applyMapPreset(
+        _ preset: MapModePreset,
+        style: inout MapStyleType,
+        showsTraffic: inout Bool
+    ) {
+        preset.apply(style: &style, showsTraffic: &showsTraffic)
+    }
+
     private var mapSection: some View {
-        section("Map") {
-            row("Map mode", "Matches the map's globe menu") {
+        section(L10n.text("map.settings.section", "Map")) {
+            row(
+                L10n.text("map.settings.mode", "Map mode"),
+                L10n.text("map.settings.modeDetail", "Matches the map's globe menu")
+            ) {
                 OrganicSegmented(
                     options: MapModePreset.allCases,
                     selection: activeMapPreset,
@@ -256,7 +267,7 @@ struct OrganicSettingsSheet: View {
                     onSelect: { preset in
                         var style = mapStyle
                         var traffic = mapShowsTraffic
-                        preset.apply(style: &style, showsTraffic: &traffic)
+                        Self.applyMapPreset(preset, style: &style, showsTraffic: &traffic)
                         mapStyle = style
                         mapShowsTraffic = traffic
                     }
@@ -265,20 +276,32 @@ struct OrganicSettingsSheet: View {
             }
             if activeMapPreset == .satellite {
                 divider
-                toggleRow("Labels", "Show road and place labels over Satellite imagery", satelliteLabelsBinding)
+                toggleRow(
+                    L10n.text("map.modes.labels", "Labels"),
+                    L10n.text("map.settings.labelsDetail", "Show road and place labels over Satellite imagery"),
+                    satelliteLabelsBinding
+                )
             }
             divider
-            toggleRow("3D terrain", "Realistic elevation where Apple has elevation data", $mapElevation3D)
+            toggleRow(
+                L10n.text("map.modes.terrain3D", "3D terrain"),
+                L10n.text("map.settings.terrain3DDetail", "Realistic elevation where Apple has elevation data"),
+                $mapElevation3D
+            )
             divider
-            toggleRow("Traffic", Self.layerAvailabilityNote(for: mapStyle), $mapShowsTraffic)
+            toggleRow(L10n.text("map.modes.traffic", "Traffic"), Self.layerAvailabilityNote(for: mapStyle), $mapShowsTraffic)
                 .disabled(!MapLayerConfiguration.supportsTraffic(mapStyle))
             divider
-            toggleRow("Places", Self.layerAvailabilityNote(for: mapStyle), $mapShowsPlaces)
+            toggleRow(L10n.text("map.modes.places", "Places"), Self.layerAvailabilityNote(for: mapStyle), $mapShowsPlaces)
                 .disabled(!MapLayerConfiguration.supportsPlaces(mapStyle))
             divider
-            toggleRow("Show coordinates overlay", nil, $showCoordinatesOnMap)
+            toggleRow(L10n.text("map.settings.showCoordinates", "Show coordinates overlay"), nil, $showCoordinatesOnMap)
             divider
-            toggleRow("Keep location centered", "Pan the map to follow the pin while moving", $keepCentered)
+            toggleRow(
+                L10n.text("map.modes.keepCentered", "Keep location centered"),
+                L10n.text("map.settings.keepCenteredDetail", "Pan the map to follow the pin while moving"),
+                $keepCentered
+            )
             divider
             MapFollowStatusRow(status: MapFollowStatus.shared)
         }

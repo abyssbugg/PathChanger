@@ -143,7 +143,6 @@ enum LookAroundNearbySearch {
     }
 
     private struct RingProbeOutcome<Value: Sendable>: Sendable {
-        let index: Int
         let coordinate: LocationCoordinate
         let result: Result<Value?, Error>
     }
@@ -152,10 +151,36 @@ enum LookAroundNearbySearch {
         case hit(LocationCoordinate, Value)
         case miss(firstError: Error?)
         case allFailed(Error)
+        case cancelled(Error)
+    }
+
+    private struct RingAccumulator<Value> {
+        private var sawNil = false
+        private var firstError: Error?
+
+        mutating func record(_ item: RingProbeOutcome<Value>) -> RingEvaluation<Value>? {
+            switch item.result {
+            case .success(let value?):
+                return .hit(item.coordinate, value)
+            case .success(nil):
+                sawNil = true
+                return nil
+            case .failure(let error) where error is CancellationError:
+                return .cancelled(error)
+            case .failure(let error):
+                firstError = firstError ?? error
+                return nil
+            }
+        }
+
+        func finish() -> RingEvaluation<Value> {
+            if let firstError, !sawNil { return .allFailed(firstError) }
+            return .miss(firstError: firstError)
+        }
     }
 
     /// Runs bounded expanding-ring probes using a generic async lookup (so tests can exercise
-    /// ring-hit short-circuit, deterministic bearing-order tie-breaking, error propagation, and
+    /// immediate ring-hit short-circuit & sibling cancellation, error propagation, and
     /// cancellation without needing a live `MKLookAroundScene`).
     static func resolve<Value: Sendable>(
         around center: LocationCoordinate,
@@ -165,12 +190,10 @@ enum LookAroundNearbySearch {
         var firstError: Error?
         for ring in probeRings(around: center) {
             try Task.checkCancellation()
-            let outcomes = await probeRing(ring, fetch: fetch)
-            try Task.checkCancellation()
-            switch try evaluateRing(outcomes) {
+            switch await probeRing(ring, fetch: fetch) {
             case .hit(let coord, let value):
                 return (coord, value)
-            case .allFailed(let error):
+            case .allFailed(let error), .cancelled(let error):
                 throw error
             case .miss(let ringError):
                 if firstError == nil { firstError = ringError }
@@ -183,40 +206,31 @@ enum LookAroundNearbySearch {
     private static func probeRing<Value: Sendable>(
         _ ring: [LocationCoordinate],
         fetch: @escaping @Sendable (LocationCoordinate) async throws -> Value?
-    ) async -> [RingProbeOutcome<Value>] {
+    ) async -> RingEvaluation<Value> {
         await withTaskGroup(of: RingProbeOutcome<Value>.self) { group in
-            for (index, candidate) in ring.enumerated() {
-                group.addTask {
-                    do {
-                        return RingProbeOutcome(index: index, coordinate: candidate, result: .success(try await fetch(candidate)))
-                    } catch {
-                        return RingProbeOutcome(index: index, coordinate: candidate, result: .failure(error))
-                    }
+            for candidate in ring {
+                group.addTask { await fetchCandidate(candidate, fetch: fetch) }
+            }
+            var accumulator = RingAccumulator<Value>()
+            for await item in group {
+                if let terminal = accumulator.record(item) {
+                    group.cancelAll()
+                    return terminal
                 }
             }
-            var collected: [RingProbeOutcome<Value>] = []
-            for await item in group { collected.append(item) }
-            return collected.sorted { $0.index < $1.index }
+            return accumulator.finish()
         }
     }
 
-    private static func evaluateRing<Value>(_ outcomes: [RingProbeOutcome<Value>]) throws -> RingEvaluation<Value> {
-        var sawNil = false
-        var ringError: Error?
-        for item in outcomes {
-            switch item.result {
-            case .success(let value?):
-                return .hit(item.coordinate, value)
-            case .success(nil):
-                sawNil = true
-            case .failure(let error) where error is CancellationError:
-                throw error
-            case .failure(let error):
-                if ringError == nil { ringError = error }
-            }
+    private static func fetchCandidate<Value: Sendable>(
+        _ candidate: LocationCoordinate,
+        fetch: @escaping @Sendable (LocationCoordinate) async throws -> Value?
+    ) async -> RingProbeOutcome<Value> {
+        do {
+            return RingProbeOutcome(coordinate: candidate, result: .success(try await fetch(candidate)))
+        } catch {
+            return RingProbeOutcome(coordinate: candidate, result: .failure(error))
         }
-        if let ringError, !sawNil { return .allFailed(ringError) }
-        return .miss(firstError: ringError)
     }
 }
 
@@ -287,6 +301,9 @@ final class LookAroundController: ObservableObject {
     private let fetcher: any LookAroundSceneFetching
     private var requestTask: Task<Void, Never>?
     private var requestGeneration: UInt64 = 0
+    /// Number of controller tasks still executing (including cancelled/superseded tasks until
+    /// their cleanup completes), exposed internally for deterministic test synchronization.
+    private(set) var activeTaskCount = 0
 
     init(fetcher: any LookAroundSceneFetching = MapKitLookAroundSceneFetcher()) {
         self.fetcher = fetcher
@@ -338,10 +355,14 @@ final class LookAroundController: ObservableObject {
         }
         phase = .loading(coordinate)
         let fetcher = self.fetcher
+        activeTaskCount += 1
         requestTask = Task { [weak self] in
             defer {
-                if let self, self.requestGeneration == generation {
-                    self.requestTask = nil
+                if let self {
+                    self.activeTaskCount -= 1
+                    if self.requestGeneration == generation {
+                        self.requestTask = nil
+                    }
                 }
             }
             do {

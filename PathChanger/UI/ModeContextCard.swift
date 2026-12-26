@@ -1193,7 +1193,7 @@ struct StopOptionsSection: View, Equatable {
                 )
                 .tint(Organic.accent600)
                 .controlSize(.small)
-                .accessibilityLabel("Wait at each stop")
+                .accessibilityLabel(L10n.text("route.hold.accessibilityLabel", "Wait at each stop"))
                 .accessibilityValue(StopTravelCardText.holdAccessibilityValue(seconds))
                 .accessibilityHint(StopTravelCardText.holdNote(settings) ?? "")
                 .accessibilityIdentifier(control.accessibilityIdentifier)

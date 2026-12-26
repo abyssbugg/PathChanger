@@ -492,3 +492,12 @@
 "map.lookAround.done" = "Done";
 "map.lookAround.pin" = "Look Around location";
 "map.lookAround.refresh" = "Look around here";
+"route.hold.label" = "Wait";
+"route.hold.accessibilityLabel" = "Wait at each stop";
+"map.settings.section" = "Map";
+"map.settings.mode" = "Map mode";
+"map.settings.modeDetail" = "Matches the map's globe menu";
+"map.settings.labelsDetail" = "Show road and place labels over Satellite imagery";
+"map.settings.terrain3DDetail" = "Realistic elevation where Apple has elevation data";
+"map.settings.showCoordinates" = "Show coordinates overlay";
+"map.settings.keepCenteredDetail" = "Pan the map to follow the pin while moving";

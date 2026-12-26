@@ -729,10 +729,12 @@ extension GUIArrangementSnapshotTests {
         let centred = near(modes.midX, map.midX, 1) && near(group.midX, map.midX, 1)
         let leftGap = modes.minX - search.maxX
         let rightGap = status.minX - modes.maxX
+        let minGap = LocationPanelMetrics.sectionGap - 1.5
         let isCollapsedSearch = near(search.width, LocationPanelMetrics.collapsedSearchWidth, 1)
         let balanced = isCollapsedSearch
-            ? near(leftGap, rightGap, 1.5)
-            : (near(rightGap, LocationPanelMetrics.sectionGap, 1.5) || near(leftGap, LocationPanelMetrics.sectionGap, 1.5))
+            ? (near(leftGap, rightGap, 1.5) && leftGap >= minGap)
+            : ((near(rightGap, LocationPanelMetrics.sectionGap, 1.5) && leftGap >= minGap)
+               || (near(leftGap, LocationPanelMetrics.sectionGap, 1.5) && rightGap >= minGap))
         if !centred, !balanced {
             found.append("the modes \(modes) are neither centred at \(map.midX) nor minimally offset (gaps \(leftGap) vs \(rightGap)) \(place)")
         }

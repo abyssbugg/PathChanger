@@ -561,6 +561,8 @@ final class MapModePresetTests: XCTestCase {
         let popover = try MapLayerConfigurationTests.viewSource("PathChanger/UI/MapLookAroundAndModes.swift")
         XCTAssertTrue(settings.contains("MapModePreset.allCases"),
                       "Settings must present the same Explore / Driving / Satellite presets as the on-map Map Modes popover")
+        XCTAssertTrue(settings.contains("Self.applyMapPreset(preset, style: &style, showsTraffic: &traffic)"),
+                      "Settings preset selection must route through OrganicSettingsSheet.applyMapPreset")
         XCTAssertTrue(settings.contains("MapModePreset.satelliteLabelsEnabled"),
                       "Settings must expose the same Satellite Labels toggle as the on-map Map Modes popover")
         XCTAssertFalse(settings.contains("Keep location centred"),
@@ -572,6 +574,30 @@ final class MapModePresetTests: XCTestCase {
             MapLayerConfiguration.satelliteLayerUnavailableNote,
             "Settings and Map Modes popover must share the exact same Satellite layer note"
         )
+
+        // Exercise Settings preset selection across Explore, Driving, and Satellite.
+        var style: MapStyleType = .standard
+        var traffic = false
+        OrganicSettingsSheet.applyMapPreset(.driving, style: &style, showsTraffic: &traffic)
+        XCTAssertEqual(style, .standard)
+        XCTAssertTrue(traffic)
+        OrganicSettingsSheet.applyMapPreset(.satellite, style: &style, showsTraffic: &traffic)
+        XCTAssertEqual(style, .hybrid, "Satellite defaults to hybrid imagery with Labels on")
+        XCTAssertTrue(traffic)
+        OrganicSettingsSheet.applyMapPreset(.explore, style: &style, showsTraffic: &traffic)
+        XCTAssertEqual(style, .standard)
+        XCTAssertFalse(traffic)
+    }
+
+    func testCenterOnDeviceUpdatesCurrentRegionForPitchedCameraBeforeLookAround() throws {
+        let source = try MapLayerConfigurationTests.viewSource("PathChanger/UI/SimulationView.swift")
+        let start = try XCTUnwrap(source.range(of: "private func centerOnDevice()"))
+        let end = try XCTUnwrap(source.range(of: "private func handleMapTap(", range: start.upperBound..<source.endIndex))
+        let body = String(source[start.lowerBound..<end.lowerBound])
+        let regionUpdate = try XCTUnwrap(body.range(of: "currentRegion = region"))
+        let pitchedBranch = try XCTUnwrap(body.range(of: "if let camera = lastKnownCamera, !camera.isEffectivelyFlat"))
+        XCTAssertLessThan(regionUpdate.lowerBound, pitchedBranch.lowerBound,
+                          "centerOnDevice() must update currentRegion before branching on pitched camera so Look Around sees the centered viewport")
     }
 }
 
@@ -661,23 +687,35 @@ final class LookAroundControllerTests: XCTestCase {
         let datelineRings = LookAroundNearbySearch.probeRings(around: LocationCoordinate(latitude: 0, longitude: 179.9999))
         XCTAssertTrue(datelineRings.allSatisfy { $0.count == 4 && $0.allSatisfy(\.isValid) })
 
-        // Ring 1 hit short-circuits outer rings AND picks deterministic lowest-bearing match when multiple hit.
+        // Ring 1 hit short-circuits outer rings AND immediately cancels slow siblings without blocking.
         actor ProbeRecorder {
             var calls: [LocationCoordinate] = []
+            var cancelledSiblings = 0
             func record(_ coord: LocationCoordinate) { calls.append(coord) }
+            func recordCancellation() { cancelledSiblings += 1 }
         }
         let recorder = ProbeRecorder()
         let ring1 = rings[0]
         let resolved: (LocationCoordinate, String)? = try await LookAroundNearbySearch.resolve(around: secondPoint) { coord in
             await recorder.record(coord)
             if coord == ring1[1] { return "east" }
-            if coord == ring1[3] { return "west" }
+            if coord == ring1[0] {
+                do {
+                    try await Task.sleep(for: .seconds(30))
+                    return nil
+                } catch is CancellationError {
+                    await recorder.recordCancellation()
+                    throw CancellationError()
+                }
+            }
             return nil
         }
-        XCTAssertEqual(resolved?.0, ring1[1], "lowest-bearing match in ring 1 must win deterministically")
+        XCTAssertEqual(resolved?.0, ring1[1])
         XCTAssertEqual(resolved?.1, "east")
-        let ring1CallCount = await recorder.calls.count
-        XCTAssertEqual(ring1CallCount, 5, "exact (1) + ring 1 (4) only; outer rings must not fire after hit")
+        let ring1Calls = await recorder.calls
+        XCTAssertEqual(ring1Calls.count, 5, "exact (1) + ring 1 (4) only; outer rings must not fire after hit")
+        let cancelledCount = await recorder.cancelledSiblings
+        XCTAssertEqual(cancelledCount, 1, "slow sibling must be cancelled instead of delaying the available scene")
 
         // All-error ring stops immediately and throws (propagates honest failure instead of .unavailable).
         struct ThrottledError: LocalizedError { var errorDescription: String? { "Throttled" } }
@@ -695,7 +733,7 @@ final class LookAroundControllerTests: XCTestCase {
         let errorCalls = await errorFetcher.requestedCoordinates.count
         XCTAssertEqual(errorCalls, 5, "must stop after ring 1 error burst instead of hammering outer rings")
 
-        // Controller probes exact first, then rings, and stops cleanly when all return nil.
+        // Controller probes exact first, then every nearby ring in order, and stops cleanly when all return nil.
         let fetcher = ScriptedLookAroundFetcher()
         let controller = LookAroundController(fetcher: fetcher)
         controller.requestLookAround(at: secondPoint)
@@ -704,6 +742,9 @@ final class LookAroundControllerTests: XCTestCase {
         XCTAssertEqual(requested.first, secondPoint, "exact coordinate must be tried first")
         XCTAssertEqual(requested.count, 1 + rings.flatMap { $0 }.count,
                        "when exact and all nearby offsets return nil, controller probes exact + all rings then reports unavailable")
+        XCTAssertEqual(Set(requested[1...4]), Set(rings[0]), "ring 1 coordinates must all be probed before outer rings")
+        XCTAssertEqual(Set(requested[5...8]), Set(rings[1]), "ring 2 coordinates must all be probed next")
+        XCTAssertEqual(Set(requested[9...12]), Set(rings[2]), "ring 3 coordinates must all be probed last")
     }
 
     func testUnavailableErrorStaleRequestAndDismissCancellationAreHonest() async throws {
@@ -743,10 +784,8 @@ final class LookAroundControllerTests: XCTestCase {
         // Rapid second request cancels/supersedes first slow request so stale completion never wins.
         let gate = ReconnectTestGate()
         let beforeStale = await fetcher.requestedCoordinates.count
-        var firstFinished = false
         await fetcher.enqueue { _ in
             await gate.wait()
-            defer { Task { @MainActor in firstFinished = true } }
             throw DummyLookupError()
         }
         await fetcher.enqueue { _ in nil }
@@ -757,17 +796,14 @@ final class LookAroundControllerTests: XCTestCase {
         controller.requestLookAround(at: secondPoint)
         try await waitUntil("second request completes") { controller.phase == .unavailable(self.secondPoint) }
         await gate.open()
-        try await waitUntil("released first fetch completes") { firstFinished }
-        await Task.yield()
+        try await waitUntil("released first task finishes controller cleanup") { controller.activeTaskCount == 0 }
         XCTAssertEqual(controller.phase, .unavailable(secondPoint), "stale first request must not overwrite second")
 
         // Dismiss while a request is in flight stays idle even after the slow request resolves.
         let dismissGate = ReconnectTestGate()
         let beforeDismiss = await fetcher.requestedCoordinates.count
-        var dismissedFinished = false
         await fetcher.enqueue { _ in
             await dismissGate.wait()
-            defer { Task { @MainActor in dismissedFinished = true } }
             throw DummyLookupError()
         }
         controller.requestLookAround(at: firstPoint)
@@ -776,8 +812,7 @@ final class LookAroundControllerTests: XCTestCase {
         XCTAssertEqual(controller.phase, .idle)
         XCTAssertFalse(controller.isExpanded)
         await dismissGate.open()
-        try await waitUntil("released dismissed fetch completes") { dismissedFinished }
-        await Task.yield()
+        try await waitUntil("released dismissed task finishes controller cleanup") { controller.activeTaskCount == 0 }
         XCTAssertEqual(controller.phase, .idle, "late completion after dismiss must stay idle")
     }
 

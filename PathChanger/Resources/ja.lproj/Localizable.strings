@@ -492,3 +492,12 @@
 "map.lookAround.done" = "完了";
 "map.lookAround.pin" = "Look Around の位置";
 "map.lookAround.refresh" = "この周辺を Look Around で表示";
+"route.hold.label" = "待機";
+"route.hold.accessibilityLabel" = "各地点での待機時間";
+"map.settings.section" = "地図";
+"map.settings.mode" = "地図モード";
+"map.settings.modeDetail" = "地図上の地球アイコンメニューと連動します";
+"map.settings.labelsDetail" = "航空写真の上に道路名や場所のラベルを表示します";
+"map.settings.terrain3DDetail" = "Apple の標高データがある場所で立体的な地形を表示します";
+"map.settings.showCoordinates" = "座標オーバーレイを表示";
+"map.settings.keepCenteredDetail" = "移動中にピンを追従して地図を動かします";

@@ -869,9 +869,6 @@ final class LocationRowPlanTests: XCTestCase {
         LocationRowPlan.make(rowWidth: row, widths: widths, searchFocused: focused)
     }
 
-    /// The row width at which a side of the labelled modes is exactly `status` wide.
-    private func row(fitting status: CGFloat, modes: CGFloat = 440) -> CGFloat { modes + 2 * (status + 10) }
-
     func testAWideRowIsNotCompacted() {
         let wide = plan(1800 - 32)
         XCTAssertEqual(wide.status, .titled)
@@ -880,29 +877,31 @@ final class LocationRowPlanTests: XCTestCase {
                                              LocationPanelMetrics.searchBaseWidth + (1800 - 32 - LocationPanelMetrics.referenceRowWidth) / 4))
     }
 
-    /// Compaction progresses monotonically: labelled modes -> icon-only modes -> collapsed search,
-    /// with zero overlap at every row width.
+    /// Compaction walks every `LocationRowPlan.steps` entry in exact order with exact fit
+    /// boundaries and zero overlap at every row width.
     func testCompactionProgressesMonotonicallyWithNoOverlap() {
         let narrow = LocationRowPlan.Widths(modesLabelled: 440, modesIconOnly: 240, status: [520, 400, 330, 300, 200])
-        func tier(_ candidate: LocationRowPlan) -> Int {
-            if candidate.searchCollapsed { return 2 }
-            return candidate.modesIconOnly ? 1 : 0
+        func stepKey(_ candidate: LocationRowPlan) -> String {
+            "\(candidate.status.rawValue):\(candidate.modesIconOnly):\(candidate.searchCollapsed)"
         }
-        var previousTier = 0
-        var previousStatus = 0
+        let expectedOrder = ["0:false:false", "1:false:false", "2:false:false", "3:false:false", "4:false:false",
+                             "2:true:false", "3:true:false", "4:true:false", "4:true:true"]
+        var visited: [String] = []
         for row in stride(from: CGFloat(1800), through: 520, by: -10) {
             let result = LocationRowPlan.make(rowWidth: row, widths: narrow, searchFocused: false)
-            XCTAssertGreaterThanOrEqual(tier(result), previousTier, "row \(row): mode/search compaction must be monotonic")
-            if tier(result) == previousTier {
-                XCTAssertGreaterThanOrEqual(result.status.rawValue, previousStatus, "row \(row): status compaction monotonic")
-            }
-            previousTier = tier(result)
-            previousStatus = result.status.rawValue
+            let key = stepKey(result)
+            if visited.last != key { visited.append(key) }
             let modesW = result.modesIconOnly ? narrow.modesIconOnly : narrow.modesLabelled
             let modesMinX = (row - modesW) / 2 + result.modesOffset
             XCTAssertGreaterThanOrEqual(modesMinX - result.searchWidth, LocationPanelMetrics.sectionGap - 0.5, "row \(row)")
             XCTAssertGreaterThanOrEqual((row - narrow.width(of: result.status)) - (modesMinX + modesW),
                                         LocationPanelMetrics.sectionGap - 0.5, "row \(row)")
+        }
+        XCTAssertEqual(visited, expectedOrder, "compaction must visit every LocationRowPlan.steps form in exact order")
+        // Exact fit boundaries: searchMin(240) + modes + status + 2*gap(20) for each transition.
+        for (idx, fitRow) in [CGFloat(1220), 1100, 1030, 1000, 900, 830, 800, 700].enumerated() {
+            XCTAssertEqual(stepKey(LocationRowPlan.make(rowWidth: fitRow, widths: narrow, searchFocused: false)), expectedOrder[idx], "fit \(fitRow)")
+            XCTAssertEqual(stepKey(LocationRowPlan.make(rowWidth: fitRow - 1, widths: narrow, searchFocused: false)), expectedOrder[idx + 1], "below \(fitRow)")
         }
     }
 
