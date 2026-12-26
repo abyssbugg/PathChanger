@@ -805,7 +805,7 @@ final class LegacyLocationSemanticsPresentationTests: XCTestCase {
 
     func testModeSelectorIsLabeledAccessibleAndUsesContrastSafeInk() throws {
         let content = try sourceFile("PathChanger/UI/ContentView.swift")
-        let start = try XCTUnwrap(content.range(of: "private func modePill(iconOnly: Bool) -> some View"))
+        let start = try XCTUnwrap(content.range(of: "private func modePill("))
         let end = try XCTUnwrap(content.range(of: "private var handleButton"))
         let selector = String(content[start.lowerBound..<end.lowerBound])
         let design = try sourceFile("PathChanger/UI/DesignSystem.swift")

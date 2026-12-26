@@ -8,6 +8,7 @@
 
 import XCTest
 import MapKit
+import os
 import SwiftUI
 @testable import PathChanger
 
@@ -820,6 +821,169 @@ final class LookAroundControllerTests: XCTestCase {
         let source = try MapLayerConfigurationTests.viewSource("PathChanger/UI/SimulationView.swift")
         XCTAssertEqual(source.components(separatedBy: "LookAroundMapPinView()").count - 1, 1,
                        "Look Around annotation pin must appear exactly once in SimulationMapCanvas")
+    }
+
+    func testMapKitLookAroundFetcherUsesCancellableBridgeInsteadOfHangingAsyncScene() throws {
+        let source = try MapLayerConfigurationTests.viewSource("PathChanger/UI/MapLookAroundAndModes.swift")
+        let start = try XCTUnwrap(source.range(of: "struct MapKitLookAroundSceneFetcher"))
+        let end = try XCTUnwrap(source.range(of: "enum LookAroundPhase", range: start.upperBound..<source.endIndex))
+        let body = String(source[start.lowerBound..<end.lowerBound])
+        XCTAssertFalse(body.contains("request.scene"),
+                       "MKLookAroundSceneRequest.cancel() never resumes async `request.scene` on macOS, deadlocking TaskGroup cancellation")
+        XCTAssertTrue(body.contains("getSceneWithCompletionHandler") && body.contains("LookAroundCancellableBridge"),
+                      "MapKitLookAroundSceneFetcher must bridge getSceneWithCompletionHandler through LookAroundCancellableBridge")
+    }
+
+    func testCancellableBridgeResumesImmediatelyOnCancelAndTimeoutEvenWhenCallbackNeverFires() async throws {
+        // 1. Cancellation resumes immediately even when the underlying callback never runs,
+        //    invokes onCancel once, and safely ignores a late callback after cancel.
+        actor CancelTracker {
+            var cancelCount = 0
+            var lateComplete: ((Result<String?, Error>) -> Void)?
+            func recordCancel() { cancelCount += 1 }
+            func store(_ finish: @escaping (Result<String?, Error>) -> Void) { lateComplete = finish }
+            func fireLate() { lateComplete?(.success("late")) }
+        }
+        let tracker = CancelTracker()
+        let started = ReconnectTestGate()
+        let task = Task<String?, Error> {
+            try await LookAroundCancellableBridge.run(timeoutSeconds: 10) { finish in
+                Task {
+                    await tracker.store(finish)
+                    await started.open()
+                }
+            } onCancel: {
+                Task { await tracker.recordCancel() }
+            }
+        }
+        await started.wait()
+        let cancelStart = Date()
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("cancelled bridge must throw CancellationError")
+        } catch is CancellationError {
+            XCTAssertLessThan(Date().timeIntervalSince(cancelStart), 1.0,
+                              "cancelled bridge must resume immediately without waiting for a non-cooperative callback")
+        }
+        await tracker.fireLate() // Must not crash or double-resume.
+        try await waitUntil("onCancel invoked") { await tracker.cancelCount == 1 }
+
+        // 2. LookAroundNearbySearch ring-1 hit completes immediately even when siblings use
+        //    a non-cooperative callback bridged through LookAroundCancellableBridge (repro of live hang).
+        let center = secondPoint
+        let rings = LookAroundNearbySearch.probeRings(around: center)
+        let ring1 = rings[0]
+        let ringStart = Date()
+        let match: (LocationCoordinate, String)? = try await LookAroundNearbySearch.resolve(around: center) { coord -> String? in
+            if coord == ring1[2] { return "south" }
+            if coord == center || coord == ring1[0] { return nil }
+            // Simulate MapKit's MKLookAroundSceneRequest.cancel() never invoking completion handler:
+            return try await LookAroundCancellableBridge.run(timeoutSeconds: 10) { _ in } onCancel: {}
+        }
+        XCTAssertEqual(match?.0, ring1[2])
+        XCTAssertEqual(match?.1, "south")
+        XCTAssertLessThan(Date().timeIntervalSince(ringStart), 1.0,
+                          "ring-1 hit must return immediately when cancelled siblings never invoke their callbacks")
+
+        // 3. Uncancelled callback that never completes fails cleanly on timeout instead of hanging forever.
+        let timeoutTracker = CancelTracker()
+        do {
+            let _: String? = try await LookAroundCancellableBridge.run(timeoutSeconds: 0.05) { _ in
+            } onCancel: {
+                Task { await timeoutTracker.recordCancel() }
+            }
+            XCTFail("timed-out bridge must throw an error")
+        } catch is LookAroundLookupTimeoutError {
+            try await waitUntil("timeout cancels underlying request") { await timeoutTracker.cancelCount == 1 }
+        }
+
+        // 4. Normal completion (value, nil, error) cancels timeout task cleanly and never invokes onCancel;
+        //    non-finite timeoutSeconds (.infinity) is guarded without trapping.
+        struct BridgeError: Error {}
+        let normalCancel = CancelTracker()
+        let timersCancelled = OSAllocatedUnfairLock(initialState: 0)
+        let resultValue: String? = try await LookAroundCancellableBridge.run(timeoutSeconds: .infinity) { finish in
+            finish(.success("ok"))
+        } onCancel: { Task { await normalCancel.recordCancel() } }
+        XCTAssertEqual(resultValue, "ok")
+        let emptyValue: String? = try await LookAroundCancellableBridge.run(timeoutSeconds: 10, onTimeoutCancelled: {
+            timersCancelled.withLock { $0 += 1 }
+        }) { finish in finish(.success(nil)) } onCancel: { Task { await normalCancel.recordCancel() } }
+        XCTAssertNil(emptyValue)
+        do {
+            let _: String? = try await LookAroundCancellableBridge.run(timeoutSeconds: 10, onTimeoutCancelled: {
+                timersCancelled.withLock { $0 += 1 }
+            }) { finish in finish(.failure(BridgeError())) } onCancel: { Task { await normalCancel.recordCancel() } }
+            XCTFail("error completion must propagate")
+        } catch is BridgeError {}
+        try await waitUntil("both timeout tasks cancelled") { timersCancelled.withLock { $0 == 2 } }
+        let normalCancelCount = await normalCancel.cancelCount
+        XCTAssertEqual(normalCancelCount, 0, "normal completion must cancel timeout and never call onCancel")
+
+        // 4b. Overall deadline bounds exact + rings together instead of stacking timeouts across rings.
+        let overallStart = Date()
+        do {
+            let _: (LocationCoordinate, String)? = try await LookAroundNearbySearch.resolve(
+                around: center, overallTimeoutSeconds: 0.08
+            ) { coord in
+                if coord == center { return nil }
+                return try await LookAroundCancellableBridge.run(timeoutSeconds: 10) { _ in } onCancel: {}
+            }
+            XCTFail("overall deadline must throw timeout")
+        } catch is LookAroundLookupTimeoutError {
+            XCTAssertLessThan(Date().timeIntervalSince(overallStart), 1.0)
+        }
+
+        // 5. Deterministically pre-cancelled task never calls start or onCancel.
+        let preGate = ReconnectTestGate()
+        let preCancel = CancelTracker()
+        actor StartFlag { var ran = false; func mark() { ran = true } }
+        let preStart = StartFlag()
+        let preTask = Task<String?, Error> {
+            await preGate.wait()
+            return try await LookAroundCancellableBridge.run(timeoutSeconds: 10) { _ in
+                Task { await preStart.mark() }
+            } onCancel: {
+                Task { await preCancel.recordCancel() }
+            }
+        }
+        preTask.cancel()
+        await preGate.open()
+        do {
+            _ = try await preTask.value
+            XCTFail("pre-cancelled bridge must throw CancellationError")
+        } catch is CancellationError {}
+        let didRunPreStart = await preStart.ran
+        let preCancelCount = await preCancel.cancelCount
+        XCTAssertFalse(didRunPreStart, "pre-cancelled bridge must not invoke start")
+        XCTAssertEqual(preCancelCount, 0, "pre-cancelled bridge must not spuriously invoke onCancel")
+
+        // 6. Cancel arriving during `start` defers `onCancel` until strictly after `start` returns.
+        let events = OSAllocatedUnfairLock(initialState: [String]())
+        let cancelDuringStart = OSAllocatedUnfairLock<(@Sendable () -> Void)?>(initialState: nil)
+        let midGate = ReconnectTestGate()
+        let startEntered = ReconnectTestGate()
+        let midTask = Task<String?, Error> {
+            await midGate.wait()
+            return try await LookAroundCancellableBridge.run(timeoutSeconds: 10) { _ in
+                events.withLock { $0.append("start-begin") }
+                cancelDuringStart.withLock { $0 }?()
+                events.withLock { $0.append("start-end") }
+                Task { await startEntered.open() }
+            } onCancel: {
+                events.withLock { $0.append("cancel") }
+            }
+        }
+        cancelDuringStart.withLock { $0 = { midTask.cancel() } }
+        await midGate.open()
+        do {
+            _ = try await midTask.value
+        } catch is CancellationError {}
+        await startEntered.wait()
+        try await waitUntil("deferred cancel ran") { events.withLock { $0.count == 3 } }
+        XCTAssertEqual(events.withLock { $0 }, ["start-begin", "start-end", "cancel"],
+                       "onCancel must run strictly after start returns, never concurrently during start")
     }
 
     private func waitUntil(_ what: String, _ condition: @MainActor () async -> Bool) async throws {
