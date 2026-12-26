@@ -41,6 +41,8 @@ struct SimulationView: View {
     @State private var lastKnownCamera: MapCameraState?
     /// Connects the map to the compass, pitch and scale controls in `mapControlColumn`.
     @Namespace private var mapScope
+    @StateObject private var lookAround = LookAroundController()
+    @State private var showMapModesPopover = false
     // The temporary once-per-launch base-style synchronization was removed on
     // 2026-11-07: ContentView and the unified Settings panel read and write
     // mapBaseStyle through @AppStorage, and the on-map menu writes the same binding,
@@ -57,6 +59,29 @@ struct SimulationView: View {
                 .clipped()
                 // UI-008: the map controls come before the map's stops and places.
                 .accessibilitySortPriority(-1)
+
+            if lookAround.phase.isVisible {
+                GeometryReader { proxy in
+                    let topInset = LocationPanelMetrics.height + Organic.space4 + Organic.space3
+                    let trailingInset = MapOverlayLayout.inset + 36 + Organic.space3
+                    let leadingClearance: CGFloat = proxy.size.width >= 760 ? 386 : 24
+                    let maxCardWidth = max(240, proxy.size.width - leadingClearance - trailingInset)
+                    let maxCardHeight = max(160, proxy.size.height - topInset - 24)
+                    VStack {
+                        HStack {
+                            Spacer()
+                            LookAroundOverlayCard(
+                                controller: lookAround,
+                                maxCardSize: CGSize(width: maxCardWidth, height: maxCardHeight)
+                            )
+                            .padding(.top, topInset)
+                            .padding(.trailing, trailingInset)
+                            .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .topTrailing)))
+                        }
+                        Spacer()
+                    }
+                }
+            }
 
             VStack {
                 Spacer()
@@ -138,6 +163,7 @@ struct SimulationView: View {
             mapStyle: mapStyle,
             mapLayer: mapLayer,
             mapScope: mapScope,
+            lookAroundCoordinate: lookAround.phase.activeCoordinate,
             cameraPosition: position,
             position: $position,
             onCameraChangeEnd: { region, camera in
@@ -248,6 +274,8 @@ struct SimulationView: View {
 
     private var zoomStack: some View {
         VStack(spacing: 7) {
+            toggle3DButton
+            lookAroundButton
             mapLayerMenu
 
             Button {
@@ -300,50 +328,123 @@ struct SimulationView: View {
         .fixedSize()
     }
 
-    /// The on-map style and layer menu (MapKit Phase 1, 2026-11-06): the base style,
-    /// the optional layers, and the follow preference. Traffic and places are shown but
-    /// disabled on Satellite imagery, where MapKit has no parameters for them.
-    private var mapLayerMenu: some View {
-        Menu {
-            Picker("Map style", selection: $mapStyle) {
-                ForEach(MapStyleType.allCases) { style in
-                    Text(style.rawValue).tag(style)
-                }
-            }
-            .pickerStyle(.inline)
-            Section("Layers") {
-                Toggle("3D Terrain", isOn: $mapElevation3D)
-                Toggle("Traffic", isOn: $mapShowsTraffic)
-                    .disabled(!MapLayerConfiguration.supportsTraffic(mapStyle))
-                Toggle("Places", isOn: $mapShowsPlaces)
-                    .disabled(!MapLayerConfiguration.supportsPlaces(mapStyle))
-            }
-            Toggle("Keep the point centered", isOn: Binding(
-                get: { keepCentered && followMode != .off },
-                set: { on in
-                    keepCentered = on
-                    setFollowMode(on ? .following : .off)
-                }
-            ))
+    private var toggle3DButton: some View {
+        let is3D = lastKnownCamera?.is3DPitched == true
+        return Button {
+            toggle3DCamera()
         } label: {
-            Image(systemName: "square.3.layers.3d")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(Organic.neutral700)
+            Text(is3D ? "2D" : "3D")
+                .font(Organic.body(12, weight: .bold))
+                .foregroundStyle(is3D ? Organic.accent700 : Organic.neutral700)
                 .frame(width: 36, height: 36)
                 .background(Organic.neutral100)
                 .clipShape(RoundedRectangle(cornerRadius: Organic.radiusSM, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: Organic.radiusSM, style: .continuous)
-                        .stroke(Organic.neutral300, lineWidth: 1)
+                        .stroke(is3D ? Organic.accent600 : Organic.neutral300, lineWidth: is3D ? 1.5 : 1)
                 )
                 .shadow(color: Organic.shadow.opacity(0.08), radius: 3, y: 1)
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
+        .buttonStyle(.plain)
+        .help(is3D
+              ? L10n.text("map.control.switch2D", "Switch to 2D view")
+              : L10n.text("map.control.switch3D", "Switch to 3D view"))
+        .accessibilityLabel(is3D
+                            ? L10n.text("map.control.switch2D", "Switch to 2D view")
+                            : L10n.text("map.control.switch3D", "Switch to 3D view"))
+        .accessibilityIdentifier("map.toggle3D")
+    }
+
+    private var lookAroundButton: some View {
+        let active = lookAround.phase.isVisible
+        return Button {
+            if active {
+                lookAround.dismiss()
+            } else {
+                let target = LookAroundController.targetCoordinate(
+                    applied: appState.locationPresentation.appliedCoordinate,
+                    desired: appState.locationPresentation.desiredCoordinate,
+                    regionCenter: currentRegion.center
+                )
+                lookAround.requestLookAround(at: target)
+            }
+        } label: {
+            Group {
+                if lookAround.phase.isLoading {
+                    ProgressView()
+                        .controlSize(.small)
+                } else {
+                    Image(systemName: "binoculars.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(active ? Organic.accent700 : Organic.neutral700)
+                }
+            }
+            .frame(width: 36, height: 36)
+            .background(Organic.neutral100)
+            .clipShape(RoundedRectangle(cornerRadius: Organic.radiusSM, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: Organic.radiusSM, style: .continuous)
+                    .stroke(active ? Organic.accent600 : Organic.neutral300, lineWidth: active ? 1.5 : 1)
+            )
+            .shadow(color: Organic.shadow.opacity(0.08), radius: 3, y: 1)
+        }
+        .buttonStyle(.plain)
+        .help(active ? L10n.text("action.close", "Close") : L10n.text("map.lookAround.button", "Look Around"))
+        .accessibilityLabel(
+            active ? L10n.text("action.close", "Close") : L10n.text("map.lookAround.button", "Look Around")
+        )
+        .accessibilityIdentifier("map.lookAround")
+    }
+
+    /// Apple Maps-style Map Modes popover: visual mode presets, Traffic/Labels/3D Terrain,
+    /// and the follow preference, backed directly by the shared `@AppStorage` bindings.
+    private var mapLayerMenu: some View {
+        Button {
+            showMapModesPopover.toggle()
+        } label: {
+            Image(systemName: "globe.americas.fill")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(showMapModesPopover ? Organic.accent700 : Organic.neutral700)
+                .frame(width: 36, height: 36)
+                .background(Organic.neutral100)
+                .clipShape(RoundedRectangle(cornerRadius: Organic.radiusSM, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: Organic.radiusSM, style: .continuous)
+                        .stroke(showMapModesPopover ? Organic.accent600 : Organic.neutral300,
+                                lineWidth: showMapModesPopover ? 1.5 : 1)
+                )
+                .shadow(color: Organic.shadow.opacity(0.08), radius: 3, y: 1)
+        }
+        .buttonStyle(.plain)
+        .popover(isPresented: $showMapModesPopover, arrowEdge: .leading) {
+            MapModesPopoverView(
+                mapStyle: $mapStyle,
+                mapElevation3D: $mapElevation3D,
+                mapShowsTraffic: $mapShowsTraffic,
+                mapShowsPlaces: $mapShowsPlaces,
+                isKeepingCentered: Binding(
+                    get: { keepCentered && followMode != .off },
+                set: { on in
+                    keepCentered = on
+                    setFollowMode(on ? .following : .off)
+                }
+                ),
+                onClose: { showMapModesPopover = false }
+            )
+        }
         .frame(width: 36, height: 36)
-        .help("Map style and layers")
-        .accessibilityLabel("Map style and layers")
+        .help(L10n.text("map.modes.button", "Map style and layers"))
+        .accessibilityLabel(L10n.text("map.modes.button", "Map style and layers"))
         .accessibilityIdentifier("map.styleAndLayers")
+    }
+
+    private func toggle3DCamera() {
+        let camera = lastKnownCamera?.isEffectivelyFlat == true ? nil : lastKnownCamera
+        let next = MapCameraState.toggled3D(from: camera, fallbackRegion: currentRegion)
+        lastKnownCamera = next
+        withAnimation(.easeInOut(duration: 0.25)) {
+            position = next.cameraPosition
+        }
     }
 
     private func zoom(_ factor: Double) {
@@ -439,6 +540,7 @@ struct SimulationMapCanvas: View, Equatable {
     let mapLayer: MapLayerConfiguration
     /// The scope shared with SimulationView's control column.
     let mapScope: Namespace.ID
+    var lookAroundCoordinate: LocationCoordinate?
     /// The camera position this canvas was built with: the binding alone always reads the
     /// current value, so it cannot tell a moved camera apart.
     let cameraPosition: MapCameraPosition
@@ -456,6 +558,7 @@ struct SimulationMapCanvas: View, Equatable {
         lhs.marker == rhs.marker && lhs.mode == rhs.mode && lhs.legs == rhs.legs
             && lhs.trailSegments == rhs.trailSegments && lhs.routeStops == rhs.routeStops
             && lhs.mapStyle == rhs.mapStyle && lhs.mapLayer == rhs.mapLayer && lhs.mapScope == rhs.mapScope
+            && lhs.lookAroundCoordinate == rhs.lookAroundCoordinate
             && lhs.cameraPosition == rhs.cameraPosition
     }
 
@@ -516,6 +619,12 @@ struct SimulationMapCanvas: View, Equatable {
                     ForEach(Array(trailSegments.enumerated()), id: \.offset) { _, segment in
                         MapPolyline(coordinates: segment.map(\.clLocationCoordinate2D))
                             .stroke(Organic.sage600, style: StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round))
+                    }
+                }
+
+                if let lookAroundCoordinate {
+                    Annotation("", coordinate: lookAroundCoordinate.clLocationCoordinate2D) {
+                        LookAroundMapPinView()
                     }
                 }
 
