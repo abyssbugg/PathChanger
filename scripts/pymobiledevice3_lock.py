@@ -43,16 +43,28 @@ REQUIRED_CAPABILITIES = frozenset({
     "preferred_rsd_tunnel",
     "remote_service_discovery",
 })
-# Target environment of the managed runtime: CPython 3.13 on macOS.
-DARWIN_ENVIRONMENT = {
-    "sys_platform": "darwin",
-    "platform_system": "Darwin",
-    "os_name": "posix",
-    "implementation_name": "cpython",
-    "platform_python_implementation": "CPython",
-    "python_version": "3.13",
-    "python_full_version": "3.13.99",
-}
+# Target environment builder for CPython 3.x on macOS (default: shipped Python 3.13).
+def parse_python_version(value: str) -> Tuple[int, int]:
+    match = re.fullmatch(r"3\.(1[1-9]|[2-9][0-9])", value.strip(), re.ASCII)
+    if not match or int(match.group(1)) < 11:
+        raise CheckError(f"unsupported Python version {value!r} (expected 3.11-3.99 minor such as 3.13 or 3.14)")
+    return (3, int(match.group(1)))
+
+
+def darwin_environment(python_version: Tuple[int, int] = PYTHON_VERSION) -> Dict[str, str]:
+    version_text = f"{python_version[0]}.{python_version[1]}"
+    return {
+        "sys_platform": "darwin",
+        "platform_system": "Darwin",
+        "os_name": "posix",
+        "implementation_name": "cpython",
+        "platform_python_implementation": "CPython",
+        "python_version": version_text,
+        "python_full_version": f"{version_text}.99",
+    }
+
+
+DARWIN_ENVIRONMENT = darwin_environment(PYTHON_VERSION)
 VERSION_MARKERS = {"python_version", "python_full_version"}
 
 Fetch = Callable[[str], Tuple[int, bytes]]
@@ -246,8 +258,8 @@ def evaluate_marker(marker: str, environment: Dict[str, str]) -> bool:
 
 # ------------------------------------------------------------------- wheels
 
-def wheel_supports(filename: str, platform: str) -> bool:
-    """True when a wheel installs on CPython 3.13 for `platform` (macosx_<major>_<minor>_<arch>)."""
+def wheel_supports(filename: str, platform: str, python_version: Tuple[int, int] = PYTHON_VERSION) -> bool:
+    """True when a wheel installs on CPython `python_version` for `platform` (macosx_<major>_<minor>_<arch>)."""
     match = re.fullmatch(r"macosx_(\d+)_(\d+)_(arm64|x86_64)", platform)
     if not match:
         raise CheckError(f"unsupported platform {platform!r}")
@@ -259,7 +271,7 @@ def wheel_supports(filename: str, platform: str) -> bool:
     if len(parts) not in (5, 6):
         return False
     python_tags, abi_tags, platform_tags = parts[-3].split("."), parts[-2].split("."), parts[-1].split(".")
-    minor = PYTHON_VERSION[1]
+    minor = python_version[1]
 
     def interpreter_ok(python_tag: str, abi_tag: str) -> bool:
         if python_tag == f"cp3{minor}":
@@ -323,10 +335,12 @@ def verify_pypi(
     platforms: Sequence[str],
     source_allowed: Set[str],
     fetch: Fetch = http_fetch,
+    python_version: Tuple[int, int] = PYTHON_VERSION,
 ) -> List[str]:
     """Verify the lock against PyPI; return report lines. Raises CheckError on any failure."""
     check_lock(text)
     requirements = parse_lock(text)
+    environment = darwin_environment(python_version)
     report: List[str] = []
     needs_source: Set[str] = set()
     for requirement in requirements:
@@ -348,11 +362,11 @@ def verify_pypi(
         for digest in requirement.hashes:
             if digest not in published:
                 raise CheckError(f"{what}: hash {digest} is not a file PyPI publishes for this version")
-        if requirement.marker is not None and not evaluate_marker(requirement.marker, DARWIN_ENVIRONMENT):
+        if requirement.marker is not None and not evaluate_marker(requirement.marker, environment):
             continue
         locked_files = [published[d]["filename"] for d in requirement.hashes]
         for platform in platforms:
-            if not any(wheel_supports(name, platform) for name in locked_files):
+            if not any(wheel_supports(name, platform, python_version) for name in locked_files):
                 needs_source.add(requirement.name)
                 report.append(f"no {platform} wheel: {what}")
     unexpected = sorted(needs_source - source_allowed)
@@ -485,6 +499,7 @@ def main(argv: Optional[List[str]] = None, fetch: Fetch = http_fetch, now: Optio
     p.add_argument("lock", type=Path)
     p.add_argument("--platform", action="append", required=True)
     p.add_argument("--source-allowed", type=Path)
+    p.add_argument("--python-version", default=f"{PYTHON_VERSION[0]}.{PYTHON_VERSION[1]}")
     for name in ("select", "cutoff"):
         p = sub.add_parser(name)
         p.add_argument("--min-age-days", type=int, default=MIN_AGE_DAYS)
@@ -510,8 +525,13 @@ def main(argv: Optional[List[str]] = None, fetch: Fetch = http_fetch, now: Optio
                     raise CheckError(f"{args.infile} pins {declared}, lock pins {pinned}")
             print(pinned)
         elif args.command == "verify-pypi":
+            target_python = parse_python_version(args.python_version)
             for line in verify_pypi(
-                args.lock.read_text(encoding="utf-8"), args.platform, read_allowed(args.source_allowed), fetch
+                args.lock.read_text(encoding="utf-8"),
+                args.platform,
+                read_allowed(args.source_allowed),
+                fetch,
+                target_python,
             ):
                 print(line)
         elif args.command == "select":

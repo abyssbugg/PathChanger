@@ -1,0 +1,157 @@
+name: Python Compatibility Probe
+
+# Monthly read-only readiness probe for newer Python minor releases (e.g. 3.14).
+# Strictly non-destructive: holds only contents: read, never modifies the repository,
+# never opens or merges pull requests, and never runs on push/PR so it cannot block merges.
+# A failed probe simply means upstream Apple Silicon wheels or tests are not ready yet and
+# PathChanger remains safely on Python 3.13 (AGENTS.md decision 15).
+
+on:
+  schedule:
+    - cron: '17 7 1 * *'
+  workflow_dispatch:
+    inputs:
+      python_version:
+        description: 'Target Python minor version to probe (default: 3.14)'
+        required: false
+        default: '3.14'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: python-compatibility-probe-${{ github.event.inputs.python_version || '3.14' }}
+  cancel-in-progress: false
+
+env:
+  # CI-1: Pin one GA Xcode on the xcode-27 Apple Silicon image.
+  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+
+jobs:
+  probe:
+    name: Probe Next Python Minor Compatibility
+    runs-on: xcode-27
+    timeout-minutes: 30
+
+    steps:
+    - name: Checkout
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        git init "$GITHUB_WORKSPACE"
+        git -C "$GITHUB_WORKSPACE" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+        git -C "$GITHUB_WORKSPACE" config gc.auto 0
+        git -C "$GITHUB_WORKSPACE" config advice.detachedHead false
+        git config --global --add safe.directory "$GITHUB_WORKSPACE"
+        # F-04: credentials via GIT_CONFIG_* env, never -c argv.
+        AUTH_HEADER=$(printf "x-access-token:%s" "$GITHUB_TOKEN" | base64 | tr -d '\n')
+        export GIT_CONFIG_COUNT=1
+        export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+        export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${AUTH_HEADER}"
+        git -C "$GITHUB_WORKSPACE" fetch --no-tags --prune --depth=1 origin "$GITHUB_SHA"
+        git -C "$GITHUB_WORKSPACE" checkout --force FETCH_HEAD
+        unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 AUTH_HEADER
+
+    - name: Validate Target Python Version
+      id: target
+      env:
+        INPUT_PYTHON_VERSION: ${{ github.event.inputs.python_version }}
+      run: |
+        set -euo pipefail
+        TARGET_PYTHON="${INPUT_PYTHON_VERSION:-3.14}"
+        # Use bash whole-string matching (not grep, which matches line-by-line and allows multiline injection).
+        if [[ ! "$TARGET_PYTHON" =~ ^3\.(1[3-9]|[2-9][0-9])$ ]]; then
+          printf '::error::Invalid target Python minor version (expected 3.13+ such as 3.14).\n' >&2
+          exit 1
+        fi
+        printf 'python_version=%s\n' "$TARGET_PYTHON" >> "$GITHUB_OUTPUT"
+
+    - name: Probe Lock Compilation, Apple Silicon Wheels, Capabilities and Helper Tests
+      env:
+        TARGET_PYTHON: ${{ steps.target.outputs.python_version }}
+      run: |
+        set -euo pipefail
+        summary() {
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            printf '%s\n' "$1" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          printf '%s\n' "$1"
+        }
+
+        summary "## Python ${TARGET_PYTHON} Compatibility Probe (Read-Only)"
+        summary ""
+        summary "- Shipped runtime remains safely locked to **Python 3.13** (\`AGENTS.md\` decision 15)."
+        summary "- This probe never modifies the repository or opens/merges pull requests."
+        summary ""
+
+        if ! brew install "python@${TARGET_PYTHON}"; then
+          summary "**Status:** NOT READY — Homebrew formula \`python@${TARGET_PYTHON}\` could not be installed."
+          exit 1
+        fi
+        PY_PREFIX="$(brew --prefix "python@${TARGET_PYTHON}")"
+        PY="${PY_PREFIX}/bin/python${TARGET_PYTHON}"
+        if [ ! -x "$PY" ]; then
+          summary "**Status:** NOT READY — expected executable \`$PY\` not found after Homebrew install."
+          exit 1
+        fi
+
+        # Install pinned uv hash-checked and wheels-only into a temporary venv.
+        # Invoke uv directly instead of prepending tools/bin to PATH so the runner's baseline python3 stays unshadowed.
+        "$PY" -m venv "$RUNNER_TEMP/tools"
+        "$RUNNER_TEMP/tools/bin/python" -m pip install --isolated --disable-pip-version-check --no-input --require-hashes --only-binary :all: -r scripts/requirements-uv.lock
+        UV="$RUNNER_TEMP/tools/bin/uv"
+
+        cutoff=$(python3 scripts/pymobiledevice3_lock.py cutoff --min-age-days 7)
+
+        if ! "$UV" pip compile scripts/requirements-location.in --universal --generate-hashes --python-version "$TARGET_PYTHON" --exclude-newer "$cutoff" --no-header --index-url https://pypi.org/simple -o "$RUNNER_TEMP/probe-requirements.lock"; then
+          summary "**Status:** NOT READY — \`uv pip compile\` failed for Python ${TARGET_PYTHON}."
+          exit 1
+        fi
+        summary "- [x] Compiled temporary hashed lock for Python ${TARGET_PYTHON} (cutoff \`${cutoff}\`)"
+
+        if ! python3 scripts/pymobiledevice3_lock.py check-lock "$RUNNER_TEMP/probe-requirements.lock" --in scripts/requirements-location.in; then
+          summary "**Status:** NOT READY — compiled lock failed static validation."
+          exit 1
+        fi
+        summary "- [x] Temporary lock passed static pin/hash validation"
+
+        if ! python3 scripts/pymobiledevice3_lock.py verify-pypi "$RUNNER_TEMP/probe-requirements.lock" --platform macosx_14_0_arm64 --python-version "$TARGET_PYTHON"; then
+          summary "**Status:** NOT READY — missing Apple Silicon (\`macosx_14_0_arm64\`) wheel(s) for Python ${TARGET_PYTHON} on PyPI."
+          exit 1
+        fi
+        summary "- [x] Every requirement has a published \`macosx_14_0_arm64\` wheel on PyPI for Python ${TARGET_PYTHON}"
+
+        "$PY" -m venv "$RUNNER_TEMP/runtime"
+        if ! "$RUNNER_TEMP/runtime/bin/python" -m pip install --isolated --disable-pip-version-check --no-input --require-hashes --only-binary :all: -r "$RUNNER_TEMP/probe-requirements.lock"; then
+          summary "**Status:** NOT READY — hash-checked wheels-only install failed on Python ${TARGET_PYTHON}."
+          exit 1
+        fi
+        summary "- [x] Installed hash-checked wheels-only runtime on Python ${TARGET_PYTHON}"
+
+        python3 scripts/pymobiledevice3_lock.py probe-script PathChanger/Core/PythonPathResolver.swift > "$RUNNER_TEMP/probe.py"
+        if ! "$RUNNER_TEMP/runtime/bin/python" "$RUNNER_TEMP/probe.py" > "$RUNNER_TEMP/probe-report.json"; then
+          summary "**Status:** NOT READY — capability probe script failed under Python ${TARGET_PYTHON}."
+          exit 1
+        fi
+        if ! python3 scripts/pymobiledevice3_lock.py probe-check "$RUNNER_TEMP/probe-report.json" "$RUNNER_TEMP/probe-requirements.lock"; then
+          summary "**Status:** NOT READY — one or more required \`pymobiledevice3\` capabilities failed on Python ${TARGET_PYTHON}."
+          exit 1
+        fi
+        summary "- [x] Passed all six PathChanger \`pymobiledevice3\` capabilities on Python ${TARGET_PYTHON}"
+
+        if unit_out=$("$RUNNER_TEMP/runtime/bin/python" -B -m unittest discover -s Tests/python -p 'test_*.py' 2>&1); then
+          unit_rc=0
+        else
+          unit_rc=$?
+        fi
+        printf '%s\n' "$unit_out"
+        unit_ran=$(printf '%s\n' "$unit_out" | sed -n 's/^Ran \([0-9][0-9]*\) tests\{0,1\} in .*/\1/p' | tail -n 1)
+        unit_last=$(printf '%s\n' "$unit_out" | tail -n 1)
+        if [ "$unit_rc" -ne 0 ] || [ "${unit_ran:-0}" -lt 1 ] || [ "$unit_last" != "OK" ]; then
+          summary "**Status:** NOT READY — location helper unit tests failed or skipped on Python ${TARGET_PYTHON} (ran ${unit_ran:-0}, status \`${unit_last}\`)."
+          exit 1
+        fi
+        summary "- [x] Passed all ${unit_ran} location helper Python unit tests with 0 skips on Python ${TARGET_PYTHON}"
+        summary ""
+        summary "**Status: READY FOR REVIEWED UPGRADE** — Python ${TARGET_PYTHON} satisfies every automated lock, wheel, capability, and unit-test gate. Upgrading still requires an intentional PR updating Decision #15 and passing the physical-iPhone matrix (\`PRODUCT_REQUIREMENTS.md\` §10)."

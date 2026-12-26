@@ -195,6 +195,20 @@ def wheel_checks():
     expect_ok("universal2 wheel serves x86_64", outcome(lock.wheel_supports, cases[1][0], "macosx_14_0_x86_64"), True)
     expect_error("an unknown platform is refused", outcome(lock.wheel_supports, cases[0][0], "linux_x86_64"),
                  "unsupported platform")
+    expect_ok("parse_python_version accepts 3.14", outcome(lock.parse_python_version, "3.14"), (3, 14))
+    expect_error("parse_python_version refuses Python 2", outcome(lock.parse_python_version, "2.7"), "unsupported Python")
+    expect_error("parse_python_version refuses patch version", outcome(lock.parse_python_version, "3.14.1"), "unsupported Python")
+    expect_error("parse_python_version refuses leading zeros", outcome(lock.parse_python_version, "3.014"), "unsupported Python")
+    expect_error("parse_python_version refuses non-ASCII digits", outcome(lock.parse_python_version, "3.١٤"), "unsupported Python")
+    expect_error("parse_python_version refuses 3-digit minor", outcome(lock.parse_python_version, "3.100"), "unsupported Python")
+    expect_ok("cp314 wheel serves Python 3.14 on arm64",
+              outcome(lock.wheel_supports, "a-1-cp314-cp314-macosx_11_0_arm64.whl", arm, (3, 14)), True)
+    expect_ok("cp313-only wheel does not serve Python 3.14",
+              outcome(lock.wheel_supports, "a-1-cp313-cp313-macosx_11_0_arm64.whl", arm, (3, 14)), False)
+    expect_ok("cp311-abi3 wheel serves Python 3.14",
+              outcome(lock.wheel_supports, "a-1-cp311-abi3-macosx_10_9_universal2.whl", arm, (3, 14)), True)
+    expect_ok("py3-none-any wheel serves Python 3.14",
+              outcome(lock.wheel_supports, "a-1-py3-none-any.whl", arm, (3, 14)), True)
 
 
 def pypi_checks():
@@ -224,6 +238,21 @@ def pypi_checks():
     expect_error("an Intel-only wheel does not serve arm64", verify(files=intel), "cryptography")
     expect_error("an unpinned lock fails before any fetch",
                  verify(text=LOCK.replace("cryptography==", "cryptography>=")), "not an exact")
+    py314_lock = (
+        LOCK
+        + f"oldonly==1.0 ; python_full_version < '3.14' --hash=sha256:{H4}\n"
+        + f"native==2.0 --hash=sha256:{H3}\n"
+    )
+    py314_files = good_files()
+    py314_files[("oldonly", "1.0")] = [("oldonly-1.0.tar.gz", H4, False)]
+    py314_files[("native", "2.0")] = [("native-2.0-cp314-cp314-macosx_11_0_arm64.whl", H3, False)]
+    expect_ok("verify_pypi for 3.14 skips <3.14 markers and accepts cp314 wheels",
+              outcome(lock.verify_pypi, py314_lock, ["macosx_14_0_arm64"], set(), pypi(py314_files), (3, 14)))
+    py314_missing = dict(py314_files)
+    py314_missing[("native", "2.0")] = [("native-2.0-cp313-cp313-macosx_11_0_arm64.whl", H3, False)]
+    expect_error("verify_pypi for 3.14 rejects cp313-only native wheels",
+                 outcome(lock.verify_pypi, py314_lock, ["macosx_14_0_arm64"], set(), pypi(py314_missing), (3, 14)),
+                 "native")
 
 
 def select_checks():
@@ -273,6 +302,40 @@ def cli_checks():
     report(code == 1 and "emergency approval" in text, "CLI select refuses a short age", repr((code, text)))
     code, _ = run(["nonsense"])
     report(code == 2, "CLI usage error exits 2", repr(code))
+    import tempfile
+    with tempfile.TemporaryDirectory() as work:
+        py314_cli_lock = LOCK + f"native314==2.0 --hash=sha256:{H3}\n"
+        py314_cli_files = good_files()
+        py314_cli_files[("native314", "2.0")] = [("native314-2.0-cp314-cp314-macosx_11_0_arm64.whl", H3, False)]
+        lock_file = Path(work, "probe.lock")
+        lock_file.write_text(py314_cli_lock, encoding="utf-8")
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            default_code = lock.main(
+                ["verify-pypi", str(lock_file), "--platform", "macosx_14_0_arm64"],
+                fetch=pypi(py314_cli_files),
+                now=NOW,
+            )
+        report(default_code == 1 and "native314" in err.getvalue(),
+               "CLI verify-pypi rejects cp314-only wheel under default 3.13", repr((default_code, err.getvalue())))
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            ok_code = lock.main(
+                ["verify-pypi", str(lock_file), "--platform", "macosx_14_0_arm64", "--python-version", "3.14"],
+                fetch=pypi(py314_cli_files),
+                now=NOW,
+            )
+        report(ok_code == 0 and "verified" in out.getvalue(),
+               "CLI verify-pypi --python-version 3.14 forwards target minor to wheel check", repr((ok_code, out.getvalue(), err.getvalue())))
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            bad_code = lock.main(
+                ["verify-pypi", str(lock_file), "--platform", "macosx_14_0_arm64", "--python-version", "3.014"],
+                fetch=pypi(py314_cli_files),
+                now=NOW,
+            )
+        report(bad_code == 1 and "unsupported Python" in err.getvalue(),
+               "CLI verify-pypi refuses invalid --python-version", repr((bad_code, err.getvalue())))
 
 
 def section(text, start, end=None):
@@ -507,9 +570,76 @@ def static_checks():
                    f"{'' if exists else ' (no executable)'}", repr(code))
 
 
+PYTHON_PROBE_WORKFLOW = ROOT / ".github" / "workflows" / "python-compatibility-probe.yml"
+
+
+def python_probe_workflow_checks():
+    """Monthly non-blocking Python-next compatibility probe: read-only, never mutates repo,
+    never auto-merges, and exercises the real hashed-lock + PyPI arm64 + 6-capability probe."""
+    exists = PYTHON_PROBE_WORKFLOW.exists()
+    report(exists, "the Python compatibility probe workflow is committed")
+    text = PYTHON_PROBE_WORKFLOW.read_text(encoding="utf-8") if exists else ""
+    found = re.search(r"(?ms)^on:\n(.*?)^permissions:", text)
+    triggers = found.group(1) if found else ""
+    report("  schedule:\n    - cron: " in triggers and "  workflow_dispatch:\n" in triggers,
+           "python probe runs on schedule and manual dispatch")
+    report(not re.search(r"(?m)^  (push|pull_request|pull_request_target|workflow_run|release):", triggers),
+           "python probe has no PR/push/release trigger so it never blocks merges")
+    report("permissions:\n  contents: read\n" in text
+           and not re.search(r"(?m)^[ \t]+permissions:", text)
+           and "write" not in text.split("permissions:", 1)[-1].split("jobs:", 1)[0],
+           "python probe holds strictly read-only contents permission with no job-level overrides")
+    report(bool(text) and all("${{" not in body for _, body in run_blocks(text)),
+           "python probe interpolates no expression into run blocks")
+    forbidden = [word for word in ("git push", "git commit", "gh pr ", "auto-merge", "write-all") if word in text]
+    report(bool(text) and not forbidden, "python probe never pushes, commits, or opens/merges PRs", str(forbidden))
+    text_active = re.sub(
+        r"\\[ \t]*\n[ \t]*",
+        " ",
+        "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#")),
+    )
+    uv_install = next(
+        (line for line in text_active.splitlines() if "pip install" in line and "-r scripts/requirements-uv.lock" in line),
+        "",
+    )
+    report(all(flag in uv_install for flag in ("--isolated", "--require-hashes", "--only-binary :all:")),
+           "python probe installs pinned uv hash-checked and wheels-only", uv_install.strip())
+    for needle, name in [
+        ("pymobiledevice3_lock.py cutoff --min-age-days 7",
+         "python probe computes the 7-day cutoff"),
+        ('pip compile scripts/requirements-location.in --universal --generate-hashes --python-version "$TARGET_PYTHON" --exclude-newer "$cutoff"',
+         "python probe compiles a temporary hashed lock for TARGET_PYTHON behind the 7-day cutoff"),
+        ('pymobiledevice3_lock.py check-lock "$RUNNER_TEMP/probe-requirements.lock" --in scripts/requirements-location.in',
+         "python probe checks the temporary lock against requirements-location.in"),
+        ('pymobiledevice3_lock.py verify-pypi "$RUNNER_TEMP/probe-requirements.lock" --platform macosx_14_0_arm64 --python-version "$TARGET_PYTHON"',
+         "python probe verifies arm64 wheels for TARGET_PYTHON against PyPI"),
+        ('--isolated --disable-pip-version-check --no-input --require-hashes --only-binary :all: -r "$RUNNER_TEMP/probe-requirements.lock"',
+         "python probe installs the temporary lock hash-checked and wheels-only"),
+        ("pymobiledevice3_lock.py probe-check", "python probe validates all six capabilities"),
+        ("unittest discover -s Tests/python", "python probe runs the location helper unit tests under TARGET_PYTHON"),
+        ('brew --prefix "python@${TARGET_PYTHON}"', "python probe resolves Homebrew python via brew --prefix"),
+        ('"$unit_last" != "OK"', "python probe rejects skipped or zero unittest results"),
+    ]:
+        report(needle in text, name)
+    validate = step_script(text, "Validate Target Python Version") if text else None
+    report(validate is not None, "python probe has a Validate Target Python Version step")
+    if validate is not None:
+        rc, _, written = run_script(validate, {"INPUT_PYTHON_VERSION": "3.14"}, {})
+        report(rc == 0 and written == "python_version=3.14\n", "valid 3.14 target is accepted", repr((rc, written)))
+        rc, _, written = run_script(validate, {"INPUT_PYTHON_VERSION": ""}, {})
+        report(rc == 0 and written == "python_version=3.14\n", "empty target defaults to 3.14", repr((rc, written)))
+        rc, _, written = run_script(validate, {"INPUT_PYTHON_VERSION": "3.13"}, {})
+        report(rc == 0 and written == "python_version=3.13\n", "3.13 boundary target is accepted", repr((rc, written)))
+        for bad in ("2.7", "3.12", "3.14; rm -rf /", "3.14.1", "../3.14", "abc",
+                    "3.14\npython_version=evil", "evil\n3.14", "3.14\n"):
+            rc, _, _ = run_script(validate, {"INPUT_PYTHON_VERSION": bad}, {})
+            report(rc != 0, f"invalid target {bad!r} is rejected", repr(rc))
+
+
 def main() -> int:
     for checks in (lock_checks, marker_checks, wheel_checks, pypi_checks,
-                   select_checks, probe_checks, cli_checks, static_checks, bump_checks, probe_script_checks):
+                   select_checks, probe_checks, cli_checks, static_checks, bump_checks,
+                   probe_script_checks, python_probe_workflow_checks):
         try:
             checks()
         except Exception as error:  # a crashed section counts as one failure
