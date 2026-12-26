@@ -875,11 +875,13 @@ final class FastDeviceDiscoveryTests: XCTestCase {
 
         // An opaque advert alone must not fabricate visibility: an empty scan leaves devices empty.
         browser.advertAppeared()
-        try await waitUntil("first advert scan") { lock.withLock { usbmuxCalls } == 1 }
+        try await waitUntil("first advert scan completes") {
+            lock.withLock { usbmuxCalls } == 1 && !manager.isScanning && !manager.isDiscoveryAdvertWakeInFlight
+        }
         XCTAssertTrue(manager.devices.isEmpty)
         XCTAssertTrue(browser.isBrowsing)
 
-        // Rapid plain adverts inside the rate-limit window do not spam scans.
+        // Rapid plain adverts inside the rate-limit window do not spam scans (task already finished, so limiter blocks it).
         clock.now += 2
         browser.advertAppeared()
         await settle()
@@ -906,10 +908,14 @@ final class FastDeviceDiscoveryTests: XCTestCase {
         try await waitUntil("browser armed in wifi mode") { browser.isBrowsing }
 
         manager.setConnectionMode(.usb)
-        try await waitUntil("browser stopped in usb mode") { !browser.isBrowsing }
+        try await waitUntil("usb mode task settled") {
+            !browser.isBrowsing && TunneldManager.shared.preferredMode == .usb && !manager.isScanning
+        }
 
         manager.setConnectionMode(.wifi)
-        try await waitUntil("browser re-armed in wifi mode") { browser.isBrowsing }
+        try await waitUntil("wifi mode task settled") {
+            browser.isBrowsing && TunneldManager.shared.preferredMode == .wifi && !manager.isScanning
+        }
 
         manager.stopAutoRefresh()
         XCTAssertFalse(browser.isBrowsing)

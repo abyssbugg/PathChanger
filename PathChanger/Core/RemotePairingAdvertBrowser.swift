@@ -51,6 +51,8 @@ enum RemotePairingBrowseRestart {
 struct RemotePairingAdvertTracker {
     /// How soon after a withdrawal a new advert counts as its replacement.
     static let replacementWindow: TimeInterval = 5
+    /// Upper bound on tracked LAN advert identities so an mDNS flood cannot exhaust memory.
+    static let maxTrackedAdverts = 256
 
     private var known: Set<String>?
     /// When an advert last left, until a replacement uses it.
@@ -68,11 +70,14 @@ struct RemotePairingAdvertTracker {
     /// within `replacementWindow` after another left (also in the same update). Each
     /// withdrawal makes at most one replacement.
     mutating func news(present: Set<String>, changed: Set<String>, at now: Date) -> RemotePairingAdvertNews? {
-        defer { known = present }
+        let boundedPresent: Set<String> = present.count <= Self.maxTrackedAdverts
+            ? present
+            : Set(present.sorted().prefix(Self.maxTrackedAdverts))
+        defer { known = boundedPresent }
         guard let known else { return nil }
-        if !known.subtracting(present).isEmpty { lastWithdrawal = now }
-        let appeared = !present.subtracting(known).isEmpty
-        guard appeared || !changed.isDisjoint(with: present) else { return nil }
+        if !known.subtracting(boundedPresent).isEmpty { lastWithdrawal = now }
+        let appeared = !boundedPresent.subtracting(known).isEmpty
+        guard appeared || !changed.isDisjoint(with: boundedPresent) else { return nil }
         if appeared, let lastWithdrawal {
             let elapsed = now.timeIntervalSince(lastWithdrawal)
             if elapsed >= 0, elapsed <= Self.replacementWindow {
@@ -220,6 +225,8 @@ final class DeviceDiscoveryAdvertCoordinator {
         guard !wasArmed else { return }
         startBrowsing()
     }
+
+    var isWakeInFlight: Bool { refreshTask != nil }
 
     func stopAll() {
         update(armed: false, onWake: {})
