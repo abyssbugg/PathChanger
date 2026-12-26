@@ -389,8 +389,10 @@ struct SimulationView: View {
             .shadow(color: Organic.shadow.opacity(0.08), radius: 3, y: 1)
         }
         .buttonStyle(.plain)
-        .help(L10n.text("map.lookAround.button", "Look Around"))
-        .accessibilityLabel(L10n.text("map.lookAround.button", "Look Around"))
+        .help(active ? L10n.text("action.close", "Close") : L10n.text("map.lookAround.button", "Look Around"))
+        .accessibilityLabel(
+            active ? L10n.text("action.close", "Close") : L10n.text("map.lookAround.button", "Look Around")
+        )
         .accessibilityIdentifier("map.lookAround")
     }
 
@@ -431,13 +433,14 @@ struct SimulationView: View {
             )
         }
         .frame(width: 36, height: 36)
-        .help("Map style and layers")
-        .accessibilityLabel("Map style and layers")
+        .help(L10n.text("map.modes.button", "Map style and layers"))
+        .accessibilityLabel(L10n.text("map.modes.button", "Map style and layers"))
         .accessibilityIdentifier("map.styleAndLayers")
     }
 
     private func toggle3DCamera() {
-        let next = MapCameraState.toggled3D(from: lastKnownCamera, fallbackRegion: currentRegion)
+        let camera = lastKnownCamera?.isEffectivelyFlat == true ? nil : lastKnownCamera
+        let next = MapCameraState.toggled3D(from: camera, fallbackRegion: currentRegion)
         lastKnownCamera = next
         withAnimation(.easeInOut(duration: 0.25)) {
             position = next.cameraPosition

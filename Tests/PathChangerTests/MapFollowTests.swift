@@ -562,6 +562,7 @@ final class LookAroundControllerTests: XCTestCase {
     private actor ScriptedLookAroundFetcher: LookAroundSceneFetching {
         private var handlers: [(LocationCoordinate) async throws -> MKLookAroundScene?] = []
         private(set) var requestedCoordinates: [LocationCoordinate] = []
+        private(set) var completedFetches = 0
 
         func enqueue(_ handler: @escaping (LocationCoordinate) async throws -> MKLookAroundScene?) {
             handlers.append(handler)
@@ -569,6 +570,7 @@ final class LookAroundControllerTests: XCTestCase {
 
         func fetchScene(at coordinate: LocationCoordinate) async throws -> MKLookAroundScene? {
             requestedCoordinates.append(coordinate)
+            defer { completedFetches += 1 }
             guard !handlers.isEmpty else { return nil }
             let next = handlers.removeFirst()
             return try await next(coordinate)
@@ -629,6 +631,8 @@ final class LookAroundControllerTests: XCTestCase {
 
         // Rapid second request cancels/supersedes first slow request so stale completion never wins.
         let gate = ReconnectTestGate()
+        let beforeStale = await fetcher.requestedCoordinates.count
+        let completedBeforeStale = await fetcher.completedFetches
         await fetcher.enqueue { _ in
             await gate.wait()
             throw DummyLookupError()
@@ -637,24 +641,30 @@ final class LookAroundControllerTests: XCTestCase {
         controller.requestLookAround(at: firstPoint)
         XCTAssertTrue(controller.phase.isLoading)
         XCTAssertEqual(controller.phase.activeCoordinate, firstPoint)
+        try await waitUntil("first request reaches fetcher") { await fetcher.requestedCoordinates.count == beforeStale + 1 }
         controller.requestLookAround(at: secondPoint)
         try await waitUntil("second request completes") { controller.phase == .unavailable(self.secondPoint) }
         await gate.open()
-        for _ in 0..<10 { try? await Task.sleep(nanoseconds: 2_000_000) }
+        try await waitUntil("released first fetch completes") { await fetcher.completedFetches == completedBeforeStale + 2 }
+        await Task.yield()
         XCTAssertEqual(controller.phase, .unavailable(secondPoint), "stale first request must not overwrite second")
 
         // Dismiss while a request is in flight stays idle even after the slow request resolves.
         let dismissGate = ReconnectTestGate()
+        let beforeDismiss = await fetcher.requestedCoordinates.count
+        let completedBeforeDismiss = await fetcher.completedFetches
         await fetcher.enqueue { _ in
             await dismissGate.wait()
             throw DummyLookupError()
         }
         controller.requestLookAround(at: firstPoint)
+        try await waitUntil("dismissed request reaches fetcher") { await fetcher.requestedCoordinates.count == beforeDismiss + 1 }
         controller.dismiss()
         XCTAssertEqual(controller.phase, .idle)
         XCTAssertFalse(controller.isExpanded)
         await dismissGate.open()
-        for _ in 0..<10 { try? await Task.sleep(nanoseconds: 2_000_000) }
+        try await waitUntil("released dismissed fetch completes") { await fetcher.completedFetches == completedBeforeDismiss + 1 }
+        await Task.yield()
         XCTAssertEqual(controller.phase, .idle, "late completion after dismiss must stay idle")
     }
 

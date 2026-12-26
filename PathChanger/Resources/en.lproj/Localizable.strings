@@ -473,6 +473,7 @@
 "map.control.switch3D" = "Switch to 3D view";
 "map.control.switch2D" = "Switch to 2D view";
 "map.modes.title" = "Map Modes";
+"map.modes.button" = "Map style and layers";
 "map.modes.explore" = "Explore";
 "map.modes.driving" = "Driving";
 "map.modes.satellite" = "Satellite";

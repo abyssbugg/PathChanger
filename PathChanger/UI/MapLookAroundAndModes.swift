@@ -480,29 +480,32 @@ struct LookAroundOverlayCard: View {
     var maxCardSize: CGSize = CGSize(width: 540, height: 340)
 
     var body: some View {
-        switch controller.phase {
-        case .idle:
-            EmptyView()
-        case .loading:
-            statusPill(
-                text: L10n.text("map.lookAround.loading", "Loading Look Around…"),
-                showsSpinner: true
-            )
-        case .unavailable:
-            statusPill(
-                text: L10n.text("map.lookAround.unavailable", "Look Around isn't available here"),
-                showsSpinner: false
-            )
-        case .failed(_, let message):
-            statusPill(
-                text: message.isEmpty
-                    ? L10n.text("map.lookAround.unavailable", "Look Around isn't available here")
-                    : message,
-                showsSpinner: false
-            )
-        case .available(_, let scene):
-            availableCard(scene: scene)
+        Group {
+            switch controller.phase {
+            case .idle:
+                EmptyView()
+            case .loading:
+                statusPill(
+                    text: L10n.text("map.lookAround.loading", "Loading Look Around…"),
+                    showsSpinner: true
+                )
+            case .unavailable:
+                statusPill(
+                    text: L10n.text("map.lookAround.unavailable", "Look Around isn't available here"),
+                    showsSpinner: false
+                )
+            case .failed(_, let message):
+                statusPill(
+                    text: message.isEmpty
+                        ? L10n.text("map.lookAround.unavailable", "Look Around isn't available here")
+                        : message,
+                    showsSpinner: false
+                )
+            case .available(_, let scene):
+                availableCard(scene: scene)
+            }
         }
+        .onExitCommand { controller.dismiss() }
     }
 
     private func availableCard(scene: MKLookAroundScene) -> some View {
@@ -571,7 +574,6 @@ struct LookAroundOverlayCard: View {
                 .stroke(Organic.neutral300, lineWidth: 1)
         )
         .shadow(color: Organic.shadow.opacity(0.24), radius: 14, y: 6)
-        .onExitCommand { controller.dismiss() }
         .accessibilityIdentifier("map.lookAround.card")
     }
 

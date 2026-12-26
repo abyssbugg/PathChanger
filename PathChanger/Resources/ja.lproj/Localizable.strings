@@ -473,6 +473,7 @@
 "map.control.switch3D" = "3D 表示に切り替え";
 "map.control.switch2D" = "2D 表示に切り替え";
 "map.modes.title" = "地図モード";
+"map.modes.button" = "地図のスタイルとレイヤー";
 "map.modes.explore" = "地図";
 "map.modes.driving" = "運転";
 "map.modes.satellite" = "航空写真";
