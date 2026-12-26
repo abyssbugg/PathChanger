@@ -69,8 +69,8 @@ def self_tests() -> None:
 
 def repository_checks() -> None:
     workflows = sorted([*(ROOT / ".github/workflows").glob("*.yml"), *(ROOT / ".github/workflows").glob("*.yaml")])
-    report(len(workflows) >= 3, "the release, release-validation and bump workflows are present", str([w.name for w in workflows]))
-    allowed = {"release.yml", "release-validation.yml", "pymobiledevice3-bump.yml"}
+    report(len(workflows) >= 4, "the release, release-validation, bump and python-probe workflows are present", str([w.name for w in workflows]))
+    allowed = {"release.yml", "release-validation.yml", "pymobiledevice3-bump.yml", "python-compatibility-probe.yml"}
     extra = sorted(w.name for w in workflows if w.name not in allowed)
     report(not extra, "GitHub Actions runs no development CI: CircleCI is the only CI (owner decision 2026-12-15)", str(extra))
     for path in workflows:
@@ -130,8 +130,6 @@ def _parse_uv_lock_entries(lock_text: str) -> list[tuple[str, list[str], bool]]:
 
 def tool_pin_checks() -> None:
     """BL-033: CI tool installs are version- and checksum-pinned, never floating."""
-    bump_raw = (ROOT / ".github/workflows/pymobiledevice3-bump.yml").read_text(encoding="utf-8")
-    bump = re.sub(r"\\[ \t]*\n[ \t]*", " ", _strip_comment_lines(bump_raw))
     uv_lock_path = ROOT / "scripts/requirements-uv.lock"
     report(uv_lock_path.exists(), "scripts/requirements-uv.lock exists for uv hash pinning")
     if uv_lock_path.exists():
@@ -144,23 +142,26 @@ def tool_pin_checks() -> None:
                "scripts/requirements-uv.lock parses solely as uv==0.13.10 with valid SHA-256 hashes")
         report(len(entries) == 1 and arm64_sha in entries[0][1],
                "scripts/requirements-uv.lock includes the macOS arm64 wheel SHA-256 on uv==0.13.10")
-    uv_line = next(
-        (line for line in bump.splitlines() if "pip install" in line and "-r scripts/requirements-uv.lock" in line),
-        "",
-    )
-    report(
-        bool(uv_line)
-        and "--require-hashes" in uv_line
-        and "--only-binary :all:" in uv_line
-        and "--isolated" in uv_line,
-        "pymobiledevice3-bump.yml installs uv with --isolated --require-hashes --only-binary :all:",
-        uv_line,
-    )
-    direct_uv = any(
-        "pip install" in line and re.search(r"""(?<![\w.-])uv(?=\s|$|[<>=!~'"])""", line)
-        for line in bump.splitlines()
-    )
-    report(not direct_uv, "pymobiledevice3-bump.yml never runs a direct pip install of uv (single- or multi-line)")
+    for wf_name in ("pymobiledevice3-bump.yml", "python-compatibility-probe.yml"):
+        wf_raw = (ROOT / ".github/workflows" / wf_name).read_text(encoding="utf-8")
+        wf = re.sub(r"\\[ \t]*\n[ \t]*", " ", _strip_comment_lines(wf_raw))
+        uv_line = next(
+            (line for line in wf.splitlines() if "pip install" in line and "-r scripts/requirements-uv.lock" in line),
+            "",
+        )
+        report(
+            bool(uv_line)
+            and "--require-hashes" in uv_line
+            and "--only-binary :all:" in uv_line
+            and "--isolated" in uv_line,
+            f"{wf_name} installs uv with --isolated --require-hashes --only-binary :all:",
+            uv_line,
+        )
+        direct_uv = any(
+            "pip install" in line and re.search(r"""(?<![\w.-])uv(?=\s|$|[<>=!~'"])""", line)
+            for line in wf.splitlines()
+        )
+        report(not direct_uv, f"{wf_name} never runs a direct pip install of uv (single- or multi-line)")
 
     cci = _strip_comment_lines((ROOT / ".circleci/config.yml").read_text(encoding="utf-8"))
     lint_job = re.search(r"(?ms)^  lint:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|^workflows:|\Z)", cci)
