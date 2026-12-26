@@ -7,7 +7,7 @@
 //  - Visual Map Modes popover (`MapModePreset`, `MapModesPopoverView`) backed honestly by
 //    the existing `@AppStorage` `MapStyleType` and `MapLayerConfiguration` keys
 //  - Native macOS 14+ street-level Look Around (`LookAroundController`, `LookAroundOverlayCard`,
-//    `LookAroundMapPinView`) via `MKLookAroundSceneRequest` and `LookAroundPreview`
+//    `LookAroundMapPinView`) via `MKLookAroundSceneRequest` and `MKLookAroundViewController`
 //
 
 import SwiftUI
@@ -443,6 +443,11 @@ enum LookAroundPhase: Equatable {
         return false
     }
 
+    var isAvailable: Bool {
+        if case .available = self { return true }
+        return false
+    }
+
     var activeCoordinate: LocationCoordinate? {
         switch self {
         case .loading(let coord), .available(let coord, _):
@@ -822,21 +827,23 @@ struct LookAroundOverlayCard: View {
         .onExitCommand { controller.dismiss() }
     }
 
+    /// Edge-to-edge upper-split card dimensions: fills the offered width cleanly without
+    /// pillarboxing while keeping a lower map strip visible underneath (taking priority over
+    /// overlapping trailing controls when expanded or on compact heights until dismissed).
+    static func cardSize(in available: CGSize, isExpanded: Bool) -> CGSize {
+        let width = max(240, available.width)
+        let fraction: CGFloat = isExpanded ? 0.65 : 0.40
+        let minHeight: CGFloat = isExpanded ? 260 : 180
+        let maxHeight: CGFloat = isExpanded ? 480 : 280
+        let targetHeight = min(max(minHeight, available.height * fraction), maxHeight)
+        return CGSize(width: width, height: max(160, min(available.height, targetHeight)))
+    }
+
     private func availableCard(scene: MKLookAroundScene) -> some View {
-        let desiredWidth: CGFloat = controller.isExpanded ? 540 : 340
-        let desiredHeight: CGFloat = controller.isExpanded ? 340 : 216
-        let width = max(240, min(desiredWidth, maxCardSize.width))
-        let height = max(160, min(desiredHeight, maxCardSize.height))
+        let size = Self.cardSize(in: maxCardSize, isExpanded: controller.isExpanded)
         return ZStack(alignment: .top) {
-            LookAroundPreview(
-                initialScene: scene,
-                allowsNavigation: true,
-                showsRoadLabels: true,
-                pointsOfInterest: .all,
-                badgePosition: .bottomTrailing
-            )
-            .id(ObjectIdentifier(scene))
-            .frame(width: width, height: height)
+            InteractiveLookAroundView(scene: scene)
+                .frame(width: size.width, height: size.height)
 
             HStack {
                 Button {
@@ -957,6 +964,7 @@ struct LookAroundOverlayCard: View {
         .overlay(Capsule(style: .circular).stroke(Organic.neutral300, lineWidth: 1))
         .shadow(color: Organic.shadow.opacity(0.14), radius: 8, y: 3)
         .accessibilityIdentifier("map.lookAround.status")
+        .frame(maxWidth: maxCardSize.width, alignment: .trailing)
     }
 }
 

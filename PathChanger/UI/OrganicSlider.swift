@@ -7,6 +7,7 @@
 
 import SwiftUI
 import AppKit
+import MapKit
 
 struct OrganicSliderRow: View {
     let title: String
@@ -198,6 +199,157 @@ private struct PersistentScrollBarsAnchor: NSViewRepresentable {
         deinit {
             if let styleObserver { NotificationCenter.default.removeObserver(styleObserver) }
             if let clipFrameObserver { NotificationCenter.default.removeObserver(clipFrameObserver) }
+        }
+    }
+}
+
+/// Interactive macOS street-level Look Around view wrapping `MKLookAroundViewController`
+/// (unlike SwiftUI `LookAroundPreview`, which letterboxes into a center square and disables
+/// inline navigation on macOS). Fills its frame edge-to-edge with full 360° pan and street walk.
+struct InteractiveLookAroundView: NSViewControllerRepresentable {
+    let scene: MKLookAroundScene
+
+    /// `MKLookAroundViewController.scene` is a `copy` property in Objective-C, so comparing
+    /// `nsViewController.scene !== scene` would always be true and reset camera orientation on
+    /// every SwiftUI redraw. Retaining the last incoming scene reference here also prevents
+    /// heap-address reuse (ABA) if a scene is swapped directly between `.available` states.
+    final class Coordinator {
+        private var appliedScene: AnyObject?
+
+        func shouldApplyScene(_ scene: AnyObject) -> Bool {
+            guard appliedScene !== scene else { return false }
+            appliedScene = scene
+            return true
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSViewController(context: Context) -> MKLookAroundViewController {
+        let controller = MKLookAroundViewController(scene: scene)
+        _ = context.coordinator.shouldApplyScene(scene)
+        controller.isNavigationEnabled = true
+        controller.showsRoadLabels = true
+        controller.pointOfInterestFilter = .includingAll
+        controller.badgePosition = .bottomTrailing
+        controller.view.autoresizingMask = [.width, .height]
+        return controller
+    }
+
+    func updateNSViewController(_ nsViewController: MKLookAroundViewController, context: Context) {
+        if context.coordinator.shouldApplyScene(scene) {
+            nsViewController.scene = scene
+        }
+    }
+}
+
+/// Observes `.leftMouseDown` inside its bounds (and optionally the matching `.leftMouseUp`
+/// anywhere in the app, even after dragging off) while returning every event untouched so
+/// native `NSTextField` editing and SwiftUI `Button` actions are unaffected.
+/// - Fixes fresh-launch clicks where `NSApp.currentEvent` rolls over before SwiftUI runs `.onChange`.
+/// - Lets Search suppress premature blur-collapse between `mouseDown` and `mouseUp` on `→`, `×`,
+///   result rows, and the `[🔍]` toggle, while respecting `isEnabled` behind same-window modals.
+struct SearchClickMonitor: NSViewRepresentable {
+    var isEnabled = true
+    let onMouseDown: @MainActor () -> Void
+    var onMouseUpAfterDown: (@MainActor () -> Void)?
+
+    func makeNSView(context: Context) -> MonitorView {
+        MonitorView(isEnabled: isEnabled, onMouseDown: onMouseDown, onMouseUpAfterDown: onMouseUpAfterDown)
+    }
+
+    func updateNSView(_ nsView: MonitorView, context: Context) {
+        nsView.isEnabled = isEnabled
+        nsView.onMouseDown = onMouseDown
+        nsView.onMouseUpAfterDown = onMouseUpAfterDown
+    }
+
+    static func dismantleNSView(_ nsView: MonitorView, coordinator: ()) {
+        nsView.uninstall()
+    }
+
+    final class MonitorView: NSView {
+        var isEnabled: Bool
+        var onMouseDown: @MainActor () -> Void
+        var onMouseUpAfterDown: (@MainActor () -> Void)?
+        private nonisolated(unsafe) var monitor: Any?
+        private nonisolated(unsafe) var resignObserver: NSObjectProtocol?
+        private var isTrackingDown = false
+
+        init(
+            isEnabled: Bool,
+            onMouseDown: @escaping @MainActor () -> Void,
+            onMouseUpAfterDown: (@MainActor () -> Void)?
+        ) {
+            self.isEnabled = isEnabled
+            self.onMouseDown = onMouseDown
+            self.onMouseUpAfterDown = onMouseUpAfterDown
+            super.init(frame: .zero)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil { installIfNeeded() } else { uninstall() }
+        }
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            if newWindow !== window { uninstall() }
+            super.viewWillMove(toWindow: newWindow)
+        }
+
+        private func installIfNeeded() {
+            guard monitor == nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { [weak self] event in
+                guard let self else { return event }
+                MainActor.assumeIsolated { self.handle(event) }
+                return event
+            }
+            resignObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.didResignKeyNotification, object: window, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.finishTrackingIfNeeded() }
+            }
+        }
+
+        @MainActor
+        private func handle(_ event: NSEvent) {
+            if event.type == .leftMouseUp {
+                finishTrackingIfNeeded()
+                return
+            }
+            guard isEnabled, let win = window, event.window === win, !isHiddenOrHasHiddenAncestor else { return }
+            let point = convert(event.locationInWindow, from: nil)
+            guard bounds.contains(point) else { return }
+            onMouseDown()
+            if onMouseUpAfterDown != nil { isTrackingDown = true }
+        }
+
+        @MainActor
+        private func finishTrackingIfNeeded() {
+            guard isTrackingDown else { return }
+            isTrackingDown = false
+            let callback = onMouseUpAfterDown
+            DispatchQueue.main.async { callback?() }
+        }
+
+        func uninstall() {
+            finishTrackingIfNeeded()
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+                self.monitor = nil
+            }
+            if let resignObserver {
+                NotificationCenter.default.removeObserver(resignObserver)
+                self.resignObserver = nil
+            }
+        }
+
+        deinit {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
         }
     }
 }
