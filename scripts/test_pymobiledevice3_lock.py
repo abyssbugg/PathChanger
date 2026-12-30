@@ -476,6 +476,7 @@ def bump_checks():
     report(all(flag in install for flag in ("--isolated", "--require-hashes", "--only-binary :all:")),
            "bump installs the new lock hash-checked, wheels only", install.strip())
     for needle, name in [
+        ('brew --prefix python@3.13', "bump resolves Homebrew Python 3.13 via brew --prefix"),
         ("pymobiledevice3_lock.py check-lock scripts/requirements-location.lock --in scripts/requirements-location.in",
          "bump checks the new lock against its input"),
         ("pymobiledevice3_lock.py verify-pypi scripts/requirements-location.lock --platform macosx_14_0_arm64",

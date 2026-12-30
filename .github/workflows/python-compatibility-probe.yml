@@ -23,14 +23,11 @@ concurrency:
   group: python-compatibility-probe-${{ github.event.inputs.python_version || '3.14' }}
   cancel-in-progress: false
 
-env:
-  # CI-1: Pin one GA Xcode on the xcode-27 Apple Silicon image.
-  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
-
 jobs:
   probe:
     name: Probe Next Python Minor Compatibility
-    runs-on: xcode-27
+    # Non-Xcode Python maintenance job: use standard Apple Silicon GitHub-hosted runner.
+    runs-on: macos-26
     timeout-minutes: 30
 
     steps:
