@@ -541,27 +541,46 @@ final class InteractiveLookAroundLayoutTests: XCTestCase {
         )
         monitorView.frame = NSRect(x: 20, y: 20, width: 100, height: 40)
         window.contentView?.addSubview(monitorView)
+        window.layoutIfNeeded()
+        // Let AppKit finish realizing the window and drain any stale mouse events left by earlier tests.
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        while NSApp.nextEvent(matching: [.leftMouseDown, .leftMouseUp], until: nil, inMode: .default, dequeue: true) != nil {}
+        XCTAssertGreaterThan(window.windowNumber, 0, "ordered window must have a valid windowNumber")
 
+        var nextEventNumber = 100
         func send(_ type: NSEvent.EventType, at point: NSPoint) throws {
+            nextEventNumber += 1
+            let expectedNumber = nextEventNumber
             let event = try XCTUnwrap(NSEvent.mouseEvent(
                 with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+                windowNumber: window.windowNumber, context: nil, eventNumber: expectedNumber, clickCount: 1, pressure: 1
             ))
+            XCTAssertTrue(event.window === window, "synthetic event must resolve to the target test window")
             NSApp.postEvent(event, atStart: true)
-            if let dequeued = NSApp.nextEvent(
-                matching: [.leftMouseDown, .leftMouseUp],
-                until: Date().addingTimeInterval(0.1),
-                inMode: .default,
-                dequeue: true
-            ) {
+            let deadline = Date().addingTimeInterval(1.0)
+            while Date() < deadline {
+                guard let dequeued = NSApp.nextEvent(
+                    matching: [.leftMouseDown, .leftMouseUp],
+                    until: deadline,
+                    inMode: .default,
+                    dequeue: true
+                ) else { break }
                 NSApp.sendEvent(dequeued)
+                if dequeued.eventNumber == expectedNumber { return }
+            }
+            XCTFail("timed out waiting for synthetic mouse event #\(expectedNumber) to dequeue")
+        }
+
+        func drainMainQueue() async {
+            await withCheckedContinuation { continuation in
+                DispatchQueue.main.async { continuation.resume() }
             }
         }
 
         // Outside click is ignored.
         try send(.leftMouseDown, at: NSPoint(x: 250, y: 150))
         try send(.leftMouseUp, at: NSPoint(x: 250, y: 150))
-        await Task.yield()
+        await drainMainQueue()
         XCTAssertEqual(downCount, 0)
         XCTAssertEqual(upCount, 0)
 
@@ -569,14 +588,14 @@ final class InteractiveLookAroundLayoutTests: XCTestCase {
         try send(.leftMouseDown, at: NSPoint(x: 50, y: 35))
         XCTAssertEqual(downCount, 1)
         try send(.leftMouseUp, at: NSPoint(x: 260, y: 160))
-        try await Task.sleep(nanoseconds: 30_000_000)
+        await drainMainQueue()
         XCTAssertEqual(upCount, 1, "dragging off before mouseUp must still trigger onMouseUpAfterDown so internal-click state never sticks")
 
         // Disabled monitor (e.g. OrganicSettingsSheet covering window) ignores clicks inside bounds.
         monitorView.isEnabled = false
         try send(.leftMouseDown, at: NSPoint(x: 50, y: 35))
         try send(.leftMouseUp, at: NSPoint(x: 50, y: 35))
-        try await Task.sleep(nanoseconds: 30_000_000)
+        await drainMainQueue()
         XCTAssertEqual(downCount, 1, "disabled SearchClickMonitor must ignore clicks behind Settings")
         XCTAssertEqual(upCount, 1)
 
@@ -586,7 +605,7 @@ final class InteractiveLookAroundLayoutTests: XCTestCase {
         try send(.leftMouseDown, at: NSPoint(x: 50, y: 35))
         XCTAssertEqual(downCount, 2)
         monitorView.removeFromSuperview()
-        try await Task.sleep(nanoseconds: 30_000_000)
+        await drainMainQueue()
         XCTAssertEqual(upCount, 2, "unmounting mid-down must flush onMouseUpAfterDown so searchInternalClickActive never leaks")
         try send(.leftMouseDown, at: NSPoint(x: 50, y: 35))
         XCTAssertEqual(downCount, 2, "removed SearchClickMonitor must not fire")
