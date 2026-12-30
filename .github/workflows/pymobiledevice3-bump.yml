@@ -27,17 +27,13 @@ concurrency:
   group: pymobiledevice3-bump
   cancel-in-progress: false
 
-env:
-  # CI-1: GitHub retired macos-14 on 2026-11-02 (jobs were cancelled before start).
-  # Pin one GA Xcode on the xcode-27 Apple Silicon image so an image default change
-  # can never silently change the toolchain.
-  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
-
 jobs:
   bump:
     name: Propose pymobiledevice3 Lock Bump
+    # Non-Xcode Python maintenance job: use standard Apple Silicon GitHub-hosted runner
+    # (xcode-27 timed out after 15m without runner acquisition on run 52250173205).
     if: vars.PYMOBILEDEVICE3_BUMP_ENABLED == 'true'
-    runs-on: xcode-27
+    runs-on: macos-26
     timeout-minutes: 30
 
     steps:
@@ -114,7 +110,7 @@ jobs:
         fi
         cutoff="$CUTOFF"
         brew install python@3.13
-        PY=/opt/homebrew/bin/python3.13
+        PY="$(brew --prefix python@3.13)/bin/python3.13"
         "$PY" -m venv "$RUNNER_TEMP/tools"
         "$RUNNER_TEMP/tools/bin/python" -m pip install --isolated --disable-pip-version-check --no-input --require-hashes --only-binary :all: -r scripts/requirements-uv.lock
         export PATH="$RUNNER_TEMP/tools/bin:$PATH"
