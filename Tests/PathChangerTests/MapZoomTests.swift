@@ -428,10 +428,13 @@ extension GUIArrangementSnapshotTests {
 
 @MainActor
 final class InteractiveLookAroundLayoutTests: XCTestCase {
-    private func source(_ relativePath: String) throws -> String {
-        let root = URL(fileURLWithPath: #filePath)
+    private func repoRoot() -> URL {
+        URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        return try String(contentsOf: root.appendingPathComponent(relativePath), encoding: .utf8)
+    }
+
+    private func source(_ relativePath: String) throws -> String {
+        try String(contentsOf: repoRoot().appendingPathComponent(relativePath), encoding: .utf8)
     }
 
     func testLookAroundUsesInteractiveMKLookAroundViewControllerAndEdgeToEdgeUpperSplitSizing() throws {
@@ -538,27 +541,46 @@ final class InteractiveLookAroundLayoutTests: XCTestCase {
         )
         monitorView.frame = NSRect(x: 20, y: 20, width: 100, height: 40)
         window.contentView?.addSubview(monitorView)
+        window.layoutIfNeeded()
+        // Let AppKit finish realizing the window and drain any stale mouse events left by earlier tests.
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        while NSApp.nextEvent(matching: [.leftMouseDown, .leftMouseUp], until: nil, inMode: .default, dequeue: true) != nil {}
+        XCTAssertGreaterThan(window.windowNumber, 0, "ordered window must have a valid windowNumber")
 
+        var nextEventNumber = 100
         func send(_ type: NSEvent.EventType, at point: NSPoint) throws {
+            nextEventNumber += 1
+            let expectedNumber = nextEventNumber
             let event = try XCTUnwrap(NSEvent.mouseEvent(
                 with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+                windowNumber: window.windowNumber, context: nil, eventNumber: expectedNumber, clickCount: 1, pressure: 1
             ))
+            XCTAssertTrue(event.window === window, "synthetic event must resolve to the target test window")
             NSApp.postEvent(event, atStart: true)
-            if let dequeued = NSApp.nextEvent(
-                matching: [.leftMouseDown, .leftMouseUp],
-                until: Date().addingTimeInterval(0.1),
-                inMode: .default,
-                dequeue: true
-            ) {
+            let deadline = Date().addingTimeInterval(1.0)
+            while Date() < deadline {
+                guard let dequeued = NSApp.nextEvent(
+                    matching: [.leftMouseDown, .leftMouseUp],
+                    until: deadline,
+                    inMode: .default,
+                    dequeue: true
+                ) else { break }
                 NSApp.sendEvent(dequeued)
+                if dequeued.eventNumber == expectedNumber { return }
+            }
+            XCTFail("timed out waiting for synthetic mouse event #\(expectedNumber) to dequeue")
+        }
+
+        func drainMainQueue() async {
+            await withCheckedContinuation { continuation in
+                DispatchQueue.main.async { continuation.resume() }
             }
         }
 
         // Outside click is ignored.
         try send(.leftMouseDown, at: NSPoint(x: 250, y: 150))
         try send(.leftMouseUp, at: NSPoint(x: 250, y: 150))
-        await Task.yield()
+        await drainMainQueue()
         XCTAssertEqual(downCount, 0)
         XCTAssertEqual(upCount, 0)
 
@@ -566,14 +588,14 @@ final class InteractiveLookAroundLayoutTests: XCTestCase {
         try send(.leftMouseDown, at: NSPoint(x: 50, y: 35))
         XCTAssertEqual(downCount, 1)
         try send(.leftMouseUp, at: NSPoint(x: 260, y: 160))
-        try await Task.sleep(nanoseconds: 30_000_000)
+        await drainMainQueue()
         XCTAssertEqual(upCount, 1, "dragging off before mouseUp must still trigger onMouseUpAfterDown so internal-click state never sticks")
 
         // Disabled monitor (e.g. OrganicSettingsSheet covering window) ignores clicks inside bounds.
         monitorView.isEnabled = false
         try send(.leftMouseDown, at: NSPoint(x: 50, y: 35))
         try send(.leftMouseUp, at: NSPoint(x: 50, y: 35))
-        try await Task.sleep(nanoseconds: 30_000_000)
+        await drainMainQueue()
         XCTAssertEqual(downCount, 1, "disabled SearchClickMonitor must ignore clicks behind Settings")
         XCTAssertEqual(upCount, 1)
 
@@ -583,7 +605,7 @@ final class InteractiveLookAroundLayoutTests: XCTestCase {
         try send(.leftMouseDown, at: NSPoint(x: 50, y: 35))
         XCTAssertEqual(downCount, 2)
         monitorView.removeFromSuperview()
-        try await Task.sleep(nanoseconds: 30_000_000)
+        await drainMainQueue()
         XCTAssertEqual(upCount, 2, "unmounting mid-down must flush onMouseUpAfterDown so searchInternalClickActive never leaks")
         try send(.leftMouseDown, at: NSPoint(x: 50, y: 35))
         XCTAssertEqual(downCount, 2, "removed SearchClickMonitor must not fire")
@@ -604,5 +626,88 @@ final class InteractiveLookAroundLayoutTests: XCTestCase {
         XCTAssertFalse(coordinator.shouldApplyScene(first), "same scene reference must not re-assign MKLookAroundViewController.scene copy on redraw")
         XCTAssertTrue(coordinator.shouldApplyScene(second), "a newly fetched scene must update the controller")
         XCTAssertFalse(coordinator.shouldApplyScene(second), "subsequent redraws of the new scene must preserve camera orientation")
+    }
+
+    func testLookAroundAppleMapsURLValidatesCoordinateAndBuildsUnifiedLookAroundLink() throws {
+        let valid = LocationCoordinate(latitude: 37.7749, longitude: -122.4194)
+        let url = try XCTUnwrap(LookAroundExternalURL.appleMapsURL(for: valid))
+        XCTAssertEqual(url.absoluteString, "https://maps.apple.com/look-around?coordinate=37.774900,-122.419400")
+
+        // Valid extreme bounds, sub-unit negative values, and negative-zero / microdegree rounding.
+        let minBound = try XCTUnwrap(LookAroundExternalURL.appleMapsURL(for: LocationCoordinate(latitude: -90, longitude: -180)))
+        XCTAssertEqual(minBound.absoluteString, "https://maps.apple.com/look-around?coordinate=-90.000000,-180.000000")
+        let maxBound = try XCTUnwrap(LookAroundExternalURL.appleMapsURL(for: LocationCoordinate(latitude: 90, longitude: 180)))
+        XCTAssertEqual(maxBound.absoluteString, "https://maps.apple.com/look-around?coordinate=90.000000,180.000000")
+        let zeroURL = try XCTUnwrap(LookAroundExternalURL.appleMapsURL(for: LocationCoordinate(latitude: -0.0, longitude: -0.0000001)))
+        XCTAssertEqual(zeroURL.absoluteString, "https://maps.apple.com/look-around?coordinate=0.000000,0.000000")
+        let subUnit = try XCTUnwrap(LookAroundExternalURL.appleMapsURL(for: LocationCoordinate(latitude: -0.000001, longitude: 0.0005)))
+        XCTAssertEqual(subUnit.absoluteString, "https://maps.apple.com/look-around?coordinate=-0.000001,0.000500")
+
+        // Out-of-range and non-finite coordinates must never build a malformed URL.
+        XCTAssertNil(LookAroundExternalURL.appleMapsURL(for: LocationCoordinate(latitude: 95, longitude: 0)))
+        XCTAssertNil(LookAroundExternalURL.appleMapsURL(for: LocationCoordinate(latitude: -91, longitude: 0)))
+        XCTAssertNil(LookAroundExternalURL.appleMapsURL(for: LocationCoordinate(latitude: 0, longitude: -181)))
+        XCTAssertNil(LookAroundExternalURL.appleMapsURL(for: LocationCoordinate(latitude: 0, longitude: 181)))
+        XCTAssertNil(LookAroundExternalURL.appleMapsURL(for: LocationCoordinate(latitude: .nan, longitude: 0)))
+        XCTAssertNil(LookAroundExternalURL.appleMapsURL(for: LocationCoordinate(latitude: 0, longitude: .infinity)))
+        XCTAssertNil(LookAroundExternalURL.appleMapsURL(for: LocationCoordinate(latitude: 0, longitude: -.infinity)))
+
+        // Opener helper forwards valid Look Around URL and skips opener for invalid coordinates.
+        var openedURLs: [URL] = []
+        XCTAssertTrue(LookAroundExternalURL.openInAppleMaps(valid, opener: { openedURLs.append($0); return true }))
+        XCTAssertEqual(openedURLs.map(\.absoluteString), ["https://maps.apple.com/look-around?coordinate=37.774900,-122.419400"])
+        XCTAssertFalse(LookAroundExternalURL.openInAppleMaps(valid, opener: { _ in false }))
+        XCTAssertFalse(LookAroundExternalURL.openInAppleMaps(LocationCoordinate(latitude: .nan, longitude: 0), opener: {
+            openedURLs.append($0)
+            return true
+        }))
+        XCTAssertEqual(openedURLs.count, 1, "invalid coordinate must never invoke URL opener")
+
+        // Controller surfaces an explicit error when Apple Maps fails to open and clears it on success/dismiss.
+        let controller = LookAroundController()
+        XCTAssertNil(controller.openInMapsError)
+        XCTAssertFalse(controller.openInAppleMaps(valid, opener: { _ in false }))
+        XCTAssertFalse((controller.openInMapsError ?? "").isEmpty, "failed launch must publish a user-facing error")
+        XCTAssertTrue(controller.openInAppleMaps(valid, opener: { _ in true }))
+        XCTAssertNil(controller.openInMapsError, "successful launch must clear prior open error")
+        XCTAssertFalse(controller.openInAppleMaps(valid, opener: { _ in false }))
+        controller.dismiss()
+        XCTAssertNil(controller.openInMapsError, "dismissing Look Around must clear openInMapsError")
+    }
+
+    func testLookAroundOpenInMapsButtonLocalizationsAndHonestCommentAreWired() throws {
+        let modes = try source("PathChanger/UI/MapLookAroundAndModes.swift")
+        let slider = try source("PathChanger/UI/OrganicSlider.swift")
+        let englishData = try Data(contentsOf: repoRoot().appendingPathComponent("PathChanger/Resources/en.lproj/Localizable.strings"))
+        let japaneseData = try Data(contentsOf: repoRoot().appendingPathComponent("PathChanger/Resources/ja.lproj/Localizable.strings"))
+        let englishStrings = try XCTUnwrap(
+            PropertyListSerialization.propertyList(from: englishData, format: nil) as? [String: String]
+        )
+        let japaneseStrings = try XCTUnwrap(
+            PropertyListSerialization.propertyList(from: japaneseData, format: nil) as? [String: String]
+        )
+        for (key, expectedEnglish) in [
+            ("map.lookAround.openInMaps", "Open in Maps"),
+            ("map.lookAround.openInMapsFailed", "Couldn't open Apple Maps.")
+        ] {
+            let englishValue = try XCTUnwrap(englishStrings[key], "Missing en localization for \(key)")
+            let japaneseValue = try XCTUnwrap(japaneseStrings[key], "Missing ja localization for \(key)")
+            XCTAssertEqual(englishValue, expectedEnglish)
+            XCTAssertFalse(japaneseValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            XCTAssertNotEqual(japaneseValue, englishValue, "Japanese localization for \(key) must be translated")
+        }
+
+        XCTAssertTrue(modes.contains("identifier: \"map.lookAround.openInMaps\""), "LookAroundOverlayCard must expose an Open in Maps button with accessibility identifier")
+        XCTAssertTrue(modes.contains("controller.openInAppleMaps(coordinate)"), "Open in Maps button must delegate to controller.openInAppleMaps")
+        XCTAssertTrue(modes.contains("LookAroundOpenErrorBanner"), "LookAroundOverlayCard must render LookAroundOpenErrorBanner when Maps fails to open")
+        XCTAssertTrue(modes.contains(".help(label)") && modes.contains(".accessibilityLabel(label)") && modes.contains(".accessibilityIdentifier(identifier)"),
+                      "cardIconButton must wire help tooltip, accessibilityLabel, and accessibilityIdentifier")
+        // Verify LookAroundExternalURL uses pure ASCII integer formatting with no Locale/String(format:) dependency.
+        let urlStart = try XCTUnwrap(slider.range(of: "enum LookAroundExternalURL"))
+        let urlEnd = try XCTUnwrap(slider.range(of: "extension LookAroundController", range: urlStart.upperBound..<slider.endIndex))
+        let urlBody = String(slider[urlStart.lowerBound..<urlEnd.lowerBound])
+        XCTAssertFalse(urlBody.contains("String(format:"), "LookAroundExternalURL must not rely on locale-sensitive String(format:)")
+        XCTAssertFalse(slider.contains("Fills its frame edge-to-edge with full 360° pan and street walk."),
+                       "InteractiveLookAroundView doc comment must accurately reflect Apple macOS MapKit preview behavior")
     }
 }
