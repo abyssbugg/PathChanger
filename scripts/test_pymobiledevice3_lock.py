@@ -475,8 +475,13 @@ def bump_checks():
     install = next((l for l in text.splitlines() if "pip install" in l and "-r scripts/requirements-location.lock" in l), "")
     report(all(flag in install for flag in ("--isolated", "--require-hashes", "--only-binary :all:")),
            "bump installs the new lock hash-checked, wheels only", install.strip())
+    compile_step = step_script(text, "Compile, Verify and Probe the New Lock") or ""
+    compile_active = "\n".join(line for line in compile_step.splitlines() if not line.lstrip().startswith("#"))
+    report('PY="$(brew --prefix python@3.13)/bin/python3.13"' in compile_active
+           and '"$PY" -m venv "$RUNNER_TEMP/tools"' in compile_active
+           and '"$PY" -m venv "$RUNNER_TEMP/runtime"' in compile_active,
+           "bump derives PY from brew --prefix python@3.13 and uses it to create both venvs")
     for needle, name in [
-        ('brew --prefix python@3.13', "bump resolves Homebrew Python 3.13 via brew --prefix"),
         ("pymobiledevice3_lock.py check-lock scripts/requirements-location.lock --in scripts/requirements-location.in",
          "bump checks the new lock against its input"),
         ("pymobiledevice3_lock.py verify-pypi scripts/requirements-location.lock --platform macosx_14_0_arm64",
