@@ -203,9 +203,41 @@ private struct PersistentScrollBarsAnchor: NSViewRepresentable {
     }
 }
 
-/// Interactive macOS street-level Look Around view wrapping `MKLookAroundViewController`
-/// (unlike SwiftUI `LookAroundPreview`, which letterboxes into a center square and disables
-/// inline navigation on macOS). Fills its frame edge-to-edge with full 360° pan and street walk.
+/// Builds an Apple Maps deep link (`maps://?ll=<lat>,<lon>&q=Look%20Around`) for a validated
+/// coordinate so macOS users can open the location in Apple Maps and launch full 360° street-level
+/// Look Around there (Apple's macOS `MKLookAroundViewController` disables inline pan/walk).
+enum LookAroundExternalURL {
+    private static let posixLocale = Locale(identifier: "en_US_POSIX")
+
+    static func appleMapsURL(for coordinate: LocationCoordinate) -> URL? {
+        guard coordinate.isValid else { return nil }
+        let lat = coordinate.latitude == 0 ? 0 : coordinate.latitude
+        let lon = coordinate.longitude == 0 ? 0 : coordinate.longitude
+        var components = URLComponents()
+        components.scheme = "maps"
+        components.host = ""
+        components.queryItems = [
+            URLQueryItem(name: "ll", value: String(format: "%.6f,%.6f", locale: posixLocale, lat, lon)),
+            URLQueryItem(name: "q", value: "Look Around")
+        ]
+        return components.url
+    }
+
+    @discardableResult
+    static func openInAppleMaps(
+        _ coordinate: LocationCoordinate,
+        opener: (URL) -> Bool = { NSWorkspace.shared.open($0) }
+    ) -> Bool {
+        guard let url = appleMapsURL(for: coordinate) else { return false }
+        return opener(url)
+    }
+}
+
+/// Edge-to-edge macOS street-level Look Around preview wrapping `MKLookAroundViewController`
+/// (unlike SwiftUI `LookAroundPreview`, which letterboxes into a center square on macOS).
+/// Note: Apple's macOS MapKit disables inline 360° pan and street-walk gestures inside embedded
+/// `MKLookAroundViewController` instances; full 360° exploration opens in Apple Maps via
+/// `LookAroundExternalURL`.
 struct InteractiveLookAroundView: NSViewControllerRepresentable {
     let scene: MKLookAroundScene
 

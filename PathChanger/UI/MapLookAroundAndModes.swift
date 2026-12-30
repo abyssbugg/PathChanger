@@ -820,8 +820,8 @@ struct LookAroundOverlayCard: View {
                         : message,
                     showsSpinner: false
                 )
-            case .available(_, let scene):
-                availableCard(scene: scene)
+            case .available(let coordinate, let scene):
+                availableCard(coordinate: coordinate, scene: scene)
             }
         }
         .onExitCommand { controller.dismiss() }
@@ -839,53 +839,44 @@ struct LookAroundOverlayCard: View {
         return CGSize(width: width, height: max(160, min(available.height, targetHeight)))
     }
 
-    private func availableCard(scene: MKLookAroundScene) -> some View {
+    private func availableCard(coordinate: LocationCoordinate, scene: MKLookAroundScene) -> some View {
         let size = Self.cardSize(in: maxCardSize, isExpanded: controller.isExpanded)
         return ZStack(alignment: .top) {
             InteractiveLookAroundView(scene: scene)
                 .frame(width: size.width, height: size.height)
 
             HStack {
-                Button {
+                cardIconButton(
+                    systemName: controller.isExpanded
+                        ? "arrow.down.right.and.arrow.up.left"
+                        : "arrow.up.left.and.arrow.down.right",
+                    label: controller.isExpanded
+                        ? L10n.text("map.lookAround.collapse", "Collapse Look Around")
+                        : L10n.text("map.lookAround.expand", "Expand Look Around"),
+                    identifier: "map.lookAround.expand"
+                ) {
                     withAnimation(.easeInOut(duration: 0.2)) {
                         controller.toggleExpanded()
                     }
-                } label: {
-                    Image(systemName: controller.isExpanded
-                          ? "arrow.down.right.and.arrow.up.left"
-                          : "arrow.up.left.and.arrow.down.right")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Organic.neutral800)
-                        .frame(width: 30, height: 30)
-                        .background(Organic.neutral100.opacity(0.9))
-                        .clipShape(Circle())
-                        .overlay(Circle().stroke(Organic.neutral300, lineWidth: 1))
                 }
-                .buttonStyle(.plain)
-                .help(controller.isExpanded
-                      ? L10n.text("map.lookAround.collapse", "Collapse Look Around")
-                      : L10n.text("map.lookAround.expand", "Expand Look Around"))
-                .accessibilityLabel(controller.isExpanded
-                                    ? L10n.text("map.lookAround.collapse", "Collapse Look Around")
-                                    : L10n.text("map.lookAround.expand", "Expand Look Around"))
-                .accessibilityIdentifier("map.lookAround.expand")
 
                 Spacer()
 
+                cardIconButton(
+                    systemName: "arrow.up.forward.app",
+                    label: L10n.text("map.lookAround.openInMaps", "Open in Maps"),
+                    identifier: "map.lookAround.openInMaps"
+                ) {
+                    LookAroundExternalURL.openInAppleMaps(coordinate)
+                }
+
                 if let onRefreshAtMapCenter {
-                    Button(action: onRefreshAtMapCenter) {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(Organic.neutral800)
-                            .frame(width: 30, height: 30)
-                            .background(Organic.neutral100.opacity(0.9))
-                            .clipShape(Circle())
-                            .overlay(Circle().stroke(Organic.neutral300, lineWidth: 1))
-                    }
-                    .buttonStyle(.plain)
-                    .help(L10n.text("map.lookAround.refresh", "Look around here"))
-                    .accessibilityLabel(L10n.text("map.lookAround.refresh", "Look around here"))
-                    .accessibilityIdentifier("map.lookAround.refresh")
+                    cardIconButton(
+                        systemName: "arrow.clockwise",
+                        label: L10n.text("map.lookAround.refresh", "Look around here"),
+                        identifier: "map.lookAround.refresh",
+                        action: onRefreshAtMapCenter
+                    )
                 }
 
                 Button {
@@ -912,6 +903,27 @@ struct LookAroundOverlayCard: View {
         )
         .shadow(color: Organic.shadow.opacity(0.24), radius: 14, y: 6)
         .accessibilityIdentifier("map.lookAround.card")
+    }
+
+    private func cardIconButton(
+        systemName: String,
+        label: String,
+        identifier: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Organic.neutral800)
+                .frame(width: 30, height: 30)
+                .background(Organic.neutral100.opacity(0.9))
+                .clipShape(Circle())
+                .overlay(Circle().stroke(Organic.neutral300, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .help(label)
+        .accessibilityLabel(label)
+        .accessibilityIdentifier(identifier)
     }
 
     private func statusPill(text: String, showsSpinner: Bool) -> some View {
