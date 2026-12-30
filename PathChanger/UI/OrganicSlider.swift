@@ -203,22 +203,35 @@ private struct PersistentScrollBarsAnchor: NSViewRepresentable {
     }
 }
 
-/// Builds an Apple Maps deep link (`maps://?ll=<lat>,<lon>&q=Look%20Around`) for a validated
-/// coordinate so macOS users can open the location in Apple Maps and launch full 360° street-level
-/// Look Around there (Apple's macOS `MKLookAroundViewController` disables inline pan/walk).
+/// Builds Apple's unified Maps Look Around URL (`https://maps.apple.com/look-around?coordinate=<lat>,<lon>`),
+/// which opens directly into interactive 360° street-level Look Around in Apple Maps on macOS 15.4+
+/// (and Apple Maps on the web on earlier macOS versions; Apple's embedded macOS
+/// `MKLookAroundViewController` disables inline pan/walk gestures).
 enum LookAroundExternalURL {
-    private static let posixLocale = Locale(identifier: "en_US_POSIX")
+    /// Formats a coordinate component to six ASCII decimal places using integer microdegrees so
+    /// output never depends on the process locale's decimal separator or negative-zero sign.
+    private static func formatCoordinate(_ value: Double) -> String {
+        let normalized = value == 0 ? 0 : value
+        let scaled = Int64((normalized * 1_000_000).rounded())
+        let sign = scaled < 0 ? "-" : ""
+        let absScaled = scaled.magnitude
+        let whole = absScaled / 1_000_000
+        let frac = String(absScaled % 1_000_000)
+        let padded = String(repeating: "0", count: max(0, 6 - frac.count)) + frac
+        return "\(sign)\(whole).\(padded)"
+    }
 
     static func appleMapsURL(for coordinate: LocationCoordinate) -> URL? {
         guard coordinate.isValid else { return nil }
-        let lat = coordinate.latitude == 0 ? 0 : coordinate.latitude
-        let lon = coordinate.longitude == 0 ? 0 : coordinate.longitude
         var components = URLComponents()
-        components.scheme = "maps"
-        components.host = ""
+        components.scheme = "https"
+        components.host = "maps.apple.com"
+        components.path = "/look-around"
         components.queryItems = [
-            URLQueryItem(name: "ll", value: String(format: "%.6f,%.6f", locale: posixLocale, lat, lon)),
-            URLQueryItem(name: "q", value: "Look Around")
+            URLQueryItem(
+                name: "coordinate",
+                value: "\(formatCoordinate(coordinate.latitude)),\(formatCoordinate(coordinate.longitude))"
+            )
         ]
         return components.url
     }
@@ -230,6 +243,57 @@ enum LookAroundExternalURL {
     ) -> Bool {
         guard let url = appleMapsURL(for: coordinate) else { return false }
         return opener(url)
+    }
+}
+
+extension LookAroundController {
+    @discardableResult
+    func openInAppleMaps(
+        _ coordinate: LocationCoordinate,
+        opener: (URL) -> Bool = { NSWorkspace.shared.open($0) }
+    ) -> Bool {
+        if LookAroundExternalURL.openInAppleMaps(coordinate, opener: opener) {
+            openInMapsError = nil
+            return true
+        }
+        openInMapsError = L10n.text("map.lookAround.openInMapsFailed", "Couldn't open Apple Maps.")
+        return false
+    }
+}
+
+struct LookAroundOpenErrorBanner: View {
+    let message: String
+    let onDismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Organic.danger)
+                .accessibilityHidden(true)
+            Text(message)
+                .font(Organic.body(11.5, weight: .medium))
+                .foregroundStyle(Organic.neutral800)
+                .lineLimit(2)
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(Organic.neutral700)
+                    .frame(width: 18, height: 18)
+                    .background(Organic.neutral200)
+                    .clipShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .help(L10n.Action.close)
+            .accessibilityLabel(L10n.Action.close)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(Organic.neutral100.opacity(0.95))
+        .clipShape(Capsule(style: .circular))
+        .overlay(Capsule(style: .circular).stroke(Organic.neutral300, lineWidth: 1))
+        .shadow(color: Organic.shadow.opacity(0.16), radius: 6, y: 2)
+        .accessibilityIdentifier("map.lookAround.openInMapsError")
     }
 }
 

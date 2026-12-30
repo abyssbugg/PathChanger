@@ -462,6 +462,7 @@ enum LookAroundPhase: Equatable {
 final class LookAroundController: ObservableObject {
     @Published private(set) var phase: LookAroundPhase = .idle
     @Published private(set) var isExpanded: Bool = false
+    @Published internal(set) var openInMapsError: String?
 
     private let fetcher: any LookAroundSceneFetching
     private var requestTask: Task<Void, Never>?
@@ -512,6 +513,7 @@ final class LookAroundController: ObservableObject {
     func requestLookAround(at coordinate: LocationCoordinate) {
         requestTask?.cancel()
         requestGeneration &+= 1
+        openInMapsError = nil
         let generation = requestGeneration
         guard coordinate.isValid else {
             isExpanded = false
@@ -564,6 +566,7 @@ final class LookAroundController: ObservableObject {
         requestTask?.cancel()
         requestTask = nil
         isExpanded = false
+        openInMapsError = nil
         phase = .idle
     }
 }
@@ -866,9 +869,7 @@ struct LookAroundOverlayCard: View {
                     systemName: "arrow.up.forward.app",
                     label: L10n.text("map.lookAround.openInMaps", "Open in Maps"),
                     identifier: "map.lookAround.openInMaps"
-                ) {
-                    LookAroundExternalURL.openInAppleMaps(coordinate)
-                }
+                ) { controller.openInAppleMaps(coordinate) }
 
                 if let onRefreshAtMapCenter {
                     cardIconButton(
@@ -879,14 +880,11 @@ struct LookAroundOverlayCard: View {
                     )
                 }
 
-                Button {
-                    controller.dismiss()
-                } label: {
+                Button { controller.dismiss() } label: {
                     Text(L10n.text("map.lookAround.done", "Done"))
                         .font(Organic.body(12, weight: .semibold))
                         .foregroundStyle(Organic.neutral800)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
+                        .padding(.horizontal, 12).padding(.vertical, 6)
                         .background(Organic.neutral100.opacity(0.9))
                         .clipShape(Capsule(style: .circular))
                         .overlay(Capsule(style: .circular).stroke(Organic.neutral300, lineWidth: 1))
@@ -896,11 +894,13 @@ struct LookAroundOverlayCard: View {
             }
             .padding(10)
         }
+        .overlay(alignment: .bottom) {
+            if let error = controller.openInMapsError {
+                LookAroundOpenErrorBanner(message: error) { controller.openInMapsError = nil }.padding(10)
+            }
+        }
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(Organic.neutral300, lineWidth: 1)
-        )
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Organic.neutral300, lineWidth: 1))
         .shadow(color: Organic.shadow.opacity(0.24), radius: 14, y: 6)
         .accessibilityIdentifier("map.lookAround.card")
     }

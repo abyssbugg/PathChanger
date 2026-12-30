@@ -609,20 +609,22 @@ final class InteractiveLookAroundLayoutTests: XCTestCase {
         XCTAssertFalse(coordinator.shouldApplyScene(second), "subsequent redraws of the new scene must preserve camera orientation")
     }
 
-    func testLookAroundAppleMapsURLValidatesCoordinateAndBuildsMapsScheme() throws {
+    func testLookAroundAppleMapsURLValidatesCoordinateAndBuildsUnifiedLookAroundLink() throws {
         let valid = LocationCoordinate(latitude: 37.7749, longitude: -122.4194)
         let url = try XCTUnwrap(LookAroundExternalURL.appleMapsURL(for: valid))
-        XCTAssertEqual(url.absoluteString, "maps://?ll=37.774900,-122.419400&q=Look%20Around")
+        XCTAssertEqual(url.absoluteString, "https://maps.apple.com/look-around?coordinate=37.774900,-122.419400")
 
-        // Valid extreme bounds and negative-zero normalization.
+        // Valid extreme bounds, sub-unit negative values, and negative-zero / microdegree rounding.
         let minBound = try XCTUnwrap(LookAroundExternalURL.appleMapsURL(for: LocationCoordinate(latitude: -90, longitude: -180)))
-        XCTAssertEqual(minBound.absoluteString, "maps://?ll=-90.000000,-180.000000&q=Look%20Around")
+        XCTAssertEqual(minBound.absoluteString, "https://maps.apple.com/look-around?coordinate=-90.000000,-180.000000")
         let maxBound = try XCTUnwrap(LookAroundExternalURL.appleMapsURL(for: LocationCoordinate(latitude: 90, longitude: 180)))
-        XCTAssertEqual(maxBound.absoluteString, "maps://?ll=90.000000,180.000000&q=Look%20Around")
-        let zeroURL = try XCTUnwrap(LookAroundExternalURL.appleMapsURL(for: LocationCoordinate(latitude: -0.0, longitude: -0.0)))
-        XCTAssertEqual(zeroURL.absoluteString, "maps://?ll=0.000000,0.000000&q=Look%20Around")
+        XCTAssertEqual(maxBound.absoluteString, "https://maps.apple.com/look-around?coordinate=90.000000,180.000000")
+        let zeroURL = try XCTUnwrap(LookAroundExternalURL.appleMapsURL(for: LocationCoordinate(latitude: -0.0, longitude: -0.0000001)))
+        XCTAssertEqual(zeroURL.absoluteString, "https://maps.apple.com/look-around?coordinate=0.000000,0.000000")
+        let subUnit = try XCTUnwrap(LookAroundExternalURL.appleMapsURL(for: LocationCoordinate(latitude: -0.000001, longitude: 0.0005)))
+        XCTAssertEqual(subUnit.absoluteString, "https://maps.apple.com/look-around?coordinate=-0.000001,0.000500")
 
-        // Out-of-range and non-finite coordinates must never build a malformed maps:// URL.
+        // Out-of-range and non-finite coordinates must never build a malformed URL.
         XCTAssertNil(LookAroundExternalURL.appleMapsURL(for: LocationCoordinate(latitude: 95, longitude: 0)))
         XCTAssertNil(LookAroundExternalURL.appleMapsURL(for: LocationCoordinate(latitude: -91, longitude: 0)))
         XCTAssertNil(LookAroundExternalURL.appleMapsURL(for: LocationCoordinate(latitude: 0, longitude: -181)))
@@ -631,16 +633,27 @@ final class InteractiveLookAroundLayoutTests: XCTestCase {
         XCTAssertNil(LookAroundExternalURL.appleMapsURL(for: LocationCoordinate(latitude: 0, longitude: .infinity)))
         XCTAssertNil(LookAroundExternalURL.appleMapsURL(for: LocationCoordinate(latitude: 0, longitude: -.infinity)))
 
-        // Opener helper forwards valid maps:// URL and skips opener for invalid coordinates.
+        // Opener helper forwards valid Look Around URL and skips opener for invalid coordinates.
         var openedURLs: [URL] = []
         XCTAssertTrue(LookAroundExternalURL.openInAppleMaps(valid, opener: { openedURLs.append($0); return true }))
-        XCTAssertEqual(openedURLs.map(\.absoluteString), ["maps://?ll=37.774900,-122.419400&q=Look%20Around"])
+        XCTAssertEqual(openedURLs.map(\.absoluteString), ["https://maps.apple.com/look-around?coordinate=37.774900,-122.419400"])
         XCTAssertFalse(LookAroundExternalURL.openInAppleMaps(valid, opener: { _ in false }))
         XCTAssertFalse(LookAroundExternalURL.openInAppleMaps(LocationCoordinate(latitude: .nan, longitude: 0), opener: {
             openedURLs.append($0)
             return true
         }))
         XCTAssertEqual(openedURLs.count, 1, "invalid coordinate must never invoke URL opener")
+
+        // Controller surfaces an explicit error when Apple Maps fails to open and clears it on success/dismiss.
+        let controller = LookAroundController()
+        XCTAssertNil(controller.openInMapsError)
+        XCTAssertFalse(controller.openInAppleMaps(valid, opener: { _ in false }))
+        XCTAssertFalse((controller.openInMapsError ?? "").isEmpty, "failed launch must publish a user-facing error")
+        XCTAssertTrue(controller.openInAppleMaps(valid, opener: { _ in true }))
+        XCTAssertNil(controller.openInMapsError, "successful launch must clear prior open error")
+        XCTAssertFalse(controller.openInAppleMaps(valid, opener: { _ in false }))
+        controller.dismiss()
+        XCTAssertNil(controller.openInMapsError, "dismissing Look Around must clear openInMapsError")
     }
 
     func testLookAroundOpenInMapsButtonLocalizationsAndHonestCommentAreWired() throws {
@@ -654,17 +667,27 @@ final class InteractiveLookAroundLayoutTests: XCTestCase {
         let japaneseStrings = try XCTUnwrap(
             PropertyListSerialization.propertyList(from: japaneseData, format: nil) as? [String: String]
         )
-        let englishValue = try XCTUnwrap(englishStrings["map.lookAround.openInMaps"])
-        let japaneseValue = try XCTUnwrap(japaneseStrings["map.lookAround.openInMaps"])
-        XCTAssertEqual(englishValue, "Open in Maps")
-        XCTAssertFalse(japaneseValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        XCTAssertNotEqual(japaneseValue, englishValue, "Japanese localization must be translated, not copied verbatim")
+        for (key, expectedEnglish) in [
+            ("map.lookAround.openInMaps", "Open in Maps"),
+            ("map.lookAround.openInMapsFailed", "Couldn't open Apple Maps.")
+        ] {
+            let englishValue = try XCTUnwrap(englishStrings[key], "Missing en localization for \(key)")
+            let japaneseValue = try XCTUnwrap(japaneseStrings[key], "Missing ja localization for \(key)")
+            XCTAssertEqual(englishValue, expectedEnglish)
+            XCTAssertFalse(japaneseValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            XCTAssertNotEqual(japaneseValue, englishValue, "Japanese localization for \(key) must be translated")
+        }
 
         XCTAssertTrue(modes.contains("identifier: \"map.lookAround.openInMaps\""), "LookAroundOverlayCard must expose an Open in Maps button with accessibility identifier")
-        XCTAssertTrue(modes.contains("LookAroundExternalURL.openInAppleMaps(coordinate)"), "Open in Maps button must delegate to LookAroundExternalURL.openInAppleMaps")
+        XCTAssertTrue(modes.contains("controller.openInAppleMaps(coordinate)"), "Open in Maps button must delegate to controller.openInAppleMaps")
+        XCTAssertTrue(modes.contains("LookAroundOpenErrorBanner"), "LookAroundOverlayCard must render LookAroundOpenErrorBanner when Maps fails to open")
         XCTAssertTrue(modes.contains(".help(label)") && modes.contains(".accessibilityLabel(label)") && modes.contains(".accessibilityIdentifier(identifier)"),
                       "cardIconButton must wire help tooltip, accessibilityLabel, and accessibilityIdentifier")
-        XCTAssertTrue(slider.contains("en_US_POSIX"), "LookAroundExternalURL must use en_US_POSIX locale so decimal separators stay '.' across locales")
+        // Verify LookAroundExternalURL uses pure ASCII integer formatting with no Locale/String(format:) dependency.
+        let urlStart = try XCTUnwrap(slider.range(of: "enum LookAroundExternalURL"))
+        let urlEnd = try XCTUnwrap(slider.range(of: "extension LookAroundController", range: urlStart.upperBound..<slider.endIndex))
+        let urlBody = String(slider[urlStart.lowerBound..<urlEnd.lowerBound])
+        XCTAssertFalse(urlBody.contains("String(format:"), "LookAroundExternalURL must not rely on locale-sensitive String(format:)")
         XCTAssertFalse(slider.contains("Fills its frame edge-to-edge with full 360° pan and street walk."),
                        "InteractiveLookAroundView doc comment must accurately reflect Apple macOS MapKit preview behavior")
     }

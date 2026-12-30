@@ -493,6 +493,7 @@
 "map.lookAround.pin" = "Look Around location";
 "map.lookAround.refresh" = "Look around here";
 "map.lookAround.openInMaps" = "Open in Maps";
+"map.lookAround.openInMapsFailed" = "Couldn't open Apple Maps.";
 "map.lookAround.timeout" = "Look Around timed out. Try again.";
 "route.hold.label" = "Wait";
 "route.hold.accessibilityLabel" = "Wait at each stop";
