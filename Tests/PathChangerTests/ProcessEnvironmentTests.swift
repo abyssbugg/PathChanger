@@ -463,7 +463,10 @@ final class UpdaterLaunchTests: XCTestCase {
             "PathChangerApp must pass appDelegate.updaterLaunch into the SwiftUI environment"
         )
         let sections = try String(contentsOf: root.appendingPathComponent("PathChanger/UI/SettingsPanelSections.swift"), encoding: .utf8)
-        XCTAssertTrue(sections.contains("SettingsUpdatesRows"), "Settings About section must render SettingsUpdatesRows")
+        let aboutStart = try XCTUnwrap(sections.range(of: "var aboutSection: some View {"), "Missing aboutSection in SettingsPanelSections.swift")
+        let aboutEnd = try XCTUnwrap(sections.range(of: "private func aboutValue", range: aboutStart.upperBound..<sections.endIndex))
+        let aboutBody = String(sections[aboutStart.lowerBound..<aboutEnd.lowerBound])
+        XCTAssertTrue(aboutBody.contains("SettingsUpdatesRows("), "aboutSection must invoke SettingsUpdatesRows")
         XCTAssertTrue(sections.contains("\"settings.updates.check\""), "Settings must expose Check for Updates button identifier")
         XCTAssertTrue(sections.contains("\"settings.updates.autoCheck\""), "Settings must expose automatic updates toggle identifier")
         XCTAssertTrue(sections.contains("updaterLaunch.checkForUpdates()"), "Settings Check for Updates button must call updaterLaunch.checkForUpdates()")
@@ -472,23 +475,30 @@ final class UpdaterLaunchTests: XCTestCase {
         let jaData = try Data(contentsOf: root.appendingPathComponent("PathChanger/Resources/ja.lproj/Localizable.strings"))
         let english = try XCTUnwrap(PropertyListSerialization.propertyList(from: enData, format: nil) as? [String: String])
         let japanese = try XCTUnwrap(PropertyListSerialization.propertyList(from: jaData, format: nil) as? [String: String])
-        for key in [
-            "settingsPanel.updates",
-            "settingsPanel.updates.check",
-            "settingsPanel.updates.automatic",
-            "settingsPanel.updates.automatic.detail",
-            "settingsPanel.updates.lastChecked",
-            "settingsPanel.updates.neverChecked",
-            "settingsPanel.updates.unavailable"
-        ] {
+        let specifierRegex = try NSRegularExpression(pattern: "%(?:[0-9]+\\$)?[@dDuUxXoOfeEgGcCsSpaAF]")
+        func specifiers(in value: String) -> [String] {
+            specifierRegex.matches(in: value, range: NSRange(value.startIndex..., in: value)).compactMap {
+                Range($0.range, in: value).map { String(value[$0]) }
+            }
+        }
+        let expectedSpecifiers: [(String, [String])] = [
+            ("settingsPanel.updates", []),
+            ("settingsPanel.updates.check", []),
+            ("settingsPanel.updates.automatic", []),
+            ("settingsPanel.updates.automatic.detail", []),
+            ("settingsPanel.updates.lastChecked", ["%@"]),
+            ("settingsPanel.updates.neverChecked", []),
+            ("settingsPanel.updates.unavailable", [])
+        ]
+        for (key, expected) in expectedSpecifiers {
             let enValue = try XCTUnwrap(english[key], "Missing en localization for \(key)")
             let jaValue = try XCTUnwrap(japanese[key], "Missing ja localization for \(key)")
             XCTAssertFalse(enValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             XCTAssertFalse(jaValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             XCTAssertNotEqual(enValue, jaValue, "Japanese localization for \(key) must be translated")
-            XCTAssertEqual(enValue.contains("%@"), jaValue.contains("%@"), "Format specifier mismatch for \(key)")
+            XCTAssertEqual(specifiers(in: enValue), expected, "Unexpected en format specifiers for \(key)")
+            XCTAssertEqual(specifiers(in: jaValue), expected, "Unexpected ja format specifiers for \(key)")
         }
-        XCTAssertTrue(english["settingsPanel.updates.lastChecked"]?.contains("%@") == true)
     }
 
     func testTheDefaultGuardNeverCreatesTheUpdaterInsideTheTestHost() {

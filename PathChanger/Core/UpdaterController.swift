@@ -23,9 +23,6 @@ final class UpdaterController: ObservableObject {
     private let updaterController: SPUStandardUpdaterController
     private var cancellables: Set<AnyCancellable> = []
 
-    /// Exposes whether the updater can check for updates
-    @Published private(set) var canCheckForUpdates: Bool = false
-
     /// Notifies observers (such as `UpdaterLaunch`) whenever Sparkle's state changes.
     var onStateChange: (@MainActor () -> Void)?
 
@@ -40,16 +37,14 @@ final class UpdaterController: ObservableObject {
             updaterDelegate: nil,
             userDriverDelegate: nil
         )
-        canCheckForUpdates = updaterController.updater.canCheckForUpdates
 
         // Observe Sparkle's KVO properties on the main queue so menu and Settings stay in sync.
         updaterController.updater.publisher(for: \.canCheckForUpdates, options: [.new])
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] value in
+            .sink { [weak self] _ in
                 MainActor.assumeIsolated {
-                    guard let self else { return }
-                    if self.canCheckForUpdates != value { self.canCheckForUpdates = value }
-                    self.onStateChange?()
+                    self?.objectWillChange.send()
+                    self?.onStateChange?()
                 }
             }
             .store(in: &cancellables)
@@ -57,6 +52,7 @@ final class UpdaterController: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 MainActor.assumeIsolated {
+                    self?.objectWillChange.send()
                     self?.onStateChange?()
                 }
             }
@@ -65,6 +61,7 @@ final class UpdaterController: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 MainActor.assumeIsolated {
+                    self?.objectWillChange.send()
                     self?.onStateChange?()
                 }
             }
@@ -72,6 +69,11 @@ final class UpdaterController: ObservableObject {
     }
 
     // MARK: - Public Methods
+
+    /// Live availability read directly from Sparkle so checks never race ahead of KVO delivery.
+    var canCheckForUpdates: Bool {
+        updaterController.updater.canCheckForUpdates
+    }
 
     /// Directly backed by Sparkle's persistent preference (single source of truth).
     var automaticallyChecksForUpdates: Bool {
@@ -87,6 +89,7 @@ final class UpdaterController: ObservableObject {
     /// Manually trigger an update check
     /// This opens the Sparkle update window if an update is available
     func checkForUpdates() {
+        guard updaterController.updater.canCheckForUpdates else { return }
         updaterController.checkForUpdates(nil)
     }
 
