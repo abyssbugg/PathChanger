@@ -668,12 +668,12 @@ final class StopRunPanelTextTests: XCTestCase {
     }
 
     func testCompactPhaseTitleAndStopFractionBadgeCoverEveryPhase() {
-        XCTAssertEqual(StopTravelCardText.compactPhaseTitle(progress(.waitingToJump, next: 3, total: 11, legLeft: 441)), "Waiting to jump")
-        XCTAssertEqual(StopTravelCardText.compactPhaseTitle(progress(.travelling, next: 1, total: 4, legLeft: 30)), "Travelling")
-        XCTAssertEqual(StopTravelCardText.compactPhaseTitle(progress(.holding, next: 2, total: 4, holdLeft: 5, held: 1)), "Holding stop 2")
-        XCTAssertEqual(StopTravelCardText.compactPhaseTitle(progress(.findingRoute, next: 1, total: 4)), "Finding route")
-        XCTAssertEqual(StopTravelCardText.compactPhaseTitle(progress(.jumping, next: 1, total: 4)), "Jumping")
-        XCTAssertEqual(StopTravelCardText.compactPhaseTitle(progress(.waitingToJump, next: 3, total: 11, paused: true)), "Paused")
+        XCTAssertEqual(StopTravelCardText.compactPhaseTitle(progress(.waitingToJump, next: 3, total: 11, legLeft: 441)), L10n.text("route.telemetry.waitingToJump", "Waiting to jump"))
+        XCTAssertEqual(StopTravelCardText.compactPhaseTitle(progress(.travelling, next: 1, total: 4, legLeft: 30)), L10n.text("route.telemetry.travelling", "Travelling"))
+        XCTAssertEqual(StopTravelCardText.compactPhaseTitle(progress(.holding, next: 2, total: 4, holdLeft: 5, held: 1)), String(format: L10n.text("route.telemetry.holdingStop", "Holding stop %d"), 2))
+        XCTAssertEqual(StopTravelCardText.compactPhaseTitle(progress(.findingRoute, next: 1, total: 4)), L10n.text("route.telemetry.findingRoute", "Finding route"))
+        XCTAssertEqual(StopTravelCardText.compactPhaseTitle(progress(.jumping, next: 1, total: 4)), L10n.text("route.telemetry.jumping", "Jumping"))
+        XCTAssertEqual(StopTravelCardText.compactPhaseTitle(progress(.waitingToJump, next: 3, total: 11, paused: true)), L10n.text("route.telemetry.paused", "Paused"))
 
         XCTAssertEqual(StopTravelCardText.stopFractionLabel(progress(.waitingToJump, next: 3, total: 11)), "4/11")
         XCTAssertEqual(StopTravelCardText.stopFractionLabel(progress(.holding, next: 2, total: 4, holdLeft: 5, held: 1)), "→3/4")
@@ -684,23 +684,23 @@ final class StopRunPanelTextTests: XCTestCase {
 
         XCTAssertEqual(
             StopTravelCardText.headerAccessibilityLabel(progress(.waitingToJump, next: 3, total: 11, paused: true)),
-            "Paused, stop 4 of 11"
+            String(format: L10n.text("route.telemetry.a11y.pausedStop", "%@, stop %d of %d"), "Paused", 4, 11)
         )
         XCTAssertEqual(
             StopTravelCardText.headerAccessibilityLabel(progress(.holding, next: 2, total: 4, holdLeft: 5, held: 1, paused: true)),
-            "Paused, holding stop 2 of 4"
+            String(format: L10n.text("route.telemetry.a11y.pausedHolding", "%@, holding stop %d of %d"), "Paused", 2, 4)
         )
         XCTAssertEqual(
             StopTravelCardText.headerAccessibilityLabel(progress(.holding, next: 2, total: 4, holdLeft: 5, held: 1)),
-            "Holding at stop 2, next stop 3 of 4"
+            String(format: L10n.text("route.telemetry.a11y.nextStop", "%@, next stop %d of %d"), "Holding at stop 2", 3, 4)
         )
         XCTAssertEqual(
             StopTravelCardText.headerAccessibilityLabel(progress(.holding, next: 3, total: 4, holdLeft: 5, held: 3)),
-            "Holding at stop 4 of 4"
+            String(format: L10n.text("route.telemetry.a11y.ofTotal", "%@ of %d"), "Holding at stop 4", 4)
         )
         XCTAssertEqual(
             StopTravelCardText.headerAccessibilityLabel(progress(.travelling, next: 3, total: 11, legLeft: 30)),
-            "Travelling to stop 4 of 11"
+            String(format: L10n.text("route.telemetry.a11y.ofTotal", "%@ of %d"), "Travelling to stop 4", 11)
         )
     }
 
@@ -708,37 +708,37 @@ final class StopRunPanelTextTests: XCTestCase {
         let wait = progress(.waitingToJump, next: 3, total: 11, legLeft: 441, phaseTotal: 600)
         XCTAssertEqual(
             StopTravelCardText.compactPhaseSummary(wait, settings: realisticJump, travelName: "Walking"),
-            "Holds current spot · Walking"
+            String(format: L10n.text("route.telemetry.summary.waitingToJump", "Holds current spot · %@"), "Walking")
         )
         XCTAssertEqual(
             StopTravelCardText.compactPhaseSummary(progress(.waitingToJump, legLeft: 50, paused: true), settings: realisticJump, travelName: "Walking"),
-            "Holds current spot · countdown paused"
+            L10n.text("route.telemetry.summary.paused", "Holds current spot · countdown paused")
         )
         let travel = StopTravelSettings(arrival: .travel, jumpTiming: .fixed, holdSeconds: 5, progression: .automatic, repeatMode: .oneWay)
         XCTAssertEqual(
             StopTravelCardText.compactPhaseSummary(progress(.holding, next: 2, total: 3, holdLeft: 3, held: 1), settings: travel, travelName: "Walking"),
-            "Stays at stop 2 · next: travel to 3"
+            String(format: L10n.text("route.telemetry.summary.holdingNextTravel", "Stays at stop %d · next: travel to %d"), 2, 3)
         )
         XCTAssertEqual(
             StopTravelCardText.compactPhaseSummary(progress(.holding, next: 2, total: 3, holdLeft: 3, held: 2), settings: travel, travelName: "Walking"),
-            "Stays at stop 3 · ends here"
+            String(format: L10n.text("route.telemetry.summary.holdingEndsRoute", "Stays at stop %d · ends here"), 3)
         )
         let onePerMove = StopTravelSettings(arrival: .jump, jumpTiming: .fixed, holdSeconds: 5, progression: .onePerMove, repeatMode: .oneWay)
         XCTAssertEqual(
             StopTravelCardText.compactPhaseSummary(progress(.holding, next: 1, total: 5, holdLeft: 3, held: 1), settings: onePerMove, travelName: "Walking"),
-            "Stays at stop 2 · press Move for next"
+            String(format: L10n.text("route.telemetry.summary.holdingEndsMove", "Stays at stop %d · press Move for next"), 2)
         )
         XCTAssertEqual(
             StopTravelCardText.compactPhaseSummary(progress(.holding, next: 4, total: 5, holdLeft: 3, held: 4), settings: onePerMove, travelName: "Walking"),
-            "Stays at stop 5 · ends here"
+            String(format: L10n.text("route.telemetry.summary.holdingEndsRoute", "Stays at stop %d · ends here"), 5)
         )
         XCTAssertEqual(
             StopTravelCardText.compactPhaseSummary(progress(.findingRoute), settings: realisticJump, travelName: "Walking"),
-            "Requesting Apple Maps route…"
+            L10n.text("route.telemetry.summary.findingRoute", "Requesting Apple Maps route…")
         )
         XCTAssertEqual(
             StopTravelCardText.compactPhaseSummary(progress(.jumping), settings: realisticJump, travelName: "Walking"),
-            "Waiting for iPhone confirmation…"
+            L10n.text("route.telemetry.summary.jumping", "Waiting for iPhone confirmation…")
         )
         XCTAssertNil(StopTravelCardText.compactPhaseSummary(progress(.travelling, legLeft: 30), settings: realisticJump, travelName: "Walking"))
 
@@ -748,12 +748,13 @@ final class StopRunPanelTextTests: XCTestCase {
         let detourAlert = StopTravelCardText.compactRouteAlert(detour)
         XCTAssertEqual(detourAlert?.detail, MapKitRoadRouter.detourNote)
         XCTAssertEqual(detourAlert?.isFallback, false)
-        XCTAssertEqual(detourAlert?.text, "Road route >4× straight line")
+        XCTAssertEqual(detourAlert?.text, L10n.text("route.telemetry.alert.detour", "Road route >4× straight line"))
 
         var fallback = wait
         fallback.usesStraightLineFallback = true
         let fallbackAlert = StopTravelCardText.compactRouteAlert(fallback)
         XCTAssertEqual(fallbackAlert?.detail, StopTravelCardText.defaultFallbackNote)
+        XCTAssertEqual(fallbackAlert?.text, L10n.text("route.telemetry.alert.straightLine", "Straight line · no road route"))
         XCTAssertEqual(fallbackAlert?.isFallback, true)
     }
 
