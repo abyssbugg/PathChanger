@@ -196,9 +196,11 @@ def check_static_contract() -> None:
         "fcntl.flock" in code
         and "LOCK_EX | fcntl.LOCK_NB" in code
         and "os.fstat(fd)" in code
+        and "os.lstat(lock_file)" in code
+        and "os.O_NOFOLLOW" in code
         and "os.pread(fd, 64, 0)" in code
         and "unset PATHCHANGER_PERSONAL_LOCK_FD" in code,
-        "serializes concurrent personal publishes with an atomic OS fcntl.flock lock and validates inherited FD ownership",
+        "serializes concurrent personal publishes with O_NOFOLLOW + atomic OS fcntl.flock lock and validates inherited FD ownership",
     )
     report(
         "FEED_ONLY_RECOVERY=1" in code
@@ -214,9 +216,10 @@ def check_static_contract() -> None:
     report(
         bool(build_lines)
         and all("REQUIRE_PRODUCTION_SIGNING=1" not in line for line in build_lines)
+        and all("REQUIRE_PRODUCTION_SIGNING=0" in line for line in build_lines)
         and all("env -u SIGNING_KEYCHAIN_PATH" in line for line in build_lines)
         and not re.search(r"(?m)^\s*(?:export\s+)?REQUIRE_PRODUCTION_SIGNING=1\b", code),
-        "never sets REQUIRE_PRODUCTION_SIGNING=1 and clears SIGNING_KEYCHAIN_PATH for build-app-bundle.sh",
+        "explicitly passes REQUIRE_PRODUCTION_SIGNING=0 (never 1) and clears SIGNING_KEYCHAIN_PATH for build-app-bundle.sh",
     )
 
     dry_run_block = re.search(r'(?ms)if \[ "\$DRY_RUN" -eq 1 \]; then(.*?)^fi', code)
@@ -285,8 +288,8 @@ def check_cli_and_identity_guards() -> None:
         f"rc={help_res.returncode}",
     )
 
-    # 2. Refuses any non-0 REQUIRE_PRODUCTION_SIGNING value before doing any work.
-    for bad_val in ("1", "2", "true", "false", "yes"):
+    # 2. Refuses any set REQUIRE_PRODUCTION_SIGNING value other than "0" (including empty "") before doing any work.
+    for bad_val in ("", "1", "2", "true", "false", "yes"):
         prod_env = dict(clean_env, REQUIRE_PRODUCTION_SIGNING=bad_val)
         prod_res = subprocess.run(  # nosec B603
             ["/bin/bash", str(SCRIPT), "--dry-run"],
@@ -296,8 +299,8 @@ def check_cli_and_identity_guards() -> None:
             timeout=10,
         )
         report(
-            prod_res.returncode != 0 and f"REQUIRE_PRODUCTION_SIGNING={bad_val}" in prod_res.stderr,
-            f"refuses execution when REQUIRE_PRODUCTION_SIGNING={bad_val} is set",
+            prod_res.returncode != 0 and f"REQUIRE_PRODUCTION_SIGNING='{bad_val}'" in prod_res.stderr,
+            f"refuses execution when REQUIRE_PRODUCTION_SIGNING={bad_val!r} is set",
             f"rc={prod_res.returncode} stderr={prod_res.stderr.strip()!r}",
         )
 
@@ -545,6 +548,31 @@ def check_cli_and_identity_guards() -> None:
                 )
         finally:
             os.close(lock_fd)
+
+    # 6b. Symlinked personal-release.lock must fail closed via O_NOFOLLOW without corrupting its target.
+    with tempfile.TemporaryDirectory() as tmp_home:
+        lock_dir = Path(tmp_home) / ".local" / "state" / "pathchanger"
+        lock_dir.mkdir(parents=True, exist_ok=True)
+        victim_file = Path(tmp_home) / "lock-victim.txt"
+        victim_file.write_text("keep-intact\n", encoding="utf-8")
+        lock_file = lock_dir / "personal-release.lock"
+        lock_file.symlink_to(victim_file)
+        sym_env = dict(clean_env, HOME=tmp_home)
+        sym_env.pop("PATHCHANGER_PERSONAL_LOCK_FD", None)
+        sym_res = subprocess.run(  # nosec B603
+            ["/bin/bash", str(SCRIPT), "--dry-run", "--identity", "Developer ID Application: Guard"],
+            env=sym_env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        report(
+            sym_res.returncode != 0
+            and "cannot be opened safely" in sym_res.stderr
+            and victim_file.read_text(encoding="utf-8") == "keep-intact\n",
+            "refuses symlinked personal-release.lock via O_NOFOLLOW without corrupting symlink target",
+            f"rc={sym_res.returncode} err={sym_res.stderr.strip()!r} victim={victim_file.read_text(encoding='utf-8')!r}",
+        )
 
     # 7. Real lock acquisition re-execs and passes FD ownership validation (reaches identity guard,
     #    never loops infinitely, and releases the lock on exit).

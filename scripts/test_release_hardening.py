@@ -432,9 +432,9 @@ def check_build_app_bundle() -> None:
             fake_security = fake_bin / "security"
             fake_security.write_text(
                 "#!/bin/bash\n"
-                'if [ "${FAKE_SEC_FAIL:-0}" = "1" ]; then exit 1; fi\n'
                 "case \"$1\" in\n"
                 "  find-identity)\n"
+                '    if [ "${FAKE_SEC_FAIL_CMD:-}" = "find-identity" ]; then exit 1; fi\n'
                 "    cat <<'EOF'\n"
                 f'  1) {good_sha} "PathChanger Local Signing"\n'
                 f'  2) {no_eku_sha} "Code Signing Spoof"\n'
@@ -448,6 +448,7 @@ def check_build_app_bundle() -> None:
                 "EOF\n"
                 "    ;;\n"
                 "  find-certificate)\n"
+                '    if [ "${FAKE_SEC_FAIL_CMD:-}" = "find-certificate" ]; then exit 1; fi\n'
                 f'    printf "SHA-1 hash: {good_sha}\\n"\n'
                 f'    cat {str(good_pem)!r}\n'
                 f'    printf "SHA-1 hash: {no_eku_sha}\\n"\n'
@@ -496,16 +497,18 @@ def check_build_app_bundle() -> None:
                     f"is_local_self_signed_identity {label}",
                     f"rc={res.returncode} out={res.stdout.strip()!r} err={res.stderr.strip()!r}",
                 )
-            # Keychain inspection failure must propagate rc=2 (never fall back to generic signing).
-            fail_res = subprocess.run(  # nosec B603
-                ["/bin/bash", str(harness), "PathChanger Local Signing"],
-                env=dict(ss_env, FAKE_SEC_FAIL="1"), capture_output=True, text=True, timeout=10,
-            )
-            report(
-                fail_res.returncode == 2 and "keychain inspection failed" in fail_res.stderr,
-                "is_local_self_signed_identity propagates rc=2 on security CLI failure instead of guessing",
-                f"rc={fail_res.returncode} err={fail_res.stderr.strip()!r}",
-            )
+            # Keychain inspection failure must propagate rc=2 on both find-identity and find-certificate
+            # (never fall back to generic signing).
+            for fail_cmd in ("find-identity", "find-certificate"):
+                fail_res = subprocess.run(  # nosec B603
+                    ["/bin/bash", str(harness), "PathChanger Local Signing"],
+                    env=dict(ss_env, FAKE_SEC_FAIL_CMD=fail_cmd), capture_output=True, text=True, timeout=10,
+                )
+                report(
+                    fail_res.returncode == 2 and "keychain inspection failed" in fail_res.stderr,
+                    f"is_local_self_signed_identity propagates rc=2 on security {fail_cmd} failure instead of guessing",
+                    f"rc={fail_res.returncode} err={fail_res.stderr.strip()!r}",
+                )
 
     # 10. Absolute APP_BUNDLE_BUILD_ROOT prints clean Location path (no $(pwd)// double slash),
     # and install.sh reports actual signing mode when an identity argument is passed.

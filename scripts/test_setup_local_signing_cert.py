@@ -91,22 +91,27 @@ def check_static_contract() -> None:
         "verifies Subject/Issuer with RFC2253 and scans only CERT_EMAIL/CERT_EXTS (not subject text)",
     )
     report(
-        "fcntl.flock" in code and "LOCK_EX | fcntl.LOCK_NB" in code and "PATHCHANGER_CERT_SETUP_LOCK_FD" in code,
-        "serializes concurrent live setup runs with atomic fcntl.flock and inherited FD verification",
+        "fcntl.flock" in code
+        and "LOCK_EX | fcntl.LOCK_NB" in code
+        and "PATHCHANGER_CERT_SETUP_LOCK_FD" in code
+        and "os.O_NOFOLLOW" in code
+        and "os.lstat(lock_file)" in code,
+        "serializes concurrent live setup runs with O_NOFOLLOW + atomic fcntl.flock and inherited FD verification",
     )
     report(
         'security delete-identity -Z "$IMPORTED_SHA1"' in code and "SETUP_COMPLETE=1" in code,
         "rolls back incomplete keychain import via security delete-identity -Z on failure",
     )
 
+    arm_rollback_pos = code.find('IMPORTED_SHA1="$CERT_SHA1_HEX"')
     import_pos = code.find("security import")
     trust_pos = code.find("security add-trusted-cert")
     verify_pos = code.find('count_matching_identities "$CN" valid')
     publish_pos = code.find('mv -f "$STAGED_P12" "$OUTPUT_P12"')
     report(
-        0 <= import_pos < trust_pos < verify_pos < publish_pos,
-        "publishes .p12 atomically strictly AFTER Keychain import, trust, and Step 6 verification succeed",
-        f"positions={(import_pos, trust_pos, verify_pos, publish_pos)}",
+        0 <= arm_rollback_pos < import_pos < trust_pos < verify_pos < publish_pos,
+        "arms IMPORTED_SHA1 rollback before security import and publishes .p12 strictly after import/trust/verify",
+        f"positions={(arm_rollback_pos, import_pos, trust_pos, verify_pos, publish_pos)}",
     )
     report(
         'TARGET="$CN" security ' not in code,
@@ -336,6 +341,27 @@ def check_behavioral_guards_and_dry_run() -> None:
                 )
         finally:
             os.close(lock_fd)
+
+        # 4b. Symlinked lockfile must fail closed via O_NOFOLLOW without modifying the target file.
+        victim_file = tmp_path / "lock-victim.txt"
+        victim_file.write_text("do-not-corrupt\n", encoding="utf-8")
+        lock_file.unlink()
+        lock_file.symlink_to(victim_file)
+        sym_lock_res = subprocess.run(  # nosec B603
+            ["/bin/bash", str(SCRIPT)],
+            env=base_env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        report(
+            sym_lock_res.returncode != 0
+            and "cannot be opened safely" in sym_lock_res.stderr
+            and victim_file.read_text(encoding="utf-8") == "do-not-corrupt\n",
+            "refuses symlinked local-cert-setup.lock via O_NOFOLLOW without corrupting symlink target",
+            f"rc={sym_lock_res.returncode} err={sym_lock_res.stderr.strip()!r} victim={victim_file.read_text(encoding='utf-8')!r}",
+        )
+        lock_file.unlink()
 
         # 5. End-to-end --dry-run with real /usr/bin/openssl.
         dry = subprocess.run(  # nosec B603

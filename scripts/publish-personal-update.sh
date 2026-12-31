@@ -32,7 +32,7 @@
 # BOUNDARIES (fail-closed):
 #   * NOT for public distribution: self-signed builds are un-notarized and fail
 #     Gatekeeper on other Macs.
-#   * Refuses to run if REQUIRE_PRODUCTION_SIGNING is set to anything other than 0/empty.
+#   * Refuses to run if REQUIRE_PRODUCTION_SIGNING is set to anything other than 0 (including empty).
 #   * Agent-prohibited (CLAUDE.md §10): coding agents never execute this script.
 #
 # USAGE:
@@ -69,10 +69,11 @@ usage() {
     sed -n '2,47p' "$0" | sed 's/^# \{0,1\}//'
 }
 
-# Refuse any non-empty, non-0 REQUIRE_PRODUCTION_SIGNING: personal self-signed
-# updates can never masquerade as notarized Developer ID releases.
-if [ -n "${REQUIRE_PRODUCTION_SIGNING:-}" ] && [ "${REQUIRE_PRODUCTION_SIGNING}" != "0" ]; then
-    echo -e "${RED}ERROR: REQUIRE_PRODUCTION_SIGNING=${REQUIRE_PRODUCTION_SIGNING} is forbidden for publish-personal-update.sh.${NC}" >&2
+# Refuse any set REQUIRE_PRODUCTION_SIGNING other than "0" (including empty ""):
+# personal self-signed updates can never masquerade as notarized Developer ID releases,
+# and build-app-bundle.sh rejects empty REQUIRE_PRODUCTION_SIGNING fail-closed.
+if [ "${REQUIRE_PRODUCTION_SIGNING+set}" = "set" ] && [ "${REQUIRE_PRODUCTION_SIGNING}" != "0" ]; then
+    echo -e "${RED}ERROR: REQUIRE_PRODUCTION_SIGNING='${REQUIRE_PRODUCTION_SIGNING}' is forbidden for publish-personal-update.sh.${NC}" >&2
     echo -e "${RED}       Use .github/workflows/release.yml with a paid Developer ID Application certificate for production releases.${NC}" >&2
     exit 1
 fi
@@ -370,10 +371,14 @@ if fd <= 2:
     sys.exit(1)
 try:
     fd_st = os.fstat(fd)
-    path_st = os.stat(lock_file)
+    path_st = os.lstat(lock_file)
 except OSError:
     sys.exit(1)
-if (fd_st.st_dev, fd_st.st_ino) != (path_st.st_dev, path_st.st_ino) or not stat.S_ISREG(fd_st.st_mode):
+if (
+    (fd_st.st_dev, fd_st.st_ino) != (path_st.st_dev, path_st.st_ino)
+    or not stat.S_ISREG(fd_st.st_mode)
+    or not stat.S_ISREG(path_st.st_mode)
+):
     sys.exit(1)
 try:
     owner = os.pread(fd, 64, 0).decode("utf-8", errors="replace").strip()
@@ -382,7 +387,7 @@ except OSError:
 if owner != bash_pid:
     sys.exit(1)
 try:
-    probe_fd = os.open(lock_file, os.O_RDONLY)
+    probe_fd = os.open(lock_file, os.O_RDONLY | os.O_NOFOLLOW)
 except OSError:
     sys.exit(1)
 try:
@@ -398,9 +403,17 @@ finally:
 PY
 then
     exec python3 - "$LOCK_FILE" "$SCRIPT_ABS" "${ORIG_ARGS[@]+"${ORIG_ARGS[@]}"}" <<'PY'
-import fcntl, os, sys
+import fcntl, os, stat, sys
 lock_file, script, *args = sys.argv[1:]
-fd = os.open(lock_file, os.O_CREAT | os.O_RDWR, 0o600)
+try:
+    fd = os.open(lock_file, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+except OSError as exc:
+    sys.stderr.write(f"ERROR: lock file {lock_file} cannot be opened safely ({exc.strerror or exc}).\n")
+    sys.exit(1)
+if not stat.S_ISREG(os.fstat(fd).st_mode):
+    os.close(fd)
+    sys.stderr.write(f"ERROR: lock file {lock_file} cannot be opened safely (not a regular file).\n")
+    sys.exit(1)
 try:
     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
 except BlockingIOError:
@@ -630,6 +643,7 @@ fi
 echo -e "${BLUE}Step 3: Building and signing personal arm64 app bundle...${NC}"
 APP_BUILD_ROOT="${WORK_DIR}/app-build"
 env -u SIGNING_KEYCHAIN_PATH BUILD_CONFIGURATION=release APP_BUNDLE_BUILD_ROOT="$APP_BUILD_ROOT" \
+    REQUIRE_PRODUCTION_SIGNING=0 \
     ./build-app-bundle.sh "$IDENTITY_SHA"
 
 APP="${APP_BUILD_ROOT}/PathChanger.app"

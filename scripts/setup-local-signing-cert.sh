@@ -267,10 +267,14 @@ if fd <= 2:
     sys.exit(1)
 try:
     fd_st = os.fstat(fd)
-    path_st = os.stat(lock_file)
+    path_st = os.lstat(lock_file)
 except OSError:
     sys.exit(1)
-if (fd_st.st_dev, fd_st.st_ino) != (path_st.st_dev, path_st.st_ino) or not stat.S_ISREG(fd_st.st_mode):
+if (
+    (fd_st.st_dev, fd_st.st_ino) != (path_st.st_dev, path_st.st_ino)
+    or not stat.S_ISREG(fd_st.st_mode)
+    or not stat.S_ISREG(path_st.st_mode)
+):
     sys.exit(1)
 try:
     owner = os.pread(fd, 64, 0).decode("utf-8", errors="replace").strip()
@@ -279,7 +283,7 @@ except OSError:
 if owner != bash_pid:
     sys.exit(1)
 try:
-    probe_fd = os.open(lock_file, os.O_RDONLY)
+    probe_fd = os.open(lock_file, os.O_RDONLY | os.O_NOFOLLOW)
 except OSError:
     sys.exit(1)
 try:
@@ -295,9 +299,17 @@ finally:
 PY
     then
         exec python3 - "$LOCK_FILE" "$SCRIPT_ABS" "${ORIG_ARGS[@]+"${ORIG_ARGS[@]}"}" <<'PY'
-import fcntl, os, sys
+import fcntl, os, stat, sys
 lock_file, script, *args = sys.argv[1:]
-fd = os.open(lock_file, os.O_CREAT | os.O_RDWR, 0o600)
+try:
+    fd = os.open(lock_file, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+except OSError as exc:
+    sys.stderr.write(f"ERROR: lock file {lock_file} cannot be opened safely ({exc.strerror or exc}).\n")
+    sys.exit(1)
+if not stat.S_ISREG(os.fstat(fd).st_mode):
+    os.close(fd)
+    sys.stderr.write(f"ERROR: lock file {lock_file} cannot be opened safely (not a regular file).\n")
+    sys.exit(1)
 try:
     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
 except BlockingIOError:
@@ -479,11 +491,11 @@ chmod 600 "$WORK_P12"
 if [ "$EXPORT_ONLY" -eq 0 ]; then
     echo -e "${BLUE}Step 4: Importing .p12 into login keychain (restricted to /usr/bin/codesign)...${NC}"
     echo -e "${YELLOW}Enter the .p12 password in the macOS prompt when asked.${NC}"
+    IMPORTED_SHA1="$CERT_SHA1_HEX"
     security import "$WORK_P12" \
         -k "$LOGIN_KEYCHAIN" \
         -f pkcs12 \
         -T /usr/bin/codesign
-    IMPORTED_SHA1="$CERT_SHA1_HEX"
 
     echo -e "${BLUE}Step 5: Trusting certificate strictly for Code Signing in your user trust store...${NC}"
     echo -e "${YELLOW}Approve the macOS trust prompt (Touch ID / login password) when asked.${NC}"
