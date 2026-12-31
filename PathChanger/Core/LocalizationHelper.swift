@@ -224,6 +224,13 @@ enum L10n {
         static var version: String { NSLocalizedString("settingsPanel.version", comment: "Settings panel") }
         static var versionAndBuild: String { NSLocalizedString("settingsPanel.versionAndBuild", comment: "Settings panel") }
         static var unknownVersion: String { NSLocalizedString("settingsPanel.version.unknown", comment: "Settings panel") }
+        static var updates: String { NSLocalizedString("settingsPanel.updates", comment: "Settings panel") }
+        static var checkForUpdates: String { NSLocalizedString("settingsPanel.updates.check", comment: "Settings panel") }
+        static var automaticUpdates: String { NSLocalizedString("settingsPanel.updates.automatic", comment: "Settings panel") }
+        static var automaticUpdatesDetail: String { NSLocalizedString("settingsPanel.updates.automatic.detail", comment: "Settings panel") }
+        static var updatesLastChecked: String { NSLocalizedString("settingsPanel.updates.lastChecked", comment: "Settings panel") }
+        static var updatesNeverChecked: String { NSLocalizedString("settingsPanel.updates.neverChecked", comment: "Settings panel") }
+        static var updatesUnavailable: String { NSLocalizedString("settingsPanel.updates.unavailable", comment: "Settings panel") }
         static var iosSupport: String { NSLocalizedString("settingsPanel.iosSupport", comment: "Settings panel") }
         static var iosSupportValue: String { NSLocalizedString("settingsPanel.iosSupport.value", comment: "Settings panel") }
         static var documentation: String { NSLocalizedString("settingsPanel.documentation", comment: "Settings panel") }

@@ -197,6 +197,7 @@ struct PathChangerApp: App {
                 ContentView()
                     .environmentObject(appState)
                     .environmentObject(tunneldManager)
+                    .environment(\.updaterLaunch, appDelegate.updaterLaunch)
                     .defaultAppStorage(AppPreferences.store)
                     .frame(minWidth: WindowLayout.minimumContentSize.width, minHeight: WindowLayout.minimumContentSize.height)
                     .onAppear {
@@ -222,9 +223,7 @@ struct PathChangerApp: App {
 
             // Check for Updates menu item (in App menu after About)
             CommandGroup(after: .appInfo) {
-                Button("Check for Updates...") {
-                    appDelegate.updaterLaunch.checkForUpdates()
-                }
+                CheckForUpdatesMenuButton(updaterLaunch: appDelegate.updaterLaunch)
             }
 
             CommandMenu("Location") {

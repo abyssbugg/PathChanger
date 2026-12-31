@@ -371,6 +371,11 @@ extension OrganicSettingsSheet {
         section(L10n.SettingsPanel.about) {
             row(L10n.SettingsPanel.version, nil) { aboutValue(Text(AppVersionInfo.current.display)) }
             divider
+            SettingsUpdatesRows(
+                row: { title, subtitle, control in row(title, subtitle) { control } },
+                divider: { divider }
+            )
+            divider
             row(L10n.SettingsPanel.iosSupport, nil) { aboutValue(Text(L10n.SettingsPanel.iosSupportValue)) }
             if let url = AppVersionInfo.documentationURL {
                 divider
@@ -384,5 +389,60 @@ extension OrganicSettingsSheet {
 
     private func aboutValue(_ text: Text) -> some View {
         text.font(Organic.body(12)).foregroundStyle(Organic.neutral700)
+    }
+}
+
+/// In-app Sparkle update rows inside Settings → About, observing `UpdaterLaunch` live
+/// without instantiating Sparkle in test hosts.
+struct SettingsUpdatesRows<Row: View, DividerView: View>: View {
+    @Environment(\.updaterLaunch) private var environmentUpdater
+    let row: (String, String?, AnyView) -> Row
+    let divider: () -> DividerView
+
+    var body: some View {
+        SettingsUpdatesObservedRows(
+            updaterLaunch: environmentUpdater ?? UpdaterLaunch.unavailable,
+            row: row,
+            divider: divider
+        )
+    }
+}
+
+private struct SettingsUpdatesObservedRows<Row: View, DividerView: View>: View {
+    @ObservedObject var updaterLaunch: UpdaterLaunch
+    let row: (String, String?, AnyView) -> Row
+    let divider: () -> DividerView
+
+    var body: some View {
+        let status = UpdateStatusText.lastChecked(
+            date: updaterLaunch.lastUpdateCheckDate,
+            isAvailable: updaterLaunch.isAvailable
+        )
+        VStack(spacing: 0) {
+            row(L10n.SettingsPanel.updates, status, AnyView(
+                Button(L10n.SettingsPanel.checkForUpdates) {
+                    updaterLaunch.checkForUpdates()
+                }
+                .buttonStyle(OrganicOutlineButtonStyle(tone: .accent))
+                .disabled(!updaterLaunch.canCheckForUpdates)
+                .accessibilityIdentifier("settings.updates.check")
+            ))
+            divider()
+            row(L10n.SettingsPanel.automaticUpdates, L10n.SettingsPanel.automaticUpdatesDetail, AnyView(
+                Toggle(
+                    L10n.SettingsPanel.automaticUpdates,
+                    isOn: Binding(
+                        get: { updaterLaunch.automaticallyChecksForUpdates },
+                        set: { updaterLaunch.setAutomaticallyChecksForUpdates($0) }
+                    )
+                )
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .tint(Organic.sage600)
+                .disabled(!updaterLaunch.isAvailable)
+                .accessibilityIdentifier("settings.updates.autoCheck")
+            ))
+        }
     }
 }
