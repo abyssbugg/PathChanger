@@ -315,6 +315,40 @@ final class StopPanelLayoutTests: XCTestCase {
         assertCardFits(layout, "Jump running, tall window")
     }
 
+    func testRedesignedActiveStopRunFooterStaysCompactWithDetourNote() async {
+        let state = await makeActiveJump()
+        MapOverlayFrames.frames = [:]
+        let layout = await layOut(state, mode: .jump, mapHeight: Self.minimumMapHeight)
+        assertCardFits(layout, "Jump active compact footer")
+        let footer = MapOverlayFrames.frames["cardFooter"] ?? .null
+        XCTAssertGreaterThan(footer.height, 80, "harness: footer rendered with StopRunPanel + actions")
+        XCTAssertLessThanOrEqual(
+            footer.height, 175,
+            "redesigned StopRunPanel + action row must stay compact (<= 175 pt); measured \(footer.height)"
+        )
+
+        // Measure StopRunPanel without vs with a detour note at card inner width (308 pt) to prove
+        // the detour alert actually renders AND stays compact (<= 120 pt, down from ~210 pt).
+        var baseProgress = StopProgress(
+            nextStopIndex: 3, totalStops: 11, legSecondsLeft: 441, holdSecondsLeft: nil,
+            heldStopIndex: 2, usesStraightLineFallback: false, fallbackNote: nil, isPaused: false, phase: .waitingToJump
+        )
+        baseProgress.phaseSecondsTotal = 600
+        let summary = StopTravelCardText.compactPhaseSummary(baseProgress, settings: realisticJump, travelName: "Walking")
+        let explanation = StopTravelCardText.phaseExplanation(baseProgress, settings: realisticJump, travelName: "Walking")
+        let width = MapOverlayLayout.cardWidth - 2 * ModeContextCard.gutter
+        let baseHosting = NSHostingView(rootView: StopRunPanel(progress: baseProgress, summary: summary, explanation: explanation).frame(width: width))
+        baseHosting.layoutSubtreeIfNeeded()
+        var detourProgress = baseProgress
+        detourProgress.routeNote = MapKitRoadRouter.detourNote
+        let detourHosting = NSHostingView(rootView: StopRunPanel(progress: detourProgress, summary: summary, explanation: explanation).frame(width: width))
+        detourHosting.layoutSubtreeIfNeeded()
+        let baseHeight = baseHosting.fittingSize.height
+        let detourHeight = detourHosting.fittingSize.height
+        XCTAssertGreaterThan(detourHeight, baseHeight + 8, "detour alert chip must render as a visible row (base=\(baseHeight), detour=\(detourHeight))")
+        XCTAssertLessThanOrEqual(detourHeight, 120, "redesigned StopRunPanel with detour note must stay <= 120 pt; measured \(detourHeight)")
+    }
+
     func testAShortCardHugsItsContentInsteadOfFillingTheWindow() async {
         let state = makeState(mode: .teleport, stops: [], settings: nil)
         let layout = await layOut(state, mode: .teleport, mapHeight: Self.minimumMapHeight)

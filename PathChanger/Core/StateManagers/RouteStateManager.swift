@@ -188,7 +188,7 @@ final class RouteStateManager: ObservableObject {
 
     // MARK: Stop Settings
 
-    static let stopModes: [AppMode] = [.jump, .twospot, .route]
+    nonisolated static let stopModes: [AppMode] = [.jump, .twospot, .route]
 
     static func settingsKey(for mode: AppMode) -> String {
         "PathChanger.stopTravelSettings.\(mode.rawValue)"

@@ -449,3 +449,318 @@ struct SearchClickMonitor: NSViewRepresentable {
         }
     }
 }
+
+// MARK: - Hybrid Stop-Mode Card Components
+
+/// Sleek macOS-style segmented capsule control for route behavior options (`Travel | Jump`,
+/// `Fixed | Realistic`, `Automatically | One stop per Move`, `One way | Loop | Back and forth`).
+/// Uses an inline label + pill row when `inline` is true (compact binary choices) and a full-width
+/// track under a compact label otherwise.
+struct OrganicSegmentedControl<Option: Hashable>: View {
+    let label: String
+    let identifier: String
+    @Binding var selection: Option
+    let options: [Option]
+    let title: (Option) -> String
+    var inline: Bool = false
+
+    var body: some View {
+        Group {
+            if inline {
+                HStack(spacing: 8) {
+                    Text(label)
+                        .font(Organic.body(11.5, weight: .semibold))
+                        .foregroundStyle(Organic.neutral700)
+                        .lineLimit(1)
+                        .accessibilityHidden(true)
+                    Spacer(minLength: 4)
+                    track
+                        .frame(width: 164)
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(label)
+                        .font(Organic.body(11.5, weight: .semibold))
+                        .foregroundStyle(Organic.neutral700)
+                        .accessibilityHidden(true)
+                    track
+                }
+            }
+        }
+    }
+
+    private var track: some View {
+        HStack(spacing: 2) {
+            ForEach(options, id: \.self) { option in
+                let selected = selection == option
+                Button {
+                    withAnimation(.easeInOut(duration: 0.14)) {
+                        selection = option
+                    }
+                } label: {
+                    Text(title(option))
+                        .font(Organic.body(11, weight: selected ? .semibold : .medium))
+                        .foregroundStyle(selected ? Organic.accent800 : Organic.neutral700)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.82)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 24)
+                        .padding(.horizontal, 6)
+                        .background(
+                            Capsule(style: .circular)
+                                .fill(selected ? Organic.accent100 : Color.clear)
+                        )
+                        .overlay(
+                            Capsule(style: .circular)
+                                .strokeBorder(selected ? Organic.accent400 : Color.clear, lineWidth: 1)
+                        )
+                        .contentShape(Capsule(style: .circular))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(title(option))
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .padding(2)
+        .background(Capsule(style: .circular).fill(Organic.bg))
+        .overlay(Capsule(style: .circular).strokeBorder(Organic.neutral300, lineWidth: 1))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(label)
+        .accessibilityIdentifier(identifier)
+    }
+}
+
+/// Compact single-line telemetry bar for straight-line distance, ETA, or current Jump stop.
+struct StopMetricsStrip: View {
+    struct Item {
+        let system: String
+        let title: String
+        let value: String
+        var accessibilityTitle: String?
+        var tooltip: String?
+    }
+
+    let items: [Item]
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(Array(items.enumerated()), id: \.offset) { index, item in
+                if index > 0 {
+                    Rectangle().fill(Organic.neutral300).frame(width: 1, height: 18).accessibilityHidden(true)
+                }
+                HStack(spacing: 4) {
+                    Image(systemName: item.system)
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(Organic.neutral700)
+                        .accessibilityHidden(true)
+                    Text(item.title)
+                        .font(Organic.body(10, weight: .medium))
+                        .foregroundStyle(Organic.neutral700)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                    Spacer(minLength: 0)
+                    Text(item.value)
+                        .font(Organic.mono(11.5, weight: .bold))
+                        .foregroundStyle(Organic.neutral900)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .layoutPriority(1)
+                }
+                .padding(.horizontal, 9)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .help(item.tooltip ?? "")
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("\(item.accessibilityTitle ?? item.title): \(item.value)")
+            }
+        }
+        .padding(.vertical, 7)
+        .background(Organic.bg.opacity(0.55))
+    }
+}
+
+/// Compact live telemetry body for `StopRunPanel`: single-row status + stop badge + tabular
+/// countdown, 4pt progress bar, 1-line truth summary with clickable `ⓘ` details popover, and
+/// optional 1-line route detour/fallback chip.
+struct StopRunTelemetryContent: View {
+    let progress: StopProgress
+    let iconName: String
+    let summary: String?
+    let explanation: String?
+    @State private var showsDetails = false
+
+    private var headerAccessibilityLabel: String {
+        StopTravelCardText.headerAccessibilityLabel(progress)
+    }
+
+    var body: some View {
+        let countdown = StopTravelCardText.countdown(progress)
+        let fraction = StopTravelCardText.phaseFraction(progress)
+        let stopBadge = StopTravelCardText.stopFractionLabel(progress)
+        let routeAlert = StopTravelCardText.compactRouteAlert(progress)
+        let hasDetails = (explanation != nil) || (routeAlert != nil)
+
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center, spacing: 5) {
+                Image(systemName: iconName)
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(progress.isPaused ? Organic.neutral700 : Organic.accent700)
+                    .frame(width: 24, height: 24)
+                    .background(Circle().fill(progress.isPaused ? Organic.neutral300 : Organic.accent200))
+                    .accessibilityHidden(true)
+
+                Text(StopTravelCardText.compactPhaseTitle(progress))
+                    .font(Organic.body(12.5, weight: .bold))
+                    .foregroundStyle(Organic.neutral900)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+
+                if let stopBadge {
+                    Text(stopBadge)
+                        .font(Organic.mono(10, weight: .bold))
+                        .foregroundStyle(progress.isPaused ? Organic.neutral800 : Organic.accent800)
+                        .lineLimit(1)
+                        .fixedSize()
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(progress.isPaused ? Organic.neutral300.opacity(0.75) : Organic.accent200.opacity(0.9)))
+                        .monospacedDigit()
+                        .layoutPriority(1)
+                }
+
+                Spacer(minLength: 2)
+
+                if let countdown {
+                    HStack(alignment: .firstTextBaseline, spacing: 3) {
+                        if let caption = StopTravelCardText.countdownCaption(progress) {
+                            Text(caption)
+                                .font(Organic.body(9.5, weight: .semibold))
+                                .foregroundStyle(Organic.neutral700)
+                                .lineLimit(1)
+                                .fixedSize()
+                        }
+                        Text(StopTravelCardText.clock(countdown))
+                            .font(Organic.mono(16, weight: .bold))
+                            .foregroundStyle(progress.isPaused ? Organic.neutral700 : Organic.accent800)
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
+                    .layoutPriority(1)
+                }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(headerAccessibilityLabel)
+            .accessibilityValue(countdown.map { seconds in
+                [StopTravelCardText.countdownCaption(progress), StopTravelCardText.clock(seconds)].compactMap { $0 }.joined(separator: " ")
+            } ?? "")
+
+            if let fraction {
+                GeometryReader { proxy in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(progress.isPaused ? Organic.neutral300 : Organic.accent200)
+                        Capsule()
+                            .fill(progress.isPaused ? Organic.neutral500 : Organic.accent600)
+                            .frame(width: max(proxy.size.width * fraction, 4))
+                    }
+                }
+                .frame(height: 4)
+                .accessibilityHidden(true)
+            }
+
+            if summary != nil || hasDetails {
+                HStack(alignment: .center, spacing: 6) {
+                    if let summary {
+                        Text(summary)
+                            .font(Organic.body(11, weight: .medium))
+                            .foregroundStyle(Organic.neutral700)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    } else if let routeAlert {
+                        routeAlertPill(routeAlert)
+                    }
+                    Spacer(minLength: 2)
+                    if hasDetails {
+                        Button {
+                            showsDetails.toggle()
+                        } label: {
+                            Image(systemName: "info.circle")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(Organic.neutral700)
+                                .frame(width: 24, height: 24)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .help(detailsTooltip(explanation: explanation, routeAlert: routeAlert))
+                        .accessibilityLabel(L10n.text("location.stops.details", "Run details"))
+                        .accessibilityIdentifier("location.stops.details")
+                        .popover(isPresented: $showsDetails, arrowEdge: .trailing) {
+                            detailsPopoverBody(explanation: explanation, routeAlert: routeAlert)
+                        }
+                    }
+                }
+            }
+
+            if summary != nil, let routeAlert {
+                routeAlertPill(routeAlert)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: Organic.radiusGroup, style: .continuous)
+                .fill(progress.isPaused ? Organic.neutral200 : Organic.accent100)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: Organic.radiusGroup, style: .continuous)
+                .strokeBorder(progress.isPaused ? Organic.neutral400 : Organic.accent300, lineWidth: 1)
+        )
+        .onChange(of: hasDetails) { _, available in
+            if !available { showsDetails = false }
+        }
+    }
+
+    private func routeAlertPill(_ alert: StopTravelCardText.RouteAlert) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: alert.isFallback ? "line.diagonal" : "exclamationmark.triangle.fill")
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(Organic.accent700)
+                .accessibilityHidden(true)
+            Text(alert.text)
+                .font(Organic.body(10.5, weight: .medium))
+                .foregroundStyle(alert.isFallback ? Organic.accent800 : Organic.neutral700)
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .help(alert.detail)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(alert.detail)
+    }
+
+    private func detailsTooltip(explanation: String?, routeAlert: StopTravelCardText.RouteAlert?) -> String {
+        [explanation, routeAlert?.detail].compactMap { $0 }.joined(separator: "\n")
+    }
+
+    private func detailsPopoverBody(explanation: String?, routeAlert: StopTravelCardText.RouteAlert?) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(StopTravelCardText.phaseTitle(progress))
+                .font(Organic.body(12.5, weight: .bold))
+                .foregroundStyle(Organic.neutral900)
+                .accessibilityAddTraits(.isHeader)
+            if let explanation {
+                Text(explanation)
+                    .font(Organic.body(11.5))
+                    .foregroundStyle(Organic.neutral800)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let routeAlert {
+                Text(routeAlert.detail)
+                    .font(Organic.body(11, weight: .medium))
+                    .foregroundStyle(routeAlert.isFallback ? Organic.accent800 : Organic.neutral700)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(12)
+        .frame(width: 260, alignment: .leading)
+    }
+}

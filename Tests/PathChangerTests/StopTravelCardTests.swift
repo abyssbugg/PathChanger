@@ -666,6 +666,185 @@ final class StopRunPanelTextTests: XCTestCase {
             "Paused: nothing is sent and the countdown stops. The iPhone keeps its current location."
         )
     }
+
+    func testCompactPhaseTitleAndStopFractionBadgeCoverEveryPhase() {
+        XCTAssertEqual(StopTravelCardText.compactPhaseTitle(progress(.waitingToJump, next: 3, total: 11, legLeft: 441)), L10n.text("route.telemetry.waitingToJump", "Waiting to jump"))
+        XCTAssertEqual(StopTravelCardText.compactPhaseTitle(progress(.travelling, next: 1, total: 4, legLeft: 30)), L10n.text("route.telemetry.travelling", "Travelling"))
+        XCTAssertEqual(StopTravelCardText.compactPhaseTitle(progress(.holding, next: 2, total: 4, holdLeft: 5, held: 1)), String(format: L10n.text("route.telemetry.holdingStop", "Holding stop %d"), 2))
+        XCTAssertEqual(StopTravelCardText.compactPhaseTitle(progress(.findingRoute, next: 1, total: 4)), L10n.text("route.telemetry.findingRoute", "Finding route"))
+        XCTAssertEqual(StopTravelCardText.compactPhaseTitle(progress(.jumping, next: 1, total: 4)), L10n.text("route.telemetry.jumping", "Jumping"))
+        XCTAssertEqual(StopTravelCardText.compactPhaseTitle(progress(.waitingToJump, next: 3, total: 11, paused: true)), L10n.text("route.telemetry.paused", "Paused"))
+
+        XCTAssertEqual(StopTravelCardText.stopFractionLabel(progress(.waitingToJump, next: 3, total: 11)), "4/11")
+        XCTAssertEqual(StopTravelCardText.stopFractionLabel(progress(.holding, next: 2, total: 4, holdLeft: 5, held: 1)), "→3/4")
+        XCTAssertEqual(StopTravelCardText.stopFractionLabel(progress(.holding, next: 2, total: 4, holdLeft: 5, held: 1, paused: true)), "2/4")
+        XCTAssertEqual(StopTravelCardText.stopFractionLabel(progress(.holding, next: 3, total: 4, holdLeft: 5, held: 3)), "4/4")
+        XCTAssertEqual(StopTravelCardText.stopFractionLabel(progress(.travelling, next: 9, total: 4)), "4/4")
+        XCTAssertNil(StopTravelCardText.stopFractionLabel(progress(.travelling, next: 0, total: 0)))
+
+        XCTAssertEqual(
+            StopTravelCardText.headerAccessibilityLabel(progress(.waitingToJump, next: 3, total: 11, paused: true)),
+            String(format: L10n.text("route.telemetry.a11y.pausedStop", "%@, stop %d of %d"), "Paused", 4, 11)
+        )
+        XCTAssertEqual(
+            StopTravelCardText.headerAccessibilityLabel(progress(.holding, next: 2, total: 4, holdLeft: 5, held: 1, paused: true)),
+            String(format: L10n.text("route.telemetry.a11y.pausedHolding", "%@, holding stop %d of %d"), "Paused", 2, 4)
+        )
+        XCTAssertEqual(
+            StopTravelCardText.headerAccessibilityLabel(progress(.holding, next: 2, total: 4, holdLeft: 5, held: 1)),
+            String(format: L10n.text("route.telemetry.a11y.nextStop", "%@, next stop %d of %d"), "Holding at stop 2", 3, 4)
+        )
+        XCTAssertEqual(
+            StopTravelCardText.headerAccessibilityLabel(progress(.holding, next: 3, total: 4, holdLeft: 5, held: 3)),
+            String(format: L10n.text("route.telemetry.a11y.ofTotal", "%@ of %d"), "Holding at stop 4", 4)
+        )
+        XCTAssertEqual(
+            StopTravelCardText.headerAccessibilityLabel(progress(.travelling, next: 3, total: 11, legLeft: 30)),
+            String(format: L10n.text("route.telemetry.a11y.ofTotal", "%@ of %d"), "Travelling to stop 4", 11)
+        )
+    }
+
+    func testCompactPhaseSummaryAndRouteAlertStayConciseWhilePreservingTruth() {
+        let wait = progress(.waitingToJump, next: 3, total: 11, legLeft: 441, phaseTotal: 600)
+        XCTAssertEqual(
+            StopTravelCardText.compactPhaseSummary(wait, settings: realisticJump, travelName: "Walking"),
+            String(format: L10n.text("route.telemetry.summary.waitingToJump", "Holds current spot · %@"), "Walking")
+        )
+        XCTAssertEqual(
+            StopTravelCardText.compactPhaseSummary(progress(.waitingToJump, legLeft: 50, paused: true), settings: realisticJump, travelName: "Walking"),
+            L10n.text("route.telemetry.summary.paused", "Holds current spot · countdown paused")
+        )
+        let travel = StopTravelSettings(arrival: .travel, jumpTiming: .fixed, holdSeconds: 5, progression: .automatic, repeatMode: .oneWay)
+        XCTAssertEqual(
+            StopTravelCardText.compactPhaseSummary(progress(.holding, next: 2, total: 3, holdLeft: 3, held: 1), settings: travel, travelName: "Walking"),
+            String(format: L10n.text("route.telemetry.summary.holdingNextTravel", "Stays at stop %d · next: travel to %d"), 2, 3)
+        )
+        XCTAssertEqual(
+            StopTravelCardText.compactPhaseSummary(progress(.holding, next: 2, total: 3, holdLeft: 3, held: 2), settings: travel, travelName: "Walking"),
+            String(format: L10n.text("route.telemetry.summary.holdingEndsRoute", "Stays at stop %d · ends here"), 3)
+        )
+        let onePerMove = StopTravelSettings(arrival: .jump, jumpTiming: .fixed, holdSeconds: 5, progression: .onePerMove, repeatMode: .oneWay)
+        XCTAssertEqual(
+            StopTravelCardText.compactPhaseSummary(progress(.holding, next: 1, total: 5, holdLeft: 3, held: 1), settings: onePerMove, travelName: "Walking"),
+            String(format: L10n.text("route.telemetry.summary.holdingEndsMove", "Stays at stop %d · press Move for next"), 2)
+        )
+        XCTAssertEqual(
+            StopTravelCardText.compactPhaseSummary(progress(.holding, next: 4, total: 5, holdLeft: 3, held: 4), settings: onePerMove, travelName: "Walking"),
+            String(format: L10n.text("route.telemetry.summary.holdingEndsRoute", "Stays at stop %d · ends here"), 5)
+        )
+        XCTAssertEqual(
+            StopTravelCardText.compactPhaseSummary(progress(.findingRoute), settings: realisticJump, travelName: "Walking"),
+            L10n.text("route.telemetry.summary.findingRoute", "Requesting Apple Maps route…")
+        )
+        XCTAssertEqual(
+            StopTravelCardText.compactPhaseSummary(progress(.jumping), settings: realisticJump, travelName: "Walking"),
+            L10n.text("route.telemetry.summary.jumping", "Waiting for iPhone confirmation…")
+        )
+        XCTAssertNil(StopTravelCardText.compactPhaseSummary(progress(.travelling, legLeft: 30), settings: realisticJump, travelName: "Walking"))
+
+        XCTAssertNil(StopTravelCardText.compactRouteAlert(wait))
+        var detour = wait
+        detour.routeNote = MapKitRoadRouter.detourNote
+        let detourAlert = StopTravelCardText.compactRouteAlert(detour)
+        XCTAssertEqual(detourAlert?.detail, MapKitRoadRouter.detourNote)
+        XCTAssertEqual(detourAlert?.isFallback, false)
+        XCTAssertEqual(detourAlert?.text, L10n.text("route.telemetry.alert.detour", "Road route >4× straight line"))
+
+        var fallback = wait
+        fallback.usesStraightLineFallback = true
+        let fallbackAlert = StopTravelCardText.compactRouteAlert(fallback)
+        XCTAssertEqual(fallbackAlert?.detail, StopTravelCardText.defaultFallbackNote)
+        XCTAssertEqual(fallbackAlert?.text, L10n.text("route.telemetry.alert.straightLine", "Straight line · no road route"))
+        XCTAssertEqual(fallbackAlert?.isFallback, true)
+    }
+
+    func testStopListVisibilityCapsLongListsAndKeepsActiveAndNextStopsVisible() {
+        XCTAssertEqual(StopListVisibility.visibleIndices(total: 0, held: nil, next: nil, isRunActive: false, expanded: false), [])
+        XCTAssertEqual(StopListVisibility.visibleIndices(total: 3, held: nil, next: nil, isRunActive: false, expanded: false), [0, 1, 2])
+        // Idle collapsed keeps Stop 1 + the 3 latest stops so newly placed stops stay immediately visible.
+        XCTAssertEqual(StopListVisibility.visibleIndices(total: 11, held: nil, next: nil, isRunActive: false, expanded: false), [0, 8, 9, 10])
+        XCTAssertEqual(StopListVisibility.visibleIndices(total: 11, held: nil, next: nil, isRunActive: false, expanded: true), Array(0..<11))
+        XCTAssertEqual(StopListVisibility.hiddenCount(total: 11, expanded: false), 7)
+        XCTAssertEqual(StopListVisibility.hiddenCount(total: 11, expanded: true), 0)
+        XCTAssertEqual(StopListVisibility.hiddenCount(total: 4, expanded: false), 0)
+        // Boundary inputs: maxVisible <= 0, maxVisible == 1, held == next, and out-of-range indices.
+        XCTAssertEqual(StopListVisibility.visibleIndices(total: 11, held: nil, next: nil, isRunActive: false, expanded: false, maxVisible: 0), [])
+        XCTAssertEqual(StopListVisibility.visibleIndices(total: 11, held: nil, next: nil, isRunActive: false, expanded: false, maxVisible: 1), [10])
+        XCTAssertEqual(StopListVisibility.visibleIndices(total: 11, held: 5, next: 5, isRunActive: true, expanded: false).count, 4)
+        XCTAssertTrue(StopListVisibility.visibleIndices(total: 11, held: 5, next: 5, isRunActive: true, expanded: false).contains(5))
+        XCTAssertEqual(StopListVisibility.visibleIndices(total: 11, held: -1, next: 99, isRunActive: true, expanded: false), [0, 8, 9, 10])
+
+        // When a run is mid-way through 11 stops (holding stop 7, heading to stop 8), both stay visible in the 4-row window.
+        let midRun = StopListVisibility.visibleIndices(total: 11, held: 6, next: 7, isRunActive: true, expanded: false)
+        XCTAssertEqual(midRun.count, 4)
+        XCTAssertTrue(midRun.contains(6) && midRun.contains(7), "held and next stops must remain visible: \(midRun)")
+        XCTAssertEqual(midRun, midRun.sorted(), "visible indices must stay in route order")
+
+        // Active final-stop hold anchors around the held stop; loop wrap keeps both endpoints visible.
+        XCTAssertEqual(StopListVisibility.visibleIndices(total: 11, held: 10, next: nil, isRunActive: true, expanded: false), [7, 8, 9, 10])
+        let wrapped = StopListVisibility.visibleIndices(total: 11, held: 10, next: 0, isRunActive: true, expanded: false)
+        XCTAssertEqual(wrapped.count, 4)
+        XCTAssertTrue(wrapped.contains(0) && wrapped.contains(10), "wrapped held and next stops must both stay visible: \(wrapped)")
+        XCTAssertEqual(wrapped, wrapped.sorted())
+
+        // Completed 11-stop one-way run (last stop stays held, no run active): idle window keeps Stop 1 + 3 latest stops.
+        XCTAssertEqual(
+            StopListVisibility.visibleIndices(total: 11, held: 10, next: nil, isRunActive: false, expanded: false),
+            [0, 8, 9, 10],
+            "completed run holding last stop must still use the idle [0, 8, 9, 10] window when no run is active"
+        )
+    }
+
+    func testHybridStopCardLocalizationKeysHaveParity() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let englishData = try Data(contentsOf: root.appendingPathComponent("PathChanger/Resources/en.lproj/Localizable.strings"))
+        let japaneseData = try Data(contentsOf: root.appendingPathComponent("PathChanger/Resources/ja.lproj/Localizable.strings"))
+        let english = try XCTUnwrap(PropertyListSerialization.propertyList(from: englishData, format: nil) as? [String: String])
+        let japanese = try XCTUnwrap(PropertyListSerialization.propertyList(from: japaneseData, format: nil) as? [String: String])
+        for key in [
+            "route.stops.showAll",
+            "route.stops.showFewer",
+            "route.stops.next",
+            "route.stops.current",
+            "location.stops.details",
+            "location.action.resetShort",
+            "route.metric.distance",
+            "route.metric.straightShort",
+            "route.metric.distanceStraight",
+            "route.metric.distanceStraightTooltip",
+            "route.metric.estTimeShort",
+            "route.metric.estTimeStraight",
+            "route.metric.estTimeTooltip",
+            "route.metric.atStop",
+            "route.telemetry.paused",
+            "route.telemetry.findingRoute",
+            "route.telemetry.waitingToJump",
+            "route.telemetry.jumping",
+            "route.telemetry.travelling",
+            "route.telemetry.holdingStop",
+            "route.telemetry.a11y.pausedHolding",
+            "route.telemetry.a11y.pausedStop",
+            "route.telemetry.a11y.ofTotal",
+            "route.telemetry.a11y.nextStop",
+            "route.telemetry.summary.paused",
+            "route.telemetry.summary.findingRoute",
+            "route.telemetry.summary.waitingToJump",
+            "route.telemetry.summary.jumping",
+            "route.telemetry.summary.holdingNextJump",
+            "route.telemetry.summary.holdingNextTravel",
+            "route.telemetry.summary.holdingEndsMove",
+            "route.telemetry.summary.holdingEndsRoute",
+            "route.telemetry.alert.straightLine",
+            "route.telemetry.alert.detour"
+        ] {
+            let enValue = try XCTUnwrap(english[key], "Missing en localization for \(key)")
+            let jaValue = try XCTUnwrap(japanese[key], "Missing ja localization for \(key)")
+            XCTAssertFalse(enValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            XCTAssertFalse(jaValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            XCTAssertNotEqual(enValue, jaValue, "Japanese localization for \(key) must be translated")
+        }
+    }
 }
 
 // MARK: - UX-1: no subtitles or captions, sliders without tick marks (D-UX1, D-UX2)

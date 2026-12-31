@@ -228,9 +228,23 @@ struct ModeContextCard: View {
             },
             routeCount: appState.currentRoute.count,
             maxStops: mode.maxStops,
+            heldIndex: activeHeldStopIndex,
+            nextIndex: activeNextStopIndex,
+            isRunActive: isStopRunActive,
             onRemove: { removeDisplayStop(at: $0) }
         )
         .equatable()
+    }
+
+    private var activeHeldStopIndex: Int? {
+        if appState.isStopRunActive(for: mode), let held = appState.stopProgress?.heldStopIndex { return held }
+        return reachedStopIndex
+    }
+
+    private var activeNextStopIndex: Int? {
+        guard appState.isStopRunActive(for: mode), let progress = appState.stopProgress else { return nil }
+        if progress.phase == .holding && progress.nextStopIndex == progress.heldStopIndex { return nil }
+        return progress.nextStopIndex
     }
 
     /// The stop's badge, numbered as on the map: Jump counts from 1; Two-Spot and
@@ -388,12 +402,11 @@ struct ModeContextCard: View {
     @ViewBuilder
     private var stopProgressReadout: some View {
         if StopTravelCardText.showsStopOptions(for: mode), let progress = appState.stopProgress {
+            let travelName = StopTravelCardText.travelModeTitle(appState.simulationSpeed, autoSpeed: appState.autoSpeed)
             StopRunPanel(
                 progress: progress,
-                explanation: StopTravelCardText.phaseExplanation(
-                    progress, settings: stopSettings,
-                    travelName: StopTravelCardText.travelModeTitle(appState.simulationSpeed, autoSpeed: appState.autoSpeed)
-                )
+                summary: StopTravelCardText.compactPhaseSummary(progress, settings: stopSettings, travelName: travelName),
+                explanation: StopTravelCardText.phaseExplanation(progress, settings: stopSettings, travelName: travelName)
             )
             .equatable()
         } else if let done = completionLine {
@@ -443,61 +456,44 @@ struct ModeContextCard: View {
         }
     }
 
-    /// The totals, side by side in one row under the sections.
+    /// The totals, side by side in one compact strip under the sections.
     @ViewBuilder
     private var metricsBlock: some View {
         let metrics = metricItems
         if !metrics.isEmpty {
-            HStack(spacing: 0) {
-                ForEach(Array(metrics.enumerated()), id: \.offset) { index, metric in
-                    if index > 0 {
-                        Rectangle().fill(Organic.neutral300).frame(width: 1, height: 28).accessibilityHidden(true)
-                    }
-                    metricRow(system: metric.system, title: metric.title, value: metric.value)
-                }
-            }
-            .padding(.horizontal, Self.gutter - 8)
-            .padding(.vertical, 10)
+            StopMetricsStrip(items: metrics)
         }
     }
 
-    private var metricItems: [(system: String, title: String, value: String)] {
-        var items: [(system: String, title: String, value: String)] = []
+    private var metricItems: [StopMetricsStrip.Item] {
+        var items: [StopMetricsStrip.Item] = []
         if mode.showsDistance {
-            // Straight-line sums of the stops: road legs and holds are not included.
-            items.append(("mappin.circle", mode == .teleport ? "Distance" : "Distance (straight)", routeDistance))
+            let isTeleport = mode == .teleport
+            items.append(StopMetricsStrip.Item(
+                system: "mappin.circle",
+                title: isTeleport ? L10n.text("route.metric.distance", "Distance") : L10n.text("route.metric.straightShort", "Straight"),
+                value: routeDistance,
+                accessibilityTitle: isTeleport ? L10n.text("route.metric.distance", "Distance") : L10n.text("route.metric.distanceStraight", "Distance (straight)"),
+                tooltip: isTeleport ? nil : L10n.text("route.metric.distanceStraightTooltip", "Straight-line distance across stops (excludes road detours)")
+            ))
         }
         if mode == .route || mode == .twospot {
-            items.append(("clock", "Est. time (straight)", routeETA))
+            items.append(StopMetricsStrip.Item(
+                system: "clock",
+                title: L10n.text("route.metric.estTimeShort", "Est. time"),
+                value: routeETA,
+                accessibilityTitle: L10n.text("route.metric.estTimeStraight", "Est. time (straight)"),
+                tooltip: L10n.text("route.metric.estTimeTooltip", "Estimated straight-line travel time (excludes road detours and holds)")
+            ))
         }
         if mode == .jump {
-            // The stop the phone holds, not the cursor: after a Loop wrap the cursor
-            // reads 0 while the phone holds the last stop.
-            items.append(("mappin.and.ellipse", "At stop", StopTravelCardText.atStopValue(reached: reachedStopIndex, total: appState.displayStops(for: mode).count)))
+            items.append(StopMetricsStrip.Item(
+                system: "mappin.and.ellipse",
+                title: L10n.text("route.metric.atStop", "At stop"),
+                value: StopTravelCardText.atStopValue(reached: reachedStopIndex, total: appState.displayStops(for: mode).count)
+            ))
         }
         return items
-    }
-
-    private func metricRow(system: String, title: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 4) {
-                Image(systemName: system)
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(Organic.neutral600)
-                    .accessibilityHidden(true)
-                Text(title)
-                    .font(Organic.body(10.5, weight: .semibold))
-                    .foregroundStyle(Organic.neutral700)
-                    .lineLimit(1)
-            }
-            Text(value)
-                .font(Organic.mono(12.5, weight: .bold))
-                .foregroundStyle(Organic.neutral900)
-                .monospacedDigit()
-        }
-        .padding(.horizontal, 8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
     }
 
     @ViewBuilder
@@ -512,13 +508,15 @@ struct ModeContextCard: View {
                 // Idle stop modes: what Move will do from where the run stands.
                 Label {
                     Text(nextMove)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .lineLimit(2)
+                        .truncationMode(.tail)
                 } icon: {
                     Image(systemName: "arrow.turn.down.right")
                         .foregroundStyle(Organic.accent600)
                 }
-                .font(Organic.body(11.5, weight: .semibold))
+                .font(Organic.body(11, weight: .medium))
                 .foregroundStyle(Organic.neutral800)
+                .help(nextMove)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(nextMove)
                 .accessibilityIdentifier(StopTravelCardText.nextMoveIdentifier)
@@ -582,13 +580,15 @@ struct ModeContextCard: View {
                         .accessibilityIdentifier(StopTravelCardText.pauseIdentifier)
                     }
 
+                    let showsPause = StopTravelCardText.pauseButton(progress: appState.stopProgress, isPaused: appState.isPaused) != nil
+                        && StopTravelCardText.showsStopOptions(for: mode)
                     Button {
                         resetContext()
                     } label: {
-                        Text(resetActionLabel)
+                        Text(showsPause ? L10n.text("location.action.resetShort", "Reset") : resetActionLabel)
                             .font(Organic.body(12.5, weight: .bold))
                             .foregroundStyle(Organic.neutral800)
-                            .padding(.horizontal, 14)
+                            .padding(.horizontal, showsPause ? 11 : 14)
                             .frame(height: Self.footerButtonHeight)
                             .background(Capsule(style: .circular).fill(Organic.neutral100))
                             .overlay(Capsule(style: .circular).strokeBorder(Organic.neutral400, lineWidth: 1))
@@ -598,6 +598,8 @@ struct ModeContextCard: View {
                     .fixedSize()
                     .disabled(!canResetRoute)
                     .opacity(canResetRoute ? 1 : 0.55)
+                    .help(resetActionLabel)
+                    .accessibilityLabel(resetActionLabel)
                 }
             }
             if let reason = disabledMoveReason {
@@ -872,10 +874,16 @@ struct StopListSection: View, Equatable {
     let rows: [Row]
     let routeCount: Int
     let maxStops: Int
+    var heldIndex: Int?
+    var nextIndex: Int?
+    var isRunActive: Bool = false
     let onRemove: (Int) -> Void
+    @State private var isExpanded = false
 
     nonisolated static func == (lhs: StopListSection, rhs: StopListSection) -> Bool {
-        lhs.mode == rhs.mode && lhs.rows == rhs.rows && lhs.routeCount == rhs.routeCount && lhs.maxStops == rhs.maxStops
+        lhs.mode == rhs.mode && lhs.rows == rhs.rows && lhs.routeCount == rhs.routeCount
+            && lhs.maxStops == rhs.maxStops && lhs.heldIndex == rhs.heldIndex
+            && lhs.nextIndex == rhs.nextIndex && lhs.isRunActive == rhs.isRunActive
     }
 
     var body: some View {
@@ -937,25 +945,57 @@ struct StopListSection: View, Equatable {
                             .strokeBorder(Organic.neutral400, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
                     )
             } else {
-                VStack(spacing: 0) {
-                    ForEach(Array(rows.enumerated()), id: \.offset) { index, stop in
-                        if index > 0 {
-                            Rectangle().fill(Organic.neutral300.opacity(0.6)).frame(height: 1)
-                                .padding(.leading, 32)
+                let visible = StopListVisibility.visibleIndices(
+                    total: rows.count, held: heldIndex, next: nextIndex,
+                    isRunActive: isRunActive, expanded: isExpanded
+                )
+                let hidden = StopListVisibility.hiddenCount(total: rows.count, expanded: isExpanded)
+                VStack(spacing: 2) {
+                    ForEach(Array(visible.enumerated()), id: \.element) { pos, index in
+                        let stop = rows[index]
+                        let isHeld = heldIndex == index
+                        let isNext = nextIndex == index
+                        if pos > 0 {
+                            let skipped = index - visible[pos - 1] - 1
+                            if skipped > 0 {
+                                HStack(spacing: 6) {
+                                    Rectangle().fill(Organic.neutral300.opacity(0.6)).frame(height: 1)
+                                    Text("•••")
+                                        .font(Organic.body(9, weight: .bold))
+                                        .foregroundStyle(Organic.neutral700)
+                                    Rectangle().fill(Organic.neutral300.opacity(0.6)).frame(height: 1)
+                                }
+                                .padding(.horizontal, 6)
                                 .accessibilityHidden(true)
+                            } else {
+                                Rectangle().fill(Organic.neutral300.opacity(0.6)).frame(height: 1)
+                                    .padding(.leading, 38)
+                                    .accessibilityHidden(true)
+                            }
                         }
                         HStack(spacing: 10) {
-                            badge(stop.badge)
+                            badge(stop.badge, isHeld: isHeld)
                             VStack(alignment: .leading, spacing: 1) {
-                                Text(stop.name)
-                                    .font(Organic.body(12, weight: .semibold))
-                                    .foregroundStyle(Organic.neutral900)
-                                    .lineLimit(1)
+                                HStack(spacing: 5) {
+                                    Text(stop.name)
+                                        .font(Organic.body(12, weight: .semibold))
+                                        .foregroundStyle(Organic.neutral900)
+                                        .lineLimit(1)
+                                    if isNext {
+                                        Text(L10n.text("route.stops.next", "Next"))
+                                            .font(Organic.body(9.5, weight: .bold))
+                                            .foregroundStyle(Organic.accent800)
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1)
+                                            .background(Capsule().fill(Organic.accent200))
+                                    }
+                                }
                                 Text(stop.coordinate.formattedShort)
                                     .font(Organic.mono(10.5))
                                     .foregroundStyle(Organic.neutral700)
                             }
                             .accessibilityElement(children: .combine)
+                            .accessibilityValue(isHeld ? L10n.text("route.stops.current", "Current stop") : "")
                             Spacer(minLength: 0)
                             Button {
                                 LocationFavoritesManager.shared.toggleFavorite(name: stop.favoriteName, coordinate: stop.coordinate)
@@ -982,10 +1022,42 @@ struct StopListSection: View, Equatable {
                             .help("Remove this stop")
                             .accessibilityLabel("Remove \(stop.name)")
                         }
-                        .frame(minHeight: 40)
+                        .padding(.horizontal, 6)
+                        .frame(minHeight: 36)
+                        .background(
+                            RoundedRectangle(cornerRadius: Organic.radiusSM, style: .continuous)
+                                .fill(isNext ? Organic.accent100.opacity(0.65) : (isHeld ? Organic.sage100.opacity(0.65) : Color.clear))
+                        )
+                    }
+                    if hidden > 0 || (isExpanded && rows.count > StopListVisibility.defaultMaxVisible) {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.16)) { isExpanded.toggle() }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(isExpanded
+                                     ? L10n.text("route.stops.showFewer", "Show fewer stops")
+                                     : String(format: L10n.text("route.stops.showAll", "Show all %d stops"), rows.count))
+                                    .font(Organic.body(11, weight: .semibold))
+                                Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .accessibilityHidden(true)
+                            }
+                            .foregroundStyle(Organic.accent700)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 5)
+                            .background(RoundedRectangle(cornerRadius: Organic.radiusSM, style: .continuous).fill(Organic.bg.opacity(0.75)))
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.top, 4)
+                        .accessibilityIdentifier("location.stops.expandList")
                     }
                 }
             }
+        }
+        .onChange(of: mode) { _, _ in isExpanded = false }
+        .onChange(of: rows.count) { _, count in
+            // Stay expanded while > 4 stops remain so multi-stop deletion does not collapse mid-edit.
+            if count <= StopListVisibility.defaultMaxVisible { isExpanded = false }
         }
     }
 
@@ -994,19 +1066,26 @@ struct StopListSection: View, Equatable {
         return "\(rows.count) of \(maxStops)"
     }
 
-    private func badge(_ badge: Badge) -> some View {
+    private func badge(_ badge: Badge, isHeld: Bool) -> some View {
         ZStack {
-            switch badge {
-            case .start:
+            if isHeld {
                 Circle().fill(Organic.sage600)
-                Image(systemName: "location.fill")
-                    .font(.system(size: 8, weight: .bold))
+                Image(systemName: "checkmark")
+                    .font(.system(size: 9, weight: .bold))
                     .foregroundStyle(Organic.neutral100)
-            case .number(let number):
-                Circle().fill(Organic.accent600)
-                Text("\(number)")
-                    .font(Organic.body(10.5, weight: .bold))
-                    .foregroundStyle(Organic.neutral100)
+            } else {
+                switch badge {
+                case .start:
+                    Circle().fill(Organic.sage600)
+                    Image(systemName: "location.fill")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(Organic.neutral100)
+                case .number(let number):
+                    Circle().fill(Organic.accent600)
+                    Text("\(number)")
+                        .font(Organic.body(10.5, weight: .bold))
+                        .foregroundStyle(Organic.neutral100)
+                }
             }
         }
         .frame(width: 22, height: 22)
@@ -1125,53 +1204,31 @@ struct StopOptionsSection: View, Equatable {
     private func row(_ control: StopTravelCardText.Control) -> some View {
         switch control {
         case .arrival:
-            choices(control, selection: appState.stopSettingBinding(\.arrival, for: mode),
-                    options: StopTravelSettings.Arrival.allCases, title: StopTravelCardText.title, icon: Self.icon)
+            OrganicSegmentedControl(
+                label: control.label, identifier: control.accessibilityIdentifier,
+                selection: appState.stopSettingBinding(\.arrival, for: mode),
+                options: StopTravelSettings.Arrival.allCases, title: StopTravelCardText.title, inline: true
+            )
         case .jumpTiming:
-            choices(control, selection: appState.stopSettingBinding(\.jumpTiming, for: mode),
-                    options: StopTravelSettings.JumpTiming.allCases, title: StopTravelCardText.title, icon: Self.icon)
+            OrganicSegmentedControl(
+                label: control.label, identifier: control.accessibilityIdentifier,
+                selection: appState.stopSettingBinding(\.jumpTiming, for: mode),
+                options: StopTravelSettings.JumpTiming.allCases, title: StopTravelCardText.title, inline: true
+            )
         case .hold:
             holdRow
         case .progression:
-            choices(control, selection: appState.stopSettingBinding(\.progression, for: mode),
-                    options: StopTravelSettings.Progression.allCases, title: StopTravelCardText.title, icon: Self.icon)
+            OrganicSegmentedControl(
+                label: control.label, identifier: control.accessibilityIdentifier,
+                selection: appState.stopSettingBinding(\.progression, for: mode),
+                options: StopTravelSettings.Progression.allCases, title: StopTravelCardText.title
+            )
         case .repeatMode:
-            choices(control, selection: appState.stopSettingBinding(\.repeatMode, for: mode),
-                    options: StopTravelSettings.RepeatMode.allCases, title: StopTravelCardText.title, icon: Self.icon)
-        }
-    }
-
-    /// A labelled row of Organic choice buttons. The visible title is hidden from
-    /// VoiceOver because the group carries the same label, so it is read once; each choice
-    /// reads its title and Selected.
-    private func choices<Option: Hashable>(
-        _ control: StopTravelCardText.Control,
-        selection: Binding<Option>,
-        options: [Option],
-        title: @escaping (Option) -> String,
-        icon: @escaping (Option) -> String
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(control.label)
-                .font(Organic.body(11.5, weight: .semibold))
-                .foregroundStyle(Organic.neutral700)
-                .accessibilityHidden(true)
-            HStack(spacing: 6) {
-                ForEach(options, id: \.self) { option in
-                    let selected = selection.wrappedValue == option
-                    Button {
-                        selection.wrappedValue = option
-                    } label: {
-                        ChoiceTileLabel(systemImage: icon(option), title: title(option), selected: selected)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(title(option))
-                    .accessibilityAddTraits(selected ? .isSelected : [])
-                }
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel(control.label)
-            .accessibilityIdentifier(control.accessibilityIdentifier)
+            OrganicSegmentedControl(
+                label: control.label, identifier: control.accessibilityIdentifier,
+                selection: appState.stopSettingBinding(\.repeatMode, for: mode),
+                options: StopTravelSettings.RepeatMode.allCases, title: StopTravelCardText.title
+            )
         }
     }
 
@@ -1209,115 +1266,21 @@ struct StopOptionsSection: View, Equatable {
             .opacity(applies ? 1 : 0.5)
         }
     }
-
-    private static func icon(_ arrival: StopTravelSettings.Arrival) -> String {
-        switch arrival {
-        case .travel: return "point.topleft.down.to.point.bottomright.curvepath"
-        case .jump: return "scope"
-        }
-    }
-
-    private static func icon(_ timing: StopTravelSettings.JumpTiming) -> String {
-        switch timing {
-        case .fixed: return "timer"
-        case .realistic: return "hourglass"
-        }
-    }
-
-    private static func icon(_ progression: StopTravelSettings.Progression) -> String {
-        switch progression {
-        case .automatic: return "forward.fill"
-        case .onePerMove: return "hand.tap"
-        }
-    }
-
-    private static func icon(_ repeatMode: StopTravelSettings.RepeatMode) -> String {
-        switch repeatMode {
-        case .oneWay: return "arrow.right"
-        case .loop: return "repeat"
-        case .backAndForth: return "arrow.left.arrow.right"
-        }
-    }
 }
 
-/// The live run: the phase in words, its countdown big with what it counts to, a bar for
-/// how far the countdown has come, what happens next, then the next stop and any note.
-/// A wait before a Realistic jump says it is a wait and when the jump comes.
+/// Compact live run telemetry card pinned in the footer: delegates layout to `StopRunTelemetryContent`
+/// while preserving `Equatable` diffing and the `location.stops.progress` accessibility container.
 struct StopRunPanel: View, Equatable {
     let progress: StopProgress
+    var summary: String?
     let explanation: String?
 
     var body: some View {
-        let countdown = StopTravelCardText.countdown(progress)
-        let fraction = StopTravelCardText.phaseFraction(progress)
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .center, spacing: 10) {
-                Image(systemName: Self.phaseIcon(progress))
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(progress.isPaused ? Organic.neutral700 : Organic.accent700)
-                    .frame(width: 30, height: 30)
-                    .background(Circle().fill(progress.isPaused ? Organic.neutral300 : Organic.accent200))
-                    .accessibilityHidden(true)
-                Text(StopTravelCardText.phaseTitle(progress))
-                    .font(Organic.body(13, weight: .bold))
-                    .foregroundStyle(Organic.neutral900)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 4)
-                if let countdown {
-                    VStack(alignment: .trailing, spacing: 0) {
-                        if let caption = StopTravelCardText.countdownCaption(progress) {
-                            Text(caption)
-                                .font(Organic.body(10.5, weight: .semibold))
-                                .foregroundStyle(Organic.neutral700)
-                        }
-                        Text(StopTravelCardText.clock(countdown))
-                            .font(Organic.mono(22, weight: .bold))
-                            .foregroundStyle(progress.isPaused ? Organic.neutral600 : Organic.accent800)
-                            .monospacedDigit()
-                    }
-                }
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(StopTravelCardText.phaseTitle(progress))
-            .accessibilityValue(countdown.map { seconds in
-                [StopTravelCardText.countdownCaption(progress), StopTravelCardText.clock(seconds)].compactMap { $0 }.joined(separator: " ")
-            } ?? "")
-
-            if let fraction {
-                GeometryReader { proxy in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(progress.isPaused ? Organic.neutral300 : Organic.accent200)
-                        Capsule()
-                            .fill(progress.isPaused ? Organic.neutral500 : Organic.accent600)
-                            .frame(width: max(proxy.size.width * fraction, 4))
-                    }
-                }
-                .frame(height: 5)
-                .accessibilityHidden(true)
-            }
-
-            if let explanation {
-                Text(explanation)
-                    .font(Organic.body(11.5))
-                    .foregroundStyle(Organic.neutral800)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            ForEach(StopTravelCardText.progressLines(progress).filter { [.nextStop, .fallback, .routeNote].contains($0.kind) }) { line in
-                Text(line.text)
-                    .font(line.kind == .nextStop ? Organic.body(11, weight: .semibold) : Organic.body(11))
-                    .foregroundStyle(line.kind == .fallback ? Organic.accent800 : Organic.neutral700)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: Organic.radiusGroup, style: .continuous)
-                .fill(progress.isPaused ? Organic.neutral200 : Organic.accent100)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: Organic.radiusGroup, style: .continuous)
-                .strokeBorder(progress.isPaused ? Organic.neutral400 : Organic.accent300, lineWidth: 1)
+        StopRunTelemetryContent(
+            progress: progress,
+            iconName: Self.phaseIcon(progress),
+            summary: summary,
+            explanation: explanation
         )
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Stop progress")
@@ -1336,17 +1299,17 @@ struct StopRunPanel: View, Equatable {
     }
 }
 
-/// A choice tile's face: an icon over a word, raised and tinted when selected.
+/// A choice tile's face: an icon over a word, raised and tinted when selected (used for Travel modes).
 struct ChoiceTileLabel: View {
     let systemImage: String
     let title: String
     let selected: Bool
 
     var body: some View {
-        VStack(spacing: 3) {
+        VStack(spacing: 2) {
             Image(systemName: systemImage)
-                .font(.system(size: 12, weight: .semibold))
-                .frame(height: 15)
+                .font(.system(size: 11.5, weight: .semibold))
+                .frame(height: 14)
                 .accessibilityHidden(true)
             Text(title)
                 .font(Organic.body(10.5, weight: .semibold))
@@ -1355,7 +1318,7 @@ struct ChoiceTileLabel: View {
         }
         .foregroundStyle(selected ? Organic.accent800 : Organic.neutral700)
         .frame(maxWidth: .infinity)
-        .frame(height: 42)
+        .frame(height: 36)
         .background(
             RoundedRectangle(cornerRadius: Organic.radiusSM, style: .continuous)
                 .fill(selected ? Organic.accent100 : Organic.bg)
