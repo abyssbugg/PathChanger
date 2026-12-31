@@ -4,6 +4,22 @@ History retired from `AGENTS.md` per its continuity rule ("retire completed entr
 
 ---
 
+## Retired 2026-12-31 (docs reconciliation PR, `docs/reconcile-signing-and-ax-docs`)
+
+Four of the six findings from the 2026-10-23 device-free UI/UX review were verified fixed in current `main` (`00a0876`) source:
+- Item (1): `PathChanger/UI/ModeContextCard.swift:283-286` (`location.teleport.emptyTarget`) and `:610-611` (`location.action.disabledReason`) pair explicit human `.accessibilityLabel` values with `.accessibilityIdentifier`.
+- Item (2): `PathChanger/UI/SimulationView.swift:299-439` and `PathChanger/UI/MapLookAroundAndModes.swift:617-996` give map controls explicit human `.accessibilityLabel` values.
+- Item (4): `PathChanger/UI/ModeContextCard.swift:526-539` gates Joystick `Stop movement` with `.disabled(!appState.locationPresentation.isMovementActive)`.
+- Item (6): `PathChanger/UI/ModeContextCard.swift:927-934` uses explicit `Button("Import GPX…")` with `.accessibilityLabel("Import a GPX route file")`.
+
+Remaining live VoiceOver checks (former items 3 and 5) remain tracked under `OWN-06` in `AGENTS.md`. Original retired entry, verbatim:
+
+### Open items
+
+- [ ] **UI/UX review 2026-10-23 (device-free, computer-use + window capture)** — confirmed findings: (1) `ModeContextCard.swift:202` and `:471` expose raw accessibility identifiers as accessible labels (VoiceOver reads `location.teleport.emptyTarget` / `location.action.disabledReason` aloud) — pair identifiers with human labels; (2) map buttons carry symbol-derived labels ("Dot In A Viewfinder Frame", "this button also has an action to zoom the window"); (3) Jump/Two-Spot/Multi-Spot cards merge helper text, section headers, and values into single run-on AX text elements; (4) Joystick's "Stop movement" is enabled with no movement running and no start location (gating inconsistency vs Move); (5) map attribution is one giant AX text blob; (6) "Download" icon-button in ROUTE header is ambiguous. Positives: three-status truth chrome (Connection/Application/Movement) is live; Clear correctly disabled with no active spoof; mode buttons announce Selected/Not-selected; Move gating with disabled-reason helper is good.
+
+---
+
 ## Retired 2026-12-01 (P1-2 documentation commit, `docs/pr2-p1-2-policy`)
 
 Superseded by the owner's 2026-11-30 pin decision (`AGENTS.md` decision 15). Original wording, verbatim:
