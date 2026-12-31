@@ -314,6 +314,7 @@ jobs:
         printf "%s" "$SPARKLE_PRIVATE_KEY" > "$KEY_PATH"
         SIGN_UPDATE_OUTPUT="$(sparkle-tools/bin/sign_update "$DMG_PATH" -f "$KEY_PATH")"
         rm -f "$KEY_PATH"
+        unset SPARKLE_PRIVATE_KEY
         SIGNATURE="$(SIGN_UPDATE_OUTPUT="$SIGN_UPDATE_OUTPUT" python3 - <<'PY'
         import os
         import re
@@ -331,6 +332,29 @@ jobs:
           echo "Sparkle signature generation returned an empty signature" >&2
           exit 1
         }
+        APP_PLIST="${APP_BUNDLE_BUILD_ROOT}/PathChanger.app/Contents/Info.plist"
+        SUPUBLIC_KEY="$(/usr/libexec/PlistBuddy -c "Print :SUPublicEDKey" "$APP_PLIST")"
+        [ -n "$SUPUBLIC_KEY" ] || {
+          echo "Bundled app Info.plist is missing SUPublicEDKey" >&2
+          exit 1
+        }
+        DMG_PATH="$DMG_PATH" SPARKLE_SIG="$SIGNATURE" SPARKLE_PUB="$SUPUBLIC_KEY" swift -e '
+        import CryptoKit
+        import Foundation
+        let env = ProcessInfo.processInfo.environment
+        guard let path = env["DMG_PATH"],
+              let sigB64 = env["SPARKLE_SIG"],
+              let pubB64 = env["SPARKLE_PUB"],
+              let sig = Data(base64Encoded: sigB64),
+              let pub = Data(base64Encoded: pubB64),
+              let key = try? Curve25519.Signing.PublicKey(rawRepresentation: pub),
+              let payload = try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe),
+              key.isValidSignature(sig, for: payload) else {
+          fputs("Sparkle Ed25519 signature does not verify against bundled SUPublicEDKey\n", stderr)
+          exit(1)
+        }
+        print("Sparkle Ed25519 signature verified against bundled SUPublicEDKey")
+        '
         echo "signature=$SIGNATURE" >> "$GITHUB_OUTPUT"
 
     - name: Summarize Validation
@@ -345,7 +369,7 @@ jobs:
         echo "- DMG notarization: verified" >> "$GITHUB_STEP_SUMMARY"
         echo "- Stapling: verified" >> "$GITHUB_STEP_SUMMARY"
         echo "- Gatekeeper assessment: verified" >> "$GITHUB_STEP_SUMMARY"
-        echo "- Sparkle update signature: generated" >> "$GITHUB_STEP_SUMMARY"
+        echo "- Sparkle update signature: generated and CryptoKit-verified against bundled SUPublicEDKey" >> "$GITHUB_STEP_SUMMARY"
 
     - name: Cleanup Signing Keychain
       if: always()
