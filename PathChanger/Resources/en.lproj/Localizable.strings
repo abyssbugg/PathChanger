@@ -538,3 +538,10 @@
 "map.settings.terrain3DDetail" = "Realistic elevation where Apple has elevation data";
 "map.settings.showCoordinates" = "Show coordinates overlay";
 "map.settings.keepCenteredDetail" = "Pan the map to follow the pin while moving";
+"settingsPanel.updates" = "Updates";
+"settingsPanel.updates.check" = "Check for Updates…";
+"settingsPanel.updates.automatic" = "Check automatically";
+"settingsPanel.updates.automatic.detail" = "Check for new PathChanger releases in the background";
+"settingsPanel.updates.lastChecked" = "Last checked: %@";
+"settingsPanel.updates.neverChecked" = "Not checked yet";
+"settingsPanel.updates.unavailable" = "Updates are unavailable in this build";

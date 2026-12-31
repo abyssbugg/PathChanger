@@ -353,6 +353,10 @@ final class ProcessEnvironmentTests: XCTestCase {
 
 @MainActor
 private final class FakeUpdater: UpdateChecking {
+    var canCheckForUpdates: Bool = true
+    var automaticallyChecksForUpdates: Bool = true
+    var lastUpdateCheckDate: Date?
+    var onStateChange: (@MainActor () -> Void)?
     private(set) var checks = 0
     func checkForUpdates() { checks += 1 }
 }
@@ -378,10 +382,15 @@ final class UpdaterLaunchTests: XCTestCase {
         let factory = FakeUpdaterFactory()
         let launch = UpdaterLaunch(backgroundServicesAllowed: { true }, makeUpdater: factory.make)
         XCTAssertEqual(factory.made, 0, "Nothing is created before launch")
+        XCTAssertFalse(launch.isAvailable)
+        XCTAssertFalse(launch.canCheckForUpdates)
         launch.startIfAllowed()
         launch.startIfAllowed()
         XCTAssertEqual(factory.made, 1)
         XCTAssertTrue(launch.updater === factory.updater)
+        XCTAssertTrue(launch.isAvailable)
+        XCTAssertTrue(launch.canCheckForUpdates)
+        XCTAssertTrue(launch.automaticallyChecksForUpdates)
     }
 
     func testUnderATestHostTheUpdaterIsNeverCreated() {
@@ -389,9 +398,107 @@ final class UpdaterLaunchTests: XCTestCase {
         let launch = UpdaterLaunch(backgroundServicesAllowed: { false }, makeUpdater: factory.make)
         launch.startIfAllowed()
         launch.checkForUpdates()
+        launch.setAutomaticallyChecksForUpdates(true)
         XCTAssertEqual(factory.made, 0)
         XCTAssertNil(launch.updater)
+        XCTAssertFalse(launch.isAvailable)
+        XCTAssertFalse(launch.canCheckForUpdates)
+        XCTAssertFalse(launch.automaticallyChecksForUpdates)
         XCTAssertEqual(factory.updater.checks, 0)
+    }
+
+    func testAutomaticUpdateChecksAndLiveStateSyncThroughUpdaterLaunch() {
+        let factory = FakeUpdaterFactory()
+        let launch = UpdaterLaunch(backgroundServicesAllowed: { true }, makeUpdater: factory.make)
+        launch.startIfAllowed()
+
+        launch.setAutomaticallyChecksForUpdates(false)
+        XCTAssertFalse(factory.updater.automaticallyChecksForUpdates)
+        XCTAssertFalse(launch.automaticallyChecksForUpdates)
+
+        let checkedAt = Date(timeIntervalSince1970: 1_798_700_000)
+        factory.updater.canCheckForUpdates = false
+        factory.updater.lastUpdateCheckDate = checkedAt
+        factory.updater.onStateChange?()
+
+        XCTAssertFalse(launch.canCheckForUpdates)
+        XCTAssertEqual(launch.lastUpdateCheckDate, checkedAt)
+
+        // When Sparkle reports canCheckForUpdates == false, checkForUpdates() must be a no-op.
+        launch.checkForUpdates()
+        XCTAssertEqual(factory.updater.checks, 0)
+    }
+
+    func testUpdateStatusTextFormatsUnavailableNeverCheckedAndLastChecked() {
+        let sample = Date(timeIntervalSince1970: 1_798_700_000)
+        XCTAssertEqual(
+            UpdateStatusText.lastChecked(date: sample, isAvailable: false),
+            L10n.SettingsPanel.updatesUnavailable
+        )
+        XCTAssertEqual(
+            UpdateStatusText.lastChecked(date: nil, isAvailable: true),
+            L10n.SettingsPanel.updatesNeverChecked
+        )
+        XCTAssertEqual(
+            UpdateStatusText.lastChecked(date: sample, isAvailable: true, formatter: { _ in "Dec 31, 2026" }),
+            String(format: L10n.SettingsPanel.updatesLastChecked, "Dec 31, 2026")
+        )
+        let defaultFormatted = UpdateStatusText.lastChecked(
+            date: sample,
+            isAvailable: true,
+            locale: Locale(identifier: "en_US_POSIX")
+        )
+        XCTAssertFalse(defaultFormatted.contains("%@"), "default formatter must substitute the date placeholder")
+        XCTAssertTrue(defaultFormatted.contains("2026"), "default formatter should include the formatted year: \(defaultFormatted)")
+    }
+
+    func testSettingsAboutSectionWiresInAppUpdateControlsAndEnvironmentInjection() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let app = try String(contentsOf: root.appendingPathComponent("PathChanger/PathChangerApp.swift"), encoding: .utf8)
+        XCTAssertTrue(
+            app.contains(".environment(\\.updaterLaunch, appDelegate.updaterLaunch)"),
+            "PathChangerApp must pass appDelegate.updaterLaunch into the SwiftUI environment"
+        )
+        let sections = try String(contentsOf: root.appendingPathComponent("PathChanger/UI/SettingsPanelSections.swift"), encoding: .utf8)
+        let aboutStart = try XCTUnwrap(sections.range(of: "var aboutSection: some View {"), "Missing aboutSection in SettingsPanelSections.swift")
+        let aboutEnd = try XCTUnwrap(sections.range(of: "private func aboutValue", range: aboutStart.upperBound..<sections.endIndex))
+        let aboutBody = String(sections[aboutStart.lowerBound..<aboutEnd.lowerBound])
+        XCTAssertTrue(aboutBody.contains("SettingsUpdatesRows("), "aboutSection must invoke SettingsUpdatesRows")
+        XCTAssertTrue(sections.contains("\"settings.updates.check\""), "Settings must expose Check for Updates button identifier")
+        XCTAssertTrue(sections.contains("\"settings.updates.autoCheck\""), "Settings must expose automatic updates toggle identifier")
+        XCTAssertTrue(sections.contains("updaterLaunch.checkForUpdates()"), "Settings Check for Updates button must call updaterLaunch.checkForUpdates()")
+
+        let enData = try Data(contentsOf: root.appendingPathComponent("PathChanger/Resources/en.lproj/Localizable.strings"))
+        let jaData = try Data(contentsOf: root.appendingPathComponent("PathChanger/Resources/ja.lproj/Localizable.strings"))
+        let english = try XCTUnwrap(PropertyListSerialization.propertyList(from: enData, format: nil) as? [String: String])
+        let japanese = try XCTUnwrap(PropertyListSerialization.propertyList(from: jaData, format: nil) as? [String: String])
+        let specifierRegex = try NSRegularExpression(pattern: "%(?:[0-9]+\\$)?[@dDuUxXoOfeEgGcCsSpaAF]")
+        func specifiers(in value: String) -> [String] {
+            specifierRegex.matches(in: value, range: NSRange(value.startIndex..., in: value)).compactMap {
+                Range($0.range, in: value).map { String(value[$0]) }
+            }
+        }
+        let expectedSpecifiers: [(String, [String])] = [
+            ("settingsPanel.updates", []),
+            ("settingsPanel.updates.check", []),
+            ("settingsPanel.updates.automatic", []),
+            ("settingsPanel.updates.automatic.detail", []),
+            ("settingsPanel.updates.lastChecked", ["%@"]),
+            ("settingsPanel.updates.neverChecked", []),
+            ("settingsPanel.updates.unavailable", [])
+        ]
+        for (key, expected) in expectedSpecifiers {
+            let enValue = try XCTUnwrap(english[key], "Missing en localization for \(key)")
+            let jaValue = try XCTUnwrap(japanese[key], "Missing ja localization for \(key)")
+            XCTAssertFalse(enValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            XCTAssertFalse(jaValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            XCTAssertNotEqual(enValue, jaValue, "Japanese localization for \(key) must be translated")
+            XCTAssertEqual(specifiers(in: enValue), expected, "Unexpected en format specifiers for \(key)")
+            XCTAssertEqual(specifiers(in: jaValue), expected, "Unexpected ja format specifiers for \(key)")
+        }
     }
 
     func testTheDefaultGuardNeverCreatesTheUpdaterInsideTheTestHost() {
@@ -435,11 +542,17 @@ final class UpdaterLaunchTests: XCTestCase {
             .deletingLastPathComponent()
             .deletingLastPathComponent()
         let app = try String(contentsOf: root.appendingPathComponent("PathChanger/PathChangerApp.swift"), encoding: .utf8)
-        // PR 15 review: the call must be the menu button's own action, not text elsewhere.
         let lines = app.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
-        let button = try XCTUnwrap(lines.firstIndex(of: "Button(\"Check for Updates...\") {"))
-        let action = lines[(button + 1)...].first { !$0.isEmpty && !$0.hasPrefix("//") }
-        XCTAssertEqual(action, "appDelegate.updaterLaunch.checkForUpdates()")
+        let group = try XCTUnwrap(lines.firstIndex(of: "CommandGroup(after: .appInfo) {"))
+        let menuItem = lines[(group + 1)...].first { !$0.isEmpty && !$0.hasPrefix("//") }
+        XCTAssertEqual(menuItem, "CheckForUpdatesMenuButton(updaterLaunch: appDelegate.updaterLaunch)")
+        let controller = try String(
+            contentsOf: root.appendingPathComponent("PathChanger/Core/UpdaterController.swift"),
+            encoding: .utf8
+        )
+        XCTAssertTrue(controller.contains("struct CheckForUpdatesMenuButton: View"))
+        XCTAssertTrue(controller.contains("updaterLaunch.checkForUpdates()"))
+        XCTAssertTrue(controller.contains(".disabled(!updaterLaunch.canCheckForUpdates)"))
         let delegate = try String(
             contentsOf: root.appendingPathComponent("PathChanger/Device/TunneldManager.swift"),
             encoding: .utf8
