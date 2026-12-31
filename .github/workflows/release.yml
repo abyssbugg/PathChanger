@@ -25,9 +25,9 @@ defaults:
 jobs:
   build-and-release:
     name: Build, Package & Release
-    # Personal local Apple Development builds use vX.Y.Z-personal.B tags and must
-    # never trigger or race with the notarized Developer ID release pipeline.
-    if: ${{ !contains(github.ref_name, '-personal') }}
+    # Personal local Apple Development builds publish as prereleases (vX.Y.Z-personal.B
+    # and personal-feed) and must never trigger or race with notarized Developer ID releases.
+    if: ${{ !github.event.release.prerelease && !contains(github.event.release.tag_name, '-personal') && github.event.release.tag_name != 'personal-feed' }}
     runs-on: macos-26
 
     permissions:

@@ -120,10 +120,18 @@ def _get(fetch: Fetch, url: str, accept: str, what: str) -> bytes:
     return body
 
 
+def is_personal_tag(tag: str) -> bool:
+    return "-personal." in tag or tag == "personal-feed"
+
+
 def collect_published(
-    repo: str, current_tag: str, fetch: Fetch, api: str
+    repo: str,
+    current_tag: str,
+    fetch: Fetch,
+    api: str,
+    channel: str = "production",
 ) -> Tuple[Dict[str, List[int]], List[str]]:
-    """Return {tag: builds} for every other release's appcast, and the tags without one."""
+    """Return {tag: builds} for every other release's appcast in ``channel``, and tags without one."""
     published: Dict[str, List[int]] = {}
     without_appcast: List[str] = []
     asset_prefix = f"{api}/repos/{repo}/releases/assets/"
@@ -143,11 +151,25 @@ def collect_published(
                 raise CheckError(f"release listing page {page} has a non-object entry")
             tag = release.get("tag_name")
             draft = release.get("draft")
+            prerelease = release.get("prerelease", False)
             assets = release.get("assets")
-            if not isinstance(tag, str) or not isinstance(draft, bool) or not isinstance(assets, list):
+            if (
+                not isinstance(tag, str)
+                or not isinstance(draft, bool)
+                or not isinstance(prerelease, bool)
+                or not isinstance(assets, list)
+            ):
                 raise CheckError(f"release listing page {page} has a malformed release entry")
             if tag == current_tag or draft:
                 continue
+            if channel == "production":
+                if prerelease or is_personal_tag(tag):
+                    continue
+            elif channel == "personal":
+                if not prerelease or not is_personal_tag(tag):
+                    continue
+            else:
+                raise CheckError(f"unsupported channel {channel!r}")
             appcasts = [a for a in assets if isinstance(a, dict) and a.get("name") == "appcast.xml"]
             if not appcasts:
                 without_appcast.append(tag)
@@ -189,18 +211,27 @@ def decide(build: str, published: Dict[str, List[int]], allow_first_release: boo
     return f"OK: build {number} > highest published build {highest} ({highest_tag})"
 
 
-def check_feed_url(info_plist: Path, repo: str) -> None:
+def check_feed_url(info_plist: Path, repo: str, channel: str = "production") -> None:
     try:
         with info_plist.open("rb") as handle:
             feed = plistlib.load(handle).get("SUFeedURL")
     except (OSError, plistlib.InvalidFileException, ValueError) as error:
         raise CheckError(f"cannot read {info_plist}: {error}") from error
-    expected = f"https://github.com/{repo}/releases/latest/download/appcast.xml"
-    if feed != expected:
-        raise CheckError(
-            f"SUFeedURL is {feed!r}, expected {expected!r}; this check reads only "
-            "this repository's release appcasts"
-        )
+    prod_expected = f"https://github.com/{repo}/releases/latest/download/appcast.xml"
+    personal_expected = f"https://github.com/{repo}/releases/download/personal-feed/appcast.xml"
+    if channel == "production":
+        if feed != prod_expected:
+            raise CheckError(
+                f"SUFeedURL is {feed!r}, expected {prod_expected!r}; this check reads only "
+                "this repository's release appcasts"
+            )
+    elif channel == "personal":
+        if feed not in (prod_expected, personal_expected):
+            raise CheckError(
+                f"SUFeedURL is {feed!r}, expected {personal_expected!r} (or source {prod_expected!r})"
+            )
+    else:
+        raise CheckError(f"unsupported channel {channel!r}")
 
 
 def http_fetch(token: Optional[str]) -> Fetch:
@@ -230,17 +261,18 @@ def main(argv: Optional[List[str]] = None, fetch: Optional[Fetch] = None) -> int
     parser.add_argument("--current-tag", required=True)
     parser.add_argument("--build", required=True)
     parser.add_argument("--info-plist", required=True, type=Path)
+    parser.add_argument("--channel", choices=("production", "personal"), default="production")
     parser.add_argument("--allow-first-release", action="store_true")
     args = parser.parse_args(argv)
 
     try:
         if not REPO_RE.fullmatch(args.repo):
             raise CheckError(f"--repo {args.repo!r} is not owner/name")
-        check_feed_url(args.info_plist, args.repo)
+        check_feed_url(args.info_plist, args.repo, channel=args.channel)
         api = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
         token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
         published, without_appcast = collect_published(
-            args.repo, args.current_tag, fetch or http_fetch(token), api
+            args.repo, args.current_tag, fetch or http_fetch(token), api, channel=args.channel
         )
         for tag in without_appcast:
             print(f"check_sparkle_build: note: release {tag} has no appcast.xml asset")

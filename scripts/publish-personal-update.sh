@@ -2,36 +2,44 @@
 # Owner-only local Sparkle update publisher for Free Local Signing (Apple Development).
 #
 # PURPOSE:
-#   Publishes a Sparkle-signed DMG + appcast.xml to GitHub Releases so the owner's
-#   Mac (running PathChanger signed with the SAME Apple Development certificate) can
-#   update in-place via "Check for Updates…" without manual rebuilds.
+#   Publishes a Sparkle-signed DMG + appcast.xml to an isolated GitHub PRERELEASE
+#   channel so the owner's Mac (running PathChanger signed with the SAME Apple
+#   Development certificate) can update in-place via "Check for Updates…" without
+#   manual rebuilds — and WITHOUT ever exposing un-notarized builds to public users
+#   on the production /releases/latest/download/appcast.xml feed.
+#
+# ISOLATED CHANNEL DESIGN:
+#   * build-app-bundle.sh automatically sets SUFeedURL on non-production
+#     "Apple Development:*" bundles to:
+#       https://github.com/abyssbugg/PathChanger/releases/download/personal-feed/appcast.xml
+#   * Production builds (REQUIRE_PRODUCTION_SIGNING=1 / Developer ID Application)
+#     keep Resources/Info.plist untouched (/releases/latest/download/appcast.xml).
+#   * This script publishes immutable versioned assets to tag v<VERSION>-personal.<BUILD>
+#     marked --prerelease (never /releases/latest), and updates the dedicated --prerelease
+#     "personal-feed" release with appcast.xml pointing to that versioned DMG.
+#   * .github/workflows/release.yml skips prereleases, -personal tags, and personal-feed;
+#     check_sparkle_build.py separates --channel production and --channel personal sequences.
 #
 # BOUNDARIES (fail-closed):
-#   * NOT for public distribution: builds signed with a free Apple Development
-#     certificate are NOT Apple-notarized and fail Gatekeeper on other Macs.
-#   * Strictly separate from production releases: refuses to run if
-#     REQUIRE_PRODUCTION_SIGNING is set to anything other than 0/empty, and tags
-#     releases as v<VERSION>-personal.<BUILD> so .github/workflows/release.yml
-#     never fires or races with personal builds. Public releases MUST use
-#     .github/workflows/release.yml with a paid Developer ID Application identity.
-#   * Agent-prohibited (CLAUDE.md §10): coding agents never execute this script
-#     (it invokes build-app-bundle.sh and publishes a GitHub Release).
+#   * NOT for public distribution: Apple Development builds are un-notarized and fail
+#     Gatekeeper on other Macs.
+#   * Refuses to run if REQUIRE_PRODUCTION_SIGNING is set to anything other than 0/empty.
+#   * Agent-prohibited (CLAUDE.md §10): coding agents never execute this script.
 #
 # USAGE:
 #   ./scripts/publish-personal-update.sh --dry-run [--first-release]
 #   ./scripts/publish-personal-update.sh [--first-release] [--identity "Apple Development: ..."]
 #
 # OPTIONS:
-#   --dry-run             Build, sign, verify CryptoKit Ed25519 + appcast, and stop before gh release.
-#   --first-release       Pass --allow-first-release to check_sparkle_build.py (first appcast only).
-#   --identity NAME       Explicit "Apple Development: ..." identity (auto-detected if unique).
-#   --tag vX.Y.Z-personal.B  Explicit personal release tag (default: v<VERSION>-personal.<BUILD>).
-#   --repo OWNER/REPO     GitHub repository (default: abyssbugg/PathChanger).
-#   --ed-key-file PATH    Optional Sparkle private key file (default: login Keychain Ed25519 key).
-#   --notes-file PATH     Optional extra release notes appended below the personal-build banner.
-#   --output-dir DIR      Optional directory to copy verified DMG + appcast.xml into.
-#   --allow-dirty         Allow publishing from a dirty working tree (off by default).
-#   -h, --help            Print this help message and exit 0.
+#   --dry-run                Build, sign, verify CryptoKit Ed25519 + appcast, stop before gh release.
+#   --first-release          Pass --allow-first-release to check_sparkle_build.py (first personal release).
+#   --identity NAME          Explicit "Apple Development: ..." identity (auto-detected if unique).
+#   --tag vX.Y.Z-personal.B  Explicit personal tag (must match Info.plist version and build).
+#   --ed-key-file PATH       Optional Sparkle private key file (default: login Keychain Ed25519 key).
+#   --notes-file PATH        Optional extra release notes appended below the personal-build banner.
+#   --output-dir DIR         Optional directory to copy verified DMG + appcast.xml into.
+#   --allow-dirty            Allow publishing from a dirty working tree (off by default).
+#   -h, --help               Print this help message and exit 0.
 
 set -euo pipefail
 
@@ -41,11 +49,14 @@ BLUE='\033[0;34m'
 YELLOW='\033[1;33m'
 NC='\033[0m'
 
+REPO="abyssbugg/PathChanger"
+PERSONAL_FEED_TAG="personal-feed"
+PERSONAL_FEED_URL="https://github.com/${REPO}/releases/download/${PERSONAL_FEED_TAG}/appcast.xml"
 SPARKLE_VERSION="2.10.1"
 SPARKLE_SHA256="1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27"
 
 usage() {
-    sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,43p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 # Refuse any non-empty, non-0 REQUIRE_PRODUCTION_SIGNING: personal Apple Development
@@ -70,7 +81,6 @@ FIRST_RELEASE=0
 ALLOW_DIRTY=0
 EXPLICIT_IDENTITY=""
 TAG=""
-REPO="abyssbugg/PathChanger"
 ED_KEY_FILE=""
 NOTES_FILE=""
 OUTPUT_DIR=""
@@ -97,11 +107,6 @@ while [ "$#" -gt 0 ]; do
         --tag)
             [ "$#" -ge 2 ] && [ -n "$2" ] || { echo "ERROR: --tag requires a non-empty value" >&2; exit 1; }
             TAG="$2"
-            shift 2
-            ;;
-        --repo)
-            [ "$#" -ge 2 ] && [ -n "$2" ] || { echo "ERROR: --repo requires a non-empty value" >&2; exit 1; }
-            REPO="$2"
             shift 2
             ;;
         --ed-key-file)
@@ -214,8 +219,8 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$PROJECT_ROOT"
 
 if [ "$DRY_RUN" -eq 0 ] && [ "$ALLOW_DIRTY" -eq 0 ]; then
-    if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
-        echo -e "${RED}ERROR: tracked working tree has uncommitted changes. Commit first or pass --allow-dirty.${NC}" >&2
+    if [ -n "$(git status --porcelain)" ]; then
+        echo -e "${RED}ERROR: working tree has uncommitted or untracked files. Commit/clean first or pass --allow-dirty.${NC}" >&2
         exit 1
     fi
 fi
@@ -225,6 +230,36 @@ unset SIGNING_KEYCHAIN_PATH
 
 IDENTITY="$(resolve_personal_signing_identity "$EXPLICIT_IDENTITY")"
 echo -e "${GREEN}✓ Personal signing identity: ${IDENTITY}${NC}"
+
+# Acquire an exclusive local lock to serialize personal build checks and release uploads.
+LOCK_ROOT="${HOME}/.local/state/pathchanger"
+LOCK_DIR="${LOCK_ROOT}/personal-release.lock"
+WORK_DIR=""
+LOCK_HELD=0
+cleanup() {
+    if [ -n "$WORK_DIR" ] && [ -d "$WORK_DIR" ]; then
+        rm -rf "$WORK_DIR"
+    fi
+    if [ "$LOCK_HELD" -eq 1 ] && [ -d "$LOCK_DIR" ]; then
+        rm -rf "$LOCK_DIR"
+    fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+mkdir -p "$LOCK_ROOT"
+if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+    HOLDER_PID="$(cat "${LOCK_DIR}/pid" 2>/dev/null || true)"
+    if [ -n "$HOLDER_PID" ] && kill -0 "$HOLDER_PID" 2>/dev/null; then
+        echo -e "${RED}ERROR: another personal release publish is already running (PID ${HOLDER_PID}).${NC}" >&2
+        exit 1
+    fi
+    rm -rf "$LOCK_DIR"
+    mkdir "$LOCK_DIR"
+fi
+LOCK_HELD=1
+printf '%s\n' "$$" > "${LOCK_DIR}/pid"
 
 echo -e "${BLUE}Step 1: Validating release configuration, lockfiles, and Xcode wrapper...${NC}"
 ./scripts/validate-release-config.sh
@@ -246,54 +281,100 @@ fi
 }
 TAG_VERSION="${TAG#v}"
 TAG_VERSION="${TAG_VERSION%%-personal.*}"
+TAG_BUILD="${TAG##*-personal.}"
 [ "$TAG_VERSION" = "$VERSION" ] || {
     echo -e "${RED}ERROR: tag version ($TAG_VERSION) does not match Resources/Info.plist ($VERSION).${NC}" >&2
     exit 1
 }
-echo -e "${GREEN}✓ Version ${VERSION} (build ${BUILD}), personal tag ${TAG}${NC}"
+[ "$TAG_BUILD" = "$BUILD" ] || {
+    echo -e "${RED}ERROR: tag build suffix ($TAG_BUILD) does not match CFBundleVersion ($BUILD).${NC}" >&2
+    exit 1
+}
+echo -e "${GREEN}✓ Version ${VERSION} (build ${BUILD}), personal prerelease tag ${TAG}${NC}"
 
-echo -e "${BLUE}Step 2: Checking CFBundleVersion monotonicity against published GitHub releases...${NC}"
 GH_TOKEN_VAL="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
 if [ -z "$GH_TOKEN_VAL" ] && command -v gh >/dev/null 2>&1; then
     GH_TOKEN_VAL="$(gh auth token 2>/dev/null || true)"
 fi
-first_args=()
-if [ "$FIRST_RELEASE" -eq 1 ]; then
-    first_args=(--allow-first-release)
-fi
-if [ -n "$GH_TOKEN_VAL" ]; then
-    GH_TOKEN="$GH_TOKEN_VAL" python3 scripts/check_sparkle_build.py \
-        --repo "$REPO" \
-        --current-tag "$TAG" \
-        --build "$BUILD" \
-        --info-plist Resources/Info.plist \
-        ${first_args[@]+"${first_args[@]}"}
-else
-    python3 scripts/check_sparkle_build.py \
-        --repo "$REPO" \
-        --current-tag "$TAG" \
-        --build "$BUILD" \
-        --info-plist Resources/Info.plist \
-        ${first_args[@]+"${first_args[@]}"}
-fi
+
+check_personal_build_monotonicity() {
+    local first_args=()
+    if [ "$FIRST_RELEASE" -eq 1 ]; then
+        first_args=(--allow-first-release)
+    fi
+    if [ -n "$GH_TOKEN_VAL" ]; then
+        GH_TOKEN="$GH_TOKEN_VAL" python3 scripts/check_sparkle_build.py \
+            --repo "$REPO" \
+            --channel personal \
+            --current-tag "$TAG" \
+            --build "$BUILD" \
+            --info-plist Resources/Info.plist \
+            ${first_args[@]+"${first_args[@]}"}
+    else
+        python3 scripts/check_sparkle_build.py \
+            --repo "$REPO" \
+            --channel personal \
+            --current-tag "$TAG" \
+            --build "$BUILD" \
+            --info-plist Resources/Info.plist \
+            ${first_args[@]+"${first_args[@]}"}
+    fi
+}
+
+echo -e "${BLUE}Step 2: Checking personal-channel CFBundleVersion monotonicity...${NC}"
+check_personal_build_monotonicity
+
+TARGET_COMMIT="$(git rev-parse HEAD)"
+EXISTING_IS_DRAFT=0
 
 if [ "$DRY_RUN" -eq 0 ]; then
     command -v gh >/dev/null 2>&1 || { echo -e "${RED}ERROR: gh CLI is required to publish a GitHub release.${NC}" >&2; exit 1; }
     if [ -z "$GH_TOKEN_VAL" ]; then
         gh auth status >/dev/null
     fi
-    if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
-        echo -e "${RED}ERROR: release ${TAG} already exists in ${REPO}. Bump CFBundleVersion and choose a new personal tag rather than overwriting an existing release.${NC}" >&2
+
+    # Verify HEAD is pushed to origin so the GitHub release target matches this build.
+    if [ -z "$(git branch -r --contains "$TARGET_COMMIT" 2>/dev/null | grep -E '^\s*origin/' || true)" ]; then
+        echo -e "${RED}ERROR: HEAD (${TARGET_COMMIT}) is not pushed to origin. Push before publishing a personal release.${NC}" >&2
         exit 1
+    fi
+
+    # Verify any existing local or remote tag resolves to TARGET_COMMIT (never attach to a different commit).
+    LOCAL_TAG_COMMIT="$(git rev-parse --verify -q "refs/tags/${TAG}^{commit}" 2>/dev/null || true)"
+    if [ -n "$LOCAL_TAG_COMMIT" ] && [ "$LOCAL_TAG_COMMIT" != "$TARGET_COMMIT" ]; then
+        echo -e "${RED}ERROR: local tag ${TAG} points to ${LOCAL_TAG_COMMIT}, not HEAD (${TARGET_COMMIT}).${NC}" >&2
+        exit 1
+    fi
+    REMOTE_TAG_LINES="$(git ls-remote --tags origin "refs/tags/${TAG}" "refs/tags/${TAG}^{}")"
+    if [ -n "$REMOTE_TAG_LINES" ]; then
+        REMOTE_DEREF="$(printf '%s\n' "$REMOTE_TAG_LINES" | awk '/\^\{\}$/ { print $1; exit }')"
+        REMOTE_DIRECT="$(printf '%s\n' "$REMOTE_TAG_LINES" | awk '!/\^\{\}$/ { print $1; exit }')"
+        REMOTE_TAG_COMMIT="${REMOTE_DEREF:-$REMOTE_DIRECT}"
+        if [ "$REMOTE_TAG_COMMIT" != "$TARGET_COMMIT" ]; then
+            echo -e "${RED}ERROR: remote tag ${TAG} on origin points to ${REMOTE_TAG_COMMIT}, not HEAD (${TARGET_COMMIT}).${NC}" >&2
+            exit 1
+        fi
+    fi
+
+    if EXISTING_JSON="$(gh release view "$TAG" --repo "$REPO" --json isDraft,isPrerelease,targetCommitish 2>/dev/null)"; then
+        EXISTING_DRAFT="$(printf '%s' "$EXISTING_JSON" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("1" if d.get("isDraft") else "0")')"
+        EXISTING_TARGET="$(printf '%s' "$EXISTING_JSON" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("targetCommitish",""))')"
+        if [ "$EXISTING_DRAFT" != "1" ]; then
+            echo -e "${RED}ERROR: published release ${TAG} already exists in ${REPO}. Bump CFBundleVersion instead of overwriting.${NC}" >&2
+            exit 1
+        fi
+        if [ -n "$EXISTING_TARGET" ] && [ "$EXISTING_TARGET" != "$TARGET_COMMIT" ]; then
+            echo -e "${RED}ERROR: existing draft release ${TAG} targets ${EXISTING_TARGET}, not HEAD (${TARGET_COMMIT}).${NC}" >&2
+            exit 1
+        fi
+        EXISTING_IS_DRAFT=1
+        echo -e "${YELLOW}Resuming incomplete draft release ${TAG} for ${TARGET_COMMIT}.${NC}"
     fi
 fi
 
 TMP_BASE="${TMPDIR:-/tmp}"
 TMP_BASE="${TMP_BASE%/}"
 WORK_DIR="$(mktemp -d "${TMP_BASE}/pathchanger-personal-update.XXXXXX")"
-trap 'rm -rf "$WORK_DIR"' EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
 
 echo -e "${BLUE}Step 3: Building and signing personal arm64 app bundle...${NC}"
 APP_BUILD_ROOT="${WORK_DIR}/app-build"
@@ -309,6 +390,12 @@ test -d "$SPARKLE"
 test -x "$EXECUTABLE"
 test -f "${APP}/Contents/Resources/location_bridge.py"
 test -f "${APP}/Contents/Resources/requirements-location.lock"
+
+BUNDLED_FEED="$(/usr/libexec/PlistBuddy -c "Print :SUFeedURL" "${APP}/Contents/Info.plist")"
+[ "$BUNDLED_FEED" = "$PERSONAL_FEED_URL" ] || {
+    echo -e "${RED}ERROR: built personal bundle SUFeedURL is '${BUNDLED_FEED}', expected '${PERSONAL_FEED_URL}'.${NC}" >&2
+    exit 1
+}
 
 ARCHS="$(lipo -archs "$EXECUTABLE")"
 [ "$ARCHS" = "arm64" ] || {
@@ -380,7 +467,8 @@ fi
 echo -e "${BLUE}Step 5: Downloading and verifying pinned Sparkle ${SPARKLE_VERSION} tools...${NC}"
 SPARKLE_ARCHIVE="${WORK_DIR}/sparkle.tar.xz"
 SPARKLE_DIR="${WORK_DIR}/sparkle-tools"
-curl --fail --location --retry 3 -o "$SPARKLE_ARCHIVE" \
+curl --fail --location --retry 3 --connect-timeout 30 --max-time 300 --speed-time 30 --speed-limit 1024 \
+    -o "$SPARKLE_ARCHIVE" \
     "https://github.com/sparkle-project/Sparkle/releases/download/${SPARKLE_VERSION}/Sparkle-${SPARKLE_VERSION}.tar.xz"
 printf '%s  %s\n' "$SPARKLE_SHA256" "$SPARKLE_ARCHIVE" | shasum -a 256 -c -
 mkdir -p "$SPARKLE_DIR"
@@ -427,7 +515,7 @@ print("Sparkle Ed25519 signature verified against bundled SUPublicEDKey")
 
 echo -e "${BLUE}Step 7: Generating Sparkle appcast.xml...${NC}"
 APPCAST_PATH="${WORK_DIR}/appcast.xml"
-BANNER="Personal update build (${VERSION}, build ${BUILD}) signed with Apple Development for the owner's Mac. This build is un-notarized (not Developer ID notarized for public Gatekeeper distribution)."
+BANNER="Personal prerelease update (${VERSION}, build ${BUILD}) signed with Apple Development for the owner's Mac. This build is un-notarized (not Developer ID notarized for public Gatekeeper distribution) and is published only to the isolated personal-feed channel."
 EXTRA_NOTES=""
 if [ -n "$NOTES_FILE" ]; then
     test -f "$NOTES_FILE" && test -r "$NOTES_FILE"
@@ -459,26 +547,71 @@ if [ "$DRY_RUN" -eq 1 ]; then
     echo -e "${GREEN}============================================${NC}"
     echo -e "${GREEN}✓ Personal update dry-run succeeded!${NC}"
     echo -e "${GREEN}============================================${NC}"
-    echo -e "  Tag:       ${TAG} (version ${VERSION}, build ${BUILD})"
+    echo -e "  Tag:       ${TAG} (prerelease, version ${VERSION}, build ${BUILD})"
+    echo -e "  Feed URL:  ${PERSONAL_FEED_URL}"
     echo -e "  Identity:  ${IDENTITY}"
     echo -e "  Ed25519:   Verified against SUPublicEDKey"
     echo -e "  Upload:    Skipped (--dry-run)"
     exit 0
 fi
 
-echo -e "${BLUE}Step 8: Publishing GitHub Release ${TAG} (${REPO})...${NC}"
-TARGET_COMMIT="$(git rev-parse HEAD)"
+echo -e "${BLUE}Step 8: Publishing isolated prerelease ${TAG} and updating ${PERSONAL_FEED_TAG} (${REPO})...${NC}"
+# Re-verify personal-channel build monotonicity right before publishing while holding the local lock.
+check_personal_build_monotonicity
+
 NOTES_OUT="${WORK_DIR}/release-notes.md"
 printf '%s\n' "$RELEASE_NOTES" > "$NOTES_OUT"
 
-gh release create "$TAG" "$DMG_PATH" "$APPCAST_PATH" \
-    --repo "$REPO" \
-    --target "$TARGET_COMMIT" \
-    --title "PathChanger ${VERSION} (Personal Build ${BUILD})" \
-    --notes-file "$NOTES_OUT"
+# Publish atomically via draft -> asset upload -> verify assets -> mark published prerelease
+# so a failed upload never leaves a broken published release.
+if [ "$EXISTING_IS_DRAFT" -eq 1 ]; then
+    gh release upload "$TAG" "$DMG_PATH" "$APPCAST_PATH" --repo "$REPO" --clobber
+else
+    gh release create "$TAG" "$DMG_PATH" "$APPCAST_PATH" \
+        --repo "$REPO" \
+        --target "$TARGET_COMMIT" \
+        --draft \
+        --prerelease \
+        --title "PathChanger ${VERSION} (Personal Build ${BUILD})" \
+        --notes-file "$NOTES_OUT"
+fi
+
+UPLOADED_ASSETS="$(gh release view "$TAG" --repo "$REPO" --json assets --jq '[.assets[].name] | join(",")')"
+printf '%s\n' "$UPLOADED_ASSETS" | grep -F "PathChanger-${VERSION}.dmg" >/dev/null || {
+    echo -e "${RED}ERROR: draft release ${TAG} is missing PathChanger-${VERSION}.dmg.${NC}" >&2
+    exit 1
+}
+printf '%s\n' "$UPLOADED_ASSETS" | grep -F "appcast.xml" >/dev/null || {
+    echo -e "${RED}ERROR: draft release ${TAG} is missing appcast.xml.${NC}" >&2
+    exit 1
+}
+
+gh release edit "$TAG" --repo "$REPO" --draft=false --prerelease --notes-file "$NOTES_OUT"
+
+# Update the dedicated prerelease personal-feed pointer with appcast.xml (never touching /releases/latest).
+FEED_NOTES="${WORK_DIR}/personal-feed-notes.md"
+printf 'Isolated Sparkle appcast feed for owner personal Apple Development builds (un-notarized prerelease channel). Latest personal build: %s (%s, build %s).\n' "$TAG" "$VERSION" "$BUILD" > "$FEED_NOTES"
+
+if FEED_JSON="$(gh release view "$PERSONAL_FEED_TAG" --repo "$REPO" --json isPrerelease 2>/dev/null)"; then
+    FEED_IS_PRE="$(printf '%s' "$FEED_JSON" | python3 -c 'import json,sys; print("1" if json.load(sys.stdin).get("isPrerelease") else "0")')"
+    [ "$FEED_IS_PRE" = "1" ] || {
+        echo -e "${RED}ERROR: ${PERSONAL_FEED_TAG} release exists as a non-prerelease; refusing to touch it.${NC}" >&2
+        exit 1
+    }
+    gh release upload "$PERSONAL_FEED_TAG" "$APPCAST_PATH" --repo "$REPO" --clobber
+    gh release edit "$PERSONAL_FEED_TAG" --repo "$REPO" --prerelease --notes-file "$FEED_NOTES"
+else
+    gh release create "$PERSONAL_FEED_TAG" "$APPCAST_PATH" \
+        --repo "$REPO" \
+        --target "$TARGET_COMMIT" \
+        --prerelease \
+        --title "PathChanger Personal Update Feed" \
+        --notes-file "$FEED_NOTES"
+fi
 
 echo ""
 echo -e "${GREEN}============================================${NC}"
-echo -e "${GREEN}✓ Published personal update ${TAG} (build ${BUILD})!${NC}"
+echo -e "${GREEN}✓ Published personal prerelease ${TAG} (build ${BUILD})!${NC}"
 echo -e "${GREEN}============================================${NC}"
+echo -e "  Feed: ${PERSONAL_FEED_URL}"
 echo -e "${YELLOW}Open PathChanger and click Settings → About → Check for Updates… (or PathChanger → Check for Updates…).${NC}"

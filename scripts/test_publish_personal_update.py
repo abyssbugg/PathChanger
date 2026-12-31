@@ -9,16 +9,20 @@ Verifies that the owner-only personal Sparkle update publisher:
   * Accepts only a single unambiguous Apple Development signing identity (rejecting
     empty, bare prefix, ad-hoc "-", Developer ID, spoofed CN, newline/CR, missing,
     or ambiguous identities) and passes targets safely via ENVIRON.
-  * Pins the same Sparkle version and SHA-256 as release.yml and verifies the checksum
-    before extracting Sparkle tools without bypassing failure.
+  * Isolates personal updates into --prerelease tags (vX.Y.Z-personal.B + personal-feed)
+    so public users on /releases/latest/download/appcast.xml never receive un-notarized
+    Apple Development builds, and release.yml skips prereleases and personal tags via
+    authoritative github.event.release.* payload fields.
+  * Pins the same Sparkle version and SHA-256 as release.yml, enforces bounded curl
+    timeouts, and verifies the checksum before extracting Sparkle tools.
   * Captures codesign/xattr outputs fail-closed (no SIGPIPE grep -q on codesign -dv,
     no inverted grep -vq, no fail-open `if xattr ... | grep`).
-  * Verifies arm64, @rpath/Sparkle.framework, hardened runtime, Apple Development
-    authority, 10-char TeamIdentifier, en/ja localization resolution, and CryptoKit
-    Ed25519 signature verification against bundled SUPublicEDKey.
-  * Uses vX.Y.Z-personal.B tags that release.yml explicitly skips, never clobbers
-    existing releases, passes --target to gh release create, and exits before gh
-    release create under --dry-run.
+  * Verifies arm64, @rpath/Sparkle.framework, bundled personal-feed SUFeedURL, hardened
+    runtime, Apple Development authority, 10-char TeamIdentifier, en/ja localization
+    resolution, and CryptoKit Ed25519 signature verification against SUPublicEDKey.
+  * Checks full porcelain status (including untracked files), serializes via local lock,
+    verifies tag build suffix + local/remote tag commit match + pushed HEAD, publishes via
+    draft->verify->publish recovery, and exits 0 inside --dry-run before gh release.
 """
 
 from __future__ import annotations
@@ -26,7 +30,7 @@ from __future__ import annotations
 import os
 import re
 import stat
-import subprocess
+import subprocess  # nosec B404
 import tempfile
 from pathlib import Path
 
@@ -68,12 +72,14 @@ def check_static_contract() -> None:
 
     raw = SCRIPT.read_text(encoding="utf-8")
     code = strip_comments(raw)
+    joined = re.sub(r"\\[ \t]*\n[ \t]*", " ", code)
 
     report("set -euo pipefail" in code, "enables set -euo pipefail")
     report(
         "REQUIRE_PRODUCTION_SIGNING" in code,
         "explicitly checks and refuses non-zero REQUIRE_PRODUCTION_SIGNING",
     )
+    report("--repo)" not in code, "does not expose broken --repo override")
 
     # Sparkle version and SHA-256 must match release.yml exactly.
     release_yml = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
@@ -91,6 +97,16 @@ def check_static_contract() -> None:
         "SPARKLE_SHA256 matches release.yml",
     )
 
+    curl_lines = [line for line in joined.splitlines() if "curl " in line]
+    report(
+        bool(curl_lines)
+        and all(
+            "--connect-timeout" in line and "--max-time" in line and "--speed-time" in line
+            for line in curl_lines
+        ),
+        "curl Sparkle download enforces connect, max, and low-speed timeouts",
+    )
+
     verify_pos = code.find("shasum -a 256 -c -")
     tar_pos = code.find("tar -xf")
     report(
@@ -105,8 +121,8 @@ def check_static_contract() -> None:
         "runs all three release configuration and wrapper validators directly",
     )
     report(
-        "scripts/check_sparkle_build.py" in code,
-        "checks CFBundleVersion monotonicity through scripts/check_sparkle_build.py",
+        "scripts/check_sparkle_build.py" in code and "--channel personal" in joined,
+        "checks CFBundleVersion monotonicity in isolated --channel personal",
     )
     report(
         "scripts/gen_appcast.py" in code,
@@ -120,8 +136,9 @@ def check_static_contract() -> None:
         "lipo -archs" in code
         and "requirements-location.lock" in code
         and "otool -L" in code
-        and "@rpath/Sparkle.framework" in code,
-        "verifies arm64 architecture, Sparkle rpath, and bundled requirements-location.lock",
+        and "@rpath/Sparkle.framework" in code
+        and 'BUNDLED_FEED="$(/usr/libexec/PlistBuddy -c "Print :SUFeedURL"' in code,
+        "verifies arm64, Sparkle rpath, requirements-location.lock, and bundled personal-feed SUFeedURL",
     )
     report(
         '"Settings"' in code and '"設定"' in code,
@@ -140,15 +157,29 @@ def check_static_contract() -> None:
         re.search(r"(?m)^\s*if\s+xattr\b", code) is None
         and 'APP_XATTRS="$(xattr -lr "$APP")"' in code
         and 'DMG_XATTRS="$(xattr -l "$DMG_PATH")"' in code
-        and "xattr -lr \"$APP\" 2>/dev/null" not in code
-        and "xattr -l \"$DMG_PATH\" 2>/dev/null" not in code,
+        and 'xattr -lr "$APP" 2>/dev/null' not in code
+        and 'xattr -l "$DMG_PATH" 2>/dev/null' not in code,
         "captures xattr output outside if statements (fail-closed, never swallowing errors)",
+    )
+    report(
+        '"$(git status --porcelain)"' in code and "--untracked-files=no" not in code,
+        "clean-tree check inspects full porcelain status including untracked files",
+    )
+    report(
+        '[ "$TAG_BUILD" = "$BUILD" ]' in code
+        and "git ls-remote --tags origin" in code
+        and "git rev-parse --verify -q \"refs/tags/${TAG}^{commit}\"" in code
+        and "git branch -r --contains \"$TARGET_COMMIT\"" in code,
+        "verifies tag build suffix, pushed HEAD, and local/remote tag commit match",
+    )
+    report(
+        "personal-release.lock" in code and "LOCK_HELD=1" in code,
+        "serializes concurrent personal publishes with an exclusive local lock",
     )
     report(
         "un-notarized" in raw.lower() or "not notarized" in raw.lower(),
         "release notes clearly state the personal build is not Apple-notarized",
     )
-    joined = re.sub(r"\\[ \t]*\n[ \t]*", " ", code)
     build_lines = [line for line in joined.splitlines() if "build-app-bundle.sh" in line]
     report(
         bool(build_lines)
@@ -158,19 +189,36 @@ def check_static_contract() -> None:
         "never sets REQUIRE_PRODUCTION_SIGNING=1 and clears SIGNING_KEYCHAIN_PATH for build-app-bundle.sh",
     )
 
-    dry_run_pos = code.find('if [ "$DRY_RUN" -eq 1 ]; then')
+    dry_run_block = re.search(r'(?ms)if \[ "\$DRY_RUN" -eq 1 \]; then(.*?)^fi', code)
     gh_create_pos = code.find("gh release create")
     report(
-        0 <= dry_run_pos < gh_create_pos
-        and "gh release upload" not in code
-        and "--clobber" not in code
-        and '--target "$TARGET_COMMIT"' in code,
-        "--dry-run exits before gh release create, never clobbers existing releases, and pins --target",
+        bool(dry_run_block)
+        and "exit 0" in dry_run_block.group(1)
+        and 0 <= dry_run_block.start() < dry_run_block.end() < gh_create_pos,
+        "--dry-run block contains exit 0 strictly before any gh release create",
+    )
+
+    gh_create_lines = [line for line in joined.splitlines() if "gh release create" in line]
+    report(
+        len(gh_create_lines) == 2
+        and all("--prerelease" in line for line in gh_create_lines)
+        and all('--target "$TARGET_COMMIT"' in line for line in gh_create_lines)
+        and any("--draft" in line for line in gh_create_lines),
+        "every gh release create marks --prerelease and --target HEAD, using --draft for versioned publish",
     )
     report(
         "v${VERSION}-personal.${BUILD}" in code
-        and "!contains(github.ref_name, '-personal')" in release_yml,
-        "personal tags use vVERSION-personal.BUILD and release.yml skips -personal tags",
+        and "!github.event.release.prerelease" in release_yml
+        and "!contains(github.event.release.tag_name, '-personal')" in release_yml
+        and "github.event.release.tag_name != 'personal-feed'" in release_yml,
+        "personal builds publish only as prereleases and release.yml guards on authoritative github.event.release.*",
+    )
+
+    # Confirm central prohibition in CLAUDE.md §10 includes scripts/publish-personal-update.sh.
+    claude_md = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
+    report(
+        "publish-personal-update.sh" in claude_md,
+        "CLAUDE.md §10 central prohibited-scripts list includes publish-personal-update.sh",
     )
 
     # Confirm no workflow invokes publish-personal-update.sh.
@@ -203,8 +251,8 @@ def check_cli_and_identity_guards() -> None:
         f"rc={help_res.returncode}",
     )
 
-    # 2. Refuses REQUIRE_PRODUCTION_SIGNING=1 or truthy values before doing any work.
-    for bad_val in ("1", "true"):
+    # 2. Refuses any non-0 REQUIRE_PRODUCTION_SIGNING value before doing any work.
+    for bad_val in ("1", "2", "true", "false", "yes"):
         prod_env = dict(os.environ, REQUIRE_PRODUCTION_SIGNING=bad_val)
         prod_res = subprocess.run(  # nosec B603
             ["/bin/bash", str(SCRIPT), "--dry-run"],
@@ -219,7 +267,7 @@ def check_cli_and_identity_guards() -> None:
             f"rc={prod_res.returncode} stderr={prod_res.stderr.strip()!r}",
         )
 
-    # 3. Empty option values fail closed instead of silently falling back.
+    # 3. Empty option values and removed --repo flag fail closed.
     for flag in ("--identity", "--tag", "--ed-key-file", "--notes-file", "--output-dir"):
         empty_res = subprocess.run(  # nosec B603
             ["/bin/bash", str(SCRIPT), flag, ""],
@@ -232,6 +280,17 @@ def check_cli_and_identity_guards() -> None:
             f"rejects empty value for {flag}",
             f"rc={empty_res.returncode} stderr={empty_res.stderr.strip()!r}",
         )
+    repo_res = subprocess.run(  # nosec B603
+        ["/bin/bash", str(SCRIPT), "--repo", "other/repo"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    report(
+        repo_res.returncode != 0 and "unknown argument" in repo_res.stderr,
+        "rejects removed --repo flag",
+        f"rc={repo_res.returncode} stderr={repo_res.stderr.strip()!r}",
+    )
 
     # 4. Extract resolve_personal_signing_identity and test with a fake `security` CLI.
     raw = SCRIPT.read_text(encoding="utf-8")
