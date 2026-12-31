@@ -151,7 +151,7 @@ def collect_published(
                 raise CheckError(f"release listing page {page} has a non-object entry")
             tag = release.get("tag_name")
             draft = release.get("draft")
-            prerelease = release.get("prerelease", False)
+            prerelease = release.get("prerelease")
             assets = release.get("assets")
             if (
                 not isinstance(tag, str)

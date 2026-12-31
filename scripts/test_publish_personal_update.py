@@ -101,10 +101,13 @@ def check_static_contract() -> None:
     report(
         bool(curl_lines)
         and all(
-            "--connect-timeout" in line and "--max-time" in line and "--speed-time" in line
+            "--connect-timeout" in line
+            and "--max-time" in line
+            and "--speed-time" in line
+            and "--speed-limit" in line
             for line in curl_lines
         ),
-        "curl Sparkle download enforces connect, max, and low-speed timeouts",
+        "curl Sparkle download enforces connect, max, low-speed time, and low-speed limit timeouts",
     )
 
     verify_pos = code.find("shasum -a 256 -c -")
@@ -173,8 +176,13 @@ def check_static_contract() -> None:
         "verifies tag build suffix, pushed HEAD, and local/remote tag commit match",
     )
     report(
-        "personal-release.lock" in code and "LOCK_HELD=1" in code,
-        "serializes concurrent personal publishes with an exclusive local lock",
+        "fcntl.flock" in code and "LOCK_EX | fcntl.LOCK_NB" in code and "PATHCHANGER_PERSONAL_LOCK_FD" in code,
+        "serializes concurrent personal publishes with an atomic OS fcntl.flock lock",
+    )
+    report(
+        "FEED_ONLY_RECOVERY=1" in code
+        and 'gh release edit "$PERSONAL_FEED_TAG" --repo "$REPO" --draft=false --prerelease' in code,
+        "supports feed-only recovery on transient feed failure and publishes draft personal-feed cleanly",
     )
     report(
         "un-notarized" in raw.lower() or "not notarized" in raw.lower(),
@@ -190,12 +198,13 @@ def check_static_contract() -> None:
     )
 
     dry_run_block = re.search(r'(?ms)if \[ "\$DRY_RUN" -eq 1 \]; then(.*?)^fi', code)
-    gh_create_pos = code.find("gh release create")
+    step8_pos = code.find('Step 8: Publishing isolated prerelease')
+    step8_create_pos = code.find("gh release create", step8_pos) if step8_pos >= 0 else -1
     report(
         bool(dry_run_block)
         and "exit 0" in dry_run_block.group(1)
-        and 0 <= dry_run_block.start() < dry_run_block.end() < gh_create_pos,
-        "--dry-run block contains exit 0 strictly before any gh release create",
+        and 0 <= dry_run_block.start() < dry_run_block.end() < step8_create_pos,
+        "--dry-run block contains exit 0 strictly before Step 8 gh release create",
     )
 
     gh_create_lines = [line for line in joined.splitlines() if "gh release create" in line]
@@ -238,9 +247,12 @@ def check_cli_and_identity_guards() -> None:
     if not SCRIPT.is_file():
         return
 
+    clean_env = {k: v for k, v in os.environ.items() if k != "REQUIRE_PRODUCTION_SIGNING"}
+
     # 1. --help exits 0 cleanly without side effects.
     help_res = subprocess.run(  # nosec B603
         ["/bin/bash", str(SCRIPT), "--help"],
+        env=clean_env,
         capture_output=True,
         text=True,
         timeout=10,
@@ -253,7 +265,7 @@ def check_cli_and_identity_guards() -> None:
 
     # 2. Refuses any non-0 REQUIRE_PRODUCTION_SIGNING value before doing any work.
     for bad_val in ("1", "2", "true", "false", "yes"):
-        prod_env = dict(os.environ, REQUIRE_PRODUCTION_SIGNING=bad_val)
+        prod_env = dict(clean_env, REQUIRE_PRODUCTION_SIGNING=bad_val)
         prod_res = subprocess.run(  # nosec B603
             ["/bin/bash", str(SCRIPT), "--dry-run"],
             env=prod_env,
@@ -271,6 +283,7 @@ def check_cli_and_identity_guards() -> None:
     for flag in ("--identity", "--tag", "--ed-key-file", "--notes-file", "--output-dir"):
         empty_res = subprocess.run(  # nosec B603
             ["/bin/bash", str(SCRIPT), flag, ""],
+            env=clean_env,
             capture_output=True,
             text=True,
             timeout=10,
@@ -282,6 +295,7 @@ def check_cli_and_identity_guards() -> None:
         )
     repo_res = subprocess.run(  # nosec B603
         ["/bin/bash", str(SCRIPT), "--repo", "other/repo"],
+        env=clean_env,
         capture_output=True,
         text=True,
         timeout=10,
@@ -363,8 +377,10 @@ def check_cli_and_identity_guards() -> None:
                 text=True,
                 timeout=10,
             )
-            combined = res.stdout + res.stderr
-            ok = (res.returncode == 0) == expect_ok and (expected_text in combined)
+            if expect_ok:
+                ok = res.returncode == 0 and res.stdout.strip() == expected_text
+            else:
+                ok = res.returncode != 0 and (expected_text in res.stderr)
             report(ok, f"resolve_personal_signing_identity {label}", f"rc={res.returncode} out={res.stdout.strip()!r} err={res.stderr.strip()!r}")
 
 

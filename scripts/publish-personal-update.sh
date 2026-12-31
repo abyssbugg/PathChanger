@@ -85,6 +85,7 @@ ED_KEY_FILE=""
 NOTES_FILE=""
 OUTPUT_DIR=""
 
+ORIG_ARGS=("$@")
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --dry-run)
@@ -215,7 +216,36 @@ resolve_personal_signing_identity() {
 }
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+SCRIPT_ABS="${SCRIPT_DIR}/$(basename "$0")"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+# Acquire a kernel-atomic exclusive flock BEFORE changing directories so relative CLI
+# paths resolve identically after re-exec (held via inherited FD across exec, released
+# automatically by the OS on exit or crash — zero TOCTOU mkdir/pid race).
+if [ -z "${PATHCHANGER_PERSONAL_LOCK_FD:-}" ]; then
+    LOCK_ROOT="${HOME}/.local/state/pathchanger"
+    LOCK_FILE="${LOCK_ROOT}/personal-release.lock"
+    mkdir -p "$LOCK_ROOT"
+    exec python3 - "$LOCK_FILE" "$SCRIPT_ABS" "${ORIG_ARGS[@]+"${ORIG_ARGS[@]}"}" <<'PY'
+import fcntl, os, sys
+lock_file, script, *args = sys.argv[1:]
+fd = os.open(lock_file, os.O_CREAT | os.O_RDWR, 0o600)
+try:
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    os.lseek(fd, 0, os.SEEK_SET)
+    holder = os.read(fd, 64).decode("utf-8", errors="replace").strip()
+    sys.stderr.write(f"ERROR: another personal release publish is already running (PID {holder or 'unknown'}).\n")
+    sys.exit(1)
+os.ftruncate(fd, 0)
+os.lseek(fd, 0, os.SEEK_SET)
+os.write(fd, f"{os.getpid()}\n".encode("ascii"))
+os.set_inheritable(fd, True)
+os.environ["PATHCHANGER_PERSONAL_LOCK_FD"] = str(fd)
+os.execv("/bin/bash", ["/bin/bash", script, *args])
+PY
+fi
+
 cd "$PROJECT_ROOT"
 
 if [ "$DRY_RUN" -eq 0 ] && [ "$ALLOW_DIRTY" -eq 0 ]; then
@@ -231,35 +261,15 @@ unset SIGNING_KEYCHAIN_PATH
 IDENTITY="$(resolve_personal_signing_identity "$EXPLICIT_IDENTITY")"
 echo -e "${GREEN}✓ Personal signing identity: ${IDENTITY}${NC}"
 
-# Acquire an exclusive local lock to serialize personal build checks and release uploads.
-LOCK_ROOT="${HOME}/.local/state/pathchanger"
-LOCK_DIR="${LOCK_ROOT}/personal-release.lock"
 WORK_DIR=""
-LOCK_HELD=0
 cleanup() {
     if [ -n "$WORK_DIR" ] && [ -d "$WORK_DIR" ]; then
         rm -rf "$WORK_DIR"
-    fi
-    if [ "$LOCK_HELD" -eq 1 ] && [ -d "$LOCK_DIR" ]; then
-        rm -rf "$LOCK_DIR"
     fi
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-
-mkdir -p "$LOCK_ROOT"
-if ! mkdir "$LOCK_DIR" 2>/dev/null; then
-    HOLDER_PID="$(cat "${LOCK_DIR}/pid" 2>/dev/null || true)"
-    if [ -n "$HOLDER_PID" ] && kill -0 "$HOLDER_PID" 2>/dev/null; then
-        echo -e "${RED}ERROR: another personal release publish is already running (PID ${HOLDER_PID}).${NC}" >&2
-        exit 1
-    fi
-    rm -rf "$LOCK_DIR"
-    mkdir "$LOCK_DIR"
-fi
-LOCK_HELD=1
-printf '%s\n' "$$" > "${LOCK_DIR}/pid"
 
 echo -e "${BLUE}Step 1: Validating release configuration, lockfiles, and Xcode wrapper...${NC}"
 ./scripts/validate-release-config.sh
@@ -326,6 +336,11 @@ check_personal_build_monotonicity
 
 TARGET_COMMIT="$(git rev-parse HEAD)"
 EXISTING_IS_DRAFT=0
+FEED_ONLY_RECOVERY=0
+
+TMP_BASE="${TMPDIR:-/tmp}"
+TMP_BASE="${TMP_BASE%/}"
+WORK_DIR="$(mktemp -d "${TMP_BASE}/pathchanger-personal-update.XXXXXX")"
 
 if [ "$DRY_RUN" -eq 0 ]; then
     command -v gh >/dev/null 2>&1 || { echo -e "${RED}ERROR: gh CLI is required to publish a GitHub release.${NC}" >&2; exit 1; }
@@ -356,25 +371,83 @@ if [ "$DRY_RUN" -eq 0 ]; then
         fi
     fi
 
-    if EXISTING_JSON="$(gh release view "$TAG" --repo "$REPO" --json isDraft,isPrerelease,targetCommitish 2>/dev/null)"; then
+    if EXISTING_JSON="$(gh release view "$TAG" --repo "$REPO" --json isDraft,isPrerelease,targetCommitish,assets 2>/dev/null)"; then
         EXISTING_DRAFT="$(printf '%s' "$EXISTING_JSON" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("1" if d.get("isDraft") else "0")')"
+        EXISTING_PRE="$(printf '%s' "$EXISTING_JSON" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("1" if d.get("isPrerelease") else "0")')"
         EXISTING_TARGET="$(printf '%s' "$EXISTING_JSON" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("targetCommitish",""))')"
-        if [ "$EXISTING_DRAFT" != "1" ]; then
-            echo -e "${RED}ERROR: published release ${TAG} already exists in ${REPO}. Bump CFBundleVersion instead of overwriting.${NC}" >&2
-            exit 1
-        fi
+        EXISTING_ASSETS="$(printf '%s' "$EXISTING_JSON" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("\n".join(a.get("name","") for a in d.get("assets",[])))')"
         if [ -n "$EXISTING_TARGET" ] && [ "$EXISTING_TARGET" != "$TARGET_COMMIT" ]; then
-            echo -e "${RED}ERROR: existing draft release ${TAG} targets ${EXISTING_TARGET}, not HEAD (${TARGET_COMMIT}).${NC}" >&2
+            echo -e "${RED}ERROR: existing release ${TAG} targets ${EXISTING_TARGET}, not HEAD (${TARGET_COMMIT}).${NC}" >&2
             exit 1
         fi
-        EXISTING_IS_DRAFT=1
-        echo -e "${YELLOW}Resuming incomplete draft release ${TAG} for ${TARGET_COMMIT}.${NC}"
+        if [ "$EXISTING_DRAFT" = "1" ]; then
+            EXISTING_IS_DRAFT=1
+            echo -e "${YELLOW}Resuming incomplete draft release ${TAG} for ${TARGET_COMMIT}.${NC}"
+        else
+            # If the versioned prerelease already published with both assets for this exact HEAD
+            # but personal-feed missed the update (transient failure), allow feed-only recovery.
+            if [ "$EXISTING_PRE" = "1" ] \
+               && printf '%s\n' "$EXISTING_ASSETS" | grep -Fx "PathChanger-${VERSION}.dmg" >/dev/null \
+               && printf '%s\n' "$EXISTING_ASSETS" | grep -Fx "appcast.xml" >/dev/null; then
+                FEED_ALREADY_POINTS=0
+                FEED_TMP="${WORK_DIR}/feed-check"
+                mkdir -p "$FEED_TMP"
+                if gh release download "$PERSONAL_FEED_TAG" --repo "$REPO" -p "appcast.xml" -D "$FEED_TMP" >/dev/null 2>&1; then
+                    if grep -F "/releases/download/${TAG}/PathChanger-${VERSION}.dmg" "${FEED_TMP}/appcast.xml" >/dev/null 2>&1; then
+                        FEED_ALREADY_POINTS=1
+                    fi
+                fi
+                if [ "$FEED_ALREADY_POINTS" -eq 0 ]; then
+                    FEED_ONLY_RECOVERY=1
+                    echo -e "${YELLOW}Release ${TAG} is already published for ${TARGET_COMMIT}; recovering ${PERSONAL_FEED_TAG} appcast pointer only.${NC}"
+                else
+                    echo -e "${RED}ERROR: published release ${TAG} already exists and is live in ${PERSONAL_FEED_TAG}. Bump CFBundleVersion instead of overwriting.${NC}" >&2
+                    exit 1
+                fi
+            else
+                echo -e "${RED}ERROR: published release ${TAG} already exists in ${REPO}. Bump CFBundleVersion instead of overwriting.${NC}" >&2
+                exit 1
+            fi
+        fi
     fi
 fi
 
-TMP_BASE="${TMPDIR:-/tmp}"
-TMP_BASE="${TMP_BASE%/}"
-WORK_DIR="$(mktemp -d "${TMP_BASE}/pathchanger-personal-update.XXXXXX")"
+update_personal_feed() {
+    local appcast_file="$1"
+    local feed_notes="${WORK_DIR}/personal-feed-notes.md"
+    printf 'Isolated Sparkle appcast feed for owner personal Apple Development builds (un-notarized prerelease channel). Latest personal build: %s (%s, build %s).\n' "$TAG" "$VERSION" "$BUILD" > "$feed_notes"
+
+    if FEED_JSON="$(gh release view "$PERSONAL_FEED_TAG" --repo "$REPO" --json isPrerelease 2>/dev/null)"; then
+        FEED_IS_PRE="$(printf '%s' "$FEED_JSON" | python3 -c 'import json,sys; print("1" if json.load(sys.stdin).get("isPrerelease") else "0")')"
+        [ "$FEED_IS_PRE" = "1" ] || {
+            echo -e "${RED}ERROR: ${PERSONAL_FEED_TAG} release exists as a non-prerelease; refusing to touch it.${NC}" >&2
+            exit 1
+        }
+        gh release upload "$PERSONAL_FEED_TAG" "$appcast_file" --repo "$REPO" --clobber
+        gh release edit "$PERSONAL_FEED_TAG" --repo "$REPO" --draft=false --prerelease --notes-file "$feed_notes"
+    else
+        gh release create "$PERSONAL_FEED_TAG" "$appcast_file" \
+            --repo "$REPO" \
+            --target "$TARGET_COMMIT" \
+            --prerelease \
+            --title "PathChanger Personal Update Feed" \
+            --notes-file "$feed_notes"
+    fi
+}
+
+if [ "$FEED_ONLY_RECOVERY" -eq 1 ]; then
+    echo -e "${BLUE}Step 8 (recovery): Downloading verified appcast.xml from ${TAG} and updating ${PERSONAL_FEED_TAG}...${NC}"
+    gh release download "$TAG" --repo "$REPO" -p "appcast.xml" -D "$WORK_DIR"
+    APPCAST_PATH="${WORK_DIR}/appcast.xml"
+    test -s "$APPCAST_PATH"
+    grep -F "/releases/download/${TAG}/PathChanger-${VERSION}.dmg" "$APPCAST_PATH" >/dev/null || {
+        echo -e "${RED}ERROR: downloaded appcast.xml from ${TAG} does not reference ${TAG} DMG.${NC}" >&2
+        exit 1
+    }
+    update_personal_feed "$APPCAST_PATH"
+    echo -e "${GREEN}✓ Recovered ${PERSONAL_FEED_TAG} for ${TAG} (build ${BUILD})!${NC}"
+    exit 0
+fi
 
 echo -e "${BLUE}Step 3: Building and signing personal arm64 app bundle...${NC}"
 APP_BUILD_ROOT="${WORK_DIR}/app-build"
@@ -589,25 +662,7 @@ printf '%s\n' "$UPLOADED_ASSETS" | grep -F "appcast.xml" >/dev/null || {
 gh release edit "$TAG" --repo "$REPO" --draft=false --prerelease --notes-file "$NOTES_OUT"
 
 # Update the dedicated prerelease personal-feed pointer with appcast.xml (never touching /releases/latest).
-FEED_NOTES="${WORK_DIR}/personal-feed-notes.md"
-printf 'Isolated Sparkle appcast feed for owner personal Apple Development builds (un-notarized prerelease channel). Latest personal build: %s (%s, build %s).\n' "$TAG" "$VERSION" "$BUILD" > "$FEED_NOTES"
-
-if FEED_JSON="$(gh release view "$PERSONAL_FEED_TAG" --repo "$REPO" --json isPrerelease 2>/dev/null)"; then
-    FEED_IS_PRE="$(printf '%s' "$FEED_JSON" | python3 -c 'import json,sys; print("1" if json.load(sys.stdin).get("isPrerelease") else "0")')"
-    [ "$FEED_IS_PRE" = "1" ] || {
-        echo -e "${RED}ERROR: ${PERSONAL_FEED_TAG} release exists as a non-prerelease; refusing to touch it.${NC}" >&2
-        exit 1
-    }
-    gh release upload "$PERSONAL_FEED_TAG" "$APPCAST_PATH" --repo "$REPO" --clobber
-    gh release edit "$PERSONAL_FEED_TAG" --repo "$REPO" --prerelease --notes-file "$FEED_NOTES"
-else
-    gh release create "$PERSONAL_FEED_TAG" "$APPCAST_PATH" \
-        --repo "$REPO" \
-        --target "$TARGET_COMMIT" \
-        --prerelease \
-        --title "PathChanger Personal Update Feed" \
-        --notes-file "$FEED_NOTES"
-fi
+update_personal_feed "$APPCAST_PATH"
 
 echo ""
 echo -e "${GREEN}============================================${NC}"

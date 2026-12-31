@@ -259,7 +259,8 @@ def main() -> int:
     fake.responses[page_url(1)] = OSError("timed out")
     expect("listing network error fails even with the flag", run(fake, "1", allow=True), False, "could not fetch")
     for label, body, needle in (("invalid JSON", b"{", "is not JSON"), ("non-array JSON", b"{}", "not a JSON array"),
-                                ("malformed entry", b'[{"tag_name": 1}]', "malformed release entry")):
+                                ("malformed entry", b'[{"tag_name": 1}]', "malformed release entry"),
+                                ("missing prerelease field", b'[{"tag_name": "v1.0.0", "draft": false, "assets": []}]', "malformed release entry")):
         fake = Fake()
         fake.responses[page_url(1)] = (200, body)
         expect(f"listing {label} fails", run(fake, "1", allow=True), False, needle)
@@ -267,13 +268,13 @@ def main() -> int:
     expect("appcast download network error fails",
            run(_asset_error(), "9"), False, "could not fetch")
     foreign = github([])
-    foreign.responses[page_url(1)] = (200, json.dumps([{"tag_name": "v1.0.0", "draft": False, "assets": [
+    foreign.responses[page_url(1)] = (200, json.dumps([{"tag_name": "v1.0.0", "draft": False, "prerelease": False, "assets": [
         {"name": "appcast.xml", "url": "https://evil.invalid/appcast.xml"}]}]).encode())
     expect("asset outside this repository fails", run(foreign, "9"), False, "unexpected asset URL")
 
     class Endless(Fake):
         def __call__(self, url: str, accept: str):
-            return 200, json.dumps([{"tag_name": url, "draft": False, "assets": []}]).encode()
+            return 200, json.dumps([{"tag_name": url, "draft": False, "prerelease": False, "assets": []}]).encode()
     expect("endless listing fails", run(Endless(), "1", allow=True), False, "more than 50 pages")
 
     # Inputs.
