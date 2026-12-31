@@ -883,7 +883,10 @@ final class LegacyLocationSemanticsPresentationTests: XCTestCase {
         let metricsEnd = try XCTUnwrap(slider.range(of: "struct StopRunTelemetryContent: View {", range: metricsStart.upperBound..<slider.endIndex))
         let metricsBlock = String(slider[metricsStart.lowerBound..<metricsEnd.lowerBound])
         XCTAssertTrue(metricsBlock.contains(".accessibilityElement(children: .combine)"), "each metric item reads as one element")
-        XCTAssertTrue(metricsBlock.contains(".accessibilityHidden(true)"), "the metric icon is decorative")
+        let iconStart = try XCTUnwrap(metricsBlock.range(of: "Image(systemName: item.system)"))
+        let iconEnd = try XCTUnwrap(metricsBlock[iconStart.upperBound...].range(of: "Text(item.title)"))
+        let iconBlock = String(metricsBlock[iconStart.lowerBound..<iconEnd.lowerBound])
+        XCTAssertTrue(iconBlock.contains(".accessibilityHidden(true)"), "the metric icon is decorative")
     }
 
     private func sourceFile(_ relativePath: String) throws -> String {

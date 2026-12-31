@@ -536,6 +536,7 @@ struct StopMetricsStrip: View {
         let system: String
         let title: String
         let value: String
+        var accessibilityTitle: String?
         var tooltip: String?
     }
 
@@ -570,7 +571,7 @@ struct StopMetricsStrip: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .help(item.tooltip ?? "")
                 .accessibilityElement(children: .combine)
-                .accessibilityLabel("\(item.title): \(item.value)")
+                .accessibilityLabel("\(item.accessibilityTitle ?? item.title): \(item.value)")
             }
         }
         .padding(.vertical, 7)

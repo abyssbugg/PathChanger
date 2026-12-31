@@ -335,69 +335,89 @@ enum StopTravelCardText {
 
     /// Short headline for the compact pinned telemetry header; the stop index renders as a badge.
     static func compactPhaseTitle(_ progress: StopProgress) -> String {
-        if progress.isPaused { return "Paused" }
+        if progress.isPaused { return L10n.text("route.telemetry.paused", "Paused") }
         switch progress.phase {
-        case .findingRoute: return "Finding route"
-        case .travelling: return "Travelling"
-        case .waitingToJump: return "Waiting to jump"
-        case .jumping: return "Jumping"
+        case .findingRoute: return L10n.text("route.telemetry.findingRoute", "Finding route")
+        case .travelling: return L10n.text("route.telemetry.travelling", "Travelling")
+        case .waitingToJump: return L10n.text("route.telemetry.waitingToJump", "Waiting to jump")
+        case .jumping: return L10n.text("route.telemetry.jumping", "Jumping")
         case .holding:
-            let held = (progress.heldStopIndex ?? max(progress.nextStopIndex - 1, 0)) + 1
-            return "Holding stop \(held)"
+            let held = clampedHeldStopNumber(progress)
+            return String(format: L10n.text("route.telemetry.holdingStop", "Holding stop %d"), held)
         }
     }
 
     /// VoiceOver header label combining phase, current/next stop, and total stops cleanly
-    /// (avoids awkward phrasing such as `"Paused of 11"` or `"Holding at stop 4, stop 4 of 4"`).
+    /// (uses `heldStopIndex` when paused during a hold so VoiceOver never announces the upcoming stop as current).
     static func headerAccessibilityLabel(_ progress: StopProgress) -> String {
         let base = phaseTitle(progress)
         guard progress.totalStops > 0 else { return base }
         let next = min(max(progress.nextStopIndex, 0) + 1, progress.totalStops)
         if progress.isPaused {
-            return "\(base), stop \(next) of \(progress.totalStops)"
+            if progress.phase == .holding {
+                let held = clampedHeldStopNumber(progress)
+                return String(format: L10n.text("route.telemetry.a11y.pausedHolding", "%@, holding stop %d of %d"), base, held, progress.totalStops)
+            }
+            return String(format: L10n.text("route.telemetry.a11y.pausedStop", "%@, stop %d of %d"), base, next, progress.totalStops)
         }
         if progress.phase == .holding {
-            let held = progress.heldStopIndex ?? max(progress.nextStopIndex - 1, 0)
-            if progress.nextStopIndex == held { return "\(base) of \(progress.totalStops)" }
-            return "\(base), next stop \(next) of \(progress.totalStops)"
+            let heldIndex = progress.heldStopIndex ?? max(progress.nextStopIndex - 1, 0)
+            if progress.nextStopIndex == heldIndex {
+                return String(format: L10n.text("route.telemetry.a11y.ofTotal", "%@ of %d"), base, progress.totalStops)
+            }
+            return String(format: L10n.text("route.telemetry.a11y.nextStop", "%@, next stop %d of %d"), base, next, progress.totalStops)
         }
-        return "\(base) of \(progress.totalStops)"
+        return String(format: L10n.text("route.telemetry.a11y.ofTotal", "%@ of %d"), base, progress.totalStops)
     }
 
-    /// Compact stop progress badge (e.g. `"4/11"`, or `"→3/4"` while holding before moving to stop 3),
-    /// nil when there are no stops.
+    /// Compact stop progress badge (e.g. `"4/11"`, `"→3/4"` while actively holding before moving to stop 3,
+    /// or `"2/4"` when paused while holding stop 2), nil when there are no stops.
     static func stopFractionLabel(_ progress: StopProgress) -> String? {
         guard progress.totalStops > 0 else { return nil }
         let next = min(max(progress.nextStopIndex, 0) + 1, progress.totalStops)
-        if !progress.isPaused, progress.phase == .holding {
-            let held = progress.heldStopIndex ?? max(progress.nextStopIndex - 1, 0)
-            if progress.nextStopIndex == held {
-                return "\(min(max(held, 0) + 1, progress.totalStops))/\(progress.totalStops)"
+        if progress.phase == .holding {
+            let heldIndex = progress.heldStopIndex ?? max(progress.nextStopIndex - 1, 0)
+            let held = clampedHeldStopNumber(progress)
+            if progress.isPaused || progress.nextStopIndex == heldIndex {
+                return "\(held)/\(progress.totalStops)"
             }
             return "→\(next)/\(progress.totalStops)"
         }
         return "\(next)/\(progress.totalStops)"
     }
 
+    private static func clampedHeldStopNumber(_ progress: StopProgress) -> Int {
+        let heldIndex = progress.heldStopIndex ?? max(progress.nextStopIndex - 1, 0)
+        return min(max(heldIndex, 0) + 1, max(progress.totalStops, 1))
+    }
+
     /// Single-line truth summary shown inside the compact telemetry card; full `phaseExplanation`
     /// remains available on demand in the details popover and tooltip.
     static func compactPhaseSummary(_ progress: StopProgress, settings: StopTravelSettings, travelName: String) -> String? {
-        if progress.isPaused { return "Holds current spot · countdown paused" }
+        if progress.isPaused {
+            return L10n.text("route.telemetry.summary.paused", "Holds current spot · countdown paused")
+        }
         let next = min(max(progress.nextStopIndex, 0) + 1, max(progress.totalStops, 1))
         switch progress.phase {
         case .waitingToJump:
-            return "Holds current spot · \(travelName)"
+            return String(format: L10n.text("route.telemetry.summary.waitingToJump", "Holds current spot · %@"), travelName)
         case .holding:
             let heldIndex = progress.heldStopIndex ?? max(progress.nextStopIndex - 1, 0)
-            guard progress.nextStopIndex != heldIndex else {
-                return "Stays at stop \(heldIndex + 1) · ends here"
+            let heldNumber = heldIndex + 1
+            if progress.nextStopIndex == heldIndex {
+                if settings.progression == .onePerMove && heldNumber < progress.totalStops {
+                    return String(format: L10n.text("route.telemetry.summary.holdingEndsMove", "Stays at stop %d · press Move for next"), heldNumber)
+                }
+                return String(format: L10n.text("route.telemetry.summary.holdingEndsRoute", "Stays at stop %d · ends here"), heldNumber)
             }
-            let verb = settings.arrival == .jump ? "jump" : "travel"
-            return "Stays at stop \(heldIndex + 1) · next: \(verb) to \(next)"
+            if settings.arrival == .jump {
+                return String(format: L10n.text("route.telemetry.summary.holdingNextJump", "Stays at stop %d · next: jump to %d"), heldNumber, next)
+            }
+            return String(format: L10n.text("route.telemetry.summary.holdingNextTravel", "Stays at stop %d · next: travel to %d"), heldNumber, next)
         case .findingRoute:
-            return "Requesting Apple Maps route…"
+            return L10n.text("route.telemetry.summary.findingRoute", "Requesting Apple Maps route…")
         case .jumping:
-            return "Waiting for iPhone confirmation…"
+            return L10n.text("route.telemetry.summary.jumping", "Waiting for iPhone confirmation…")
         case .travelling:
             return nil
         }
@@ -407,11 +427,15 @@ enum StopTravelCardText {
     static func compactRouteAlert(_ progress: StopProgress) -> RouteAlert? {
         if progress.usesStraightLineFallback {
             let detail = progress.fallbackNote ?? defaultFallbackNote
-            return RouteAlert(text: "Straight line · no road route", detail: detail, isFallback: true)
+            return RouteAlert(
+                text: L10n.text("route.telemetry.alert.straightLine", "Straight line · no road route"),
+                detail: detail,
+                isFallback: true
+            )
         }
         if let routeNote = progress.routeNote, !routeNote.isEmpty {
             let compact = routeNote == MapKitRoadRouter.detourNote
-                ? "Road route >4× straight line"
+                ? L10n.text("route.telemetry.alert.detour", "Road route >4× straight line")
                 : routeNote
             return RouteAlert(text: compact, detail: routeNote, isFallback: false)
         }
@@ -599,6 +623,7 @@ enum StopListVisibility {
         total: Int,
         held: Int?,
         next: Int?,
+        isRunActive: Bool,
         expanded: Bool,
         maxVisible: Int = defaultMaxVisible
     ) -> [Int] {
@@ -609,9 +634,9 @@ enum StopListVisibility {
         let validNext = next.flatMap { (0..<total).contains($0) ? $0 : nil }
         let validHeld = held.flatMap { (0..<total).contains($0) ? $0 : nil }
 
-        // While idle, keep Stop 1 plus the most recently added tail stops visible so adding stop 5+
-        // on the map never hides the stop the user just placed.
-        if validNext == nil && validHeld == nil {
+        // While no run is active (including after a run completes and keeps holding the last stop),
+        // keep Stop 1 plus the most recently added tail stops visible so newly placed stops stay visible.
+        if !isRunActive || (validNext == nil && validHeld == nil) {
             if maxVisible == 1 { return [total - 1] }
             picked.insert(0)
             let tailStart = max(1, total - (maxVisible - 1))

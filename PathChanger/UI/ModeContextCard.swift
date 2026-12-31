@@ -228,11 +228,17 @@ struct ModeContextCard: View {
             },
             routeCount: appState.currentRoute.count,
             maxStops: mode.maxStops,
-            heldIndex: reachedStopIndex,
+            heldIndex: activeHeldStopIndex,
             nextIndex: activeNextStopIndex,
+            isRunActive: isStopRunActive,
             onRemove: { removeDisplayStop(at: $0) }
         )
         .equatable()
+    }
+
+    private var activeHeldStopIndex: Int? {
+        if appState.isStopRunActive(for: mode), let held = appState.stopProgress?.heldStopIndex { return held }
+        return reachedStopIndex
     }
 
     private var activeNextStopIndex: Int? {
@@ -462,25 +468,28 @@ struct ModeContextCard: View {
     private var metricItems: [StopMetricsStrip.Item] {
         var items: [StopMetricsStrip.Item] = []
         if mode.showsDistance {
+            let isTeleport = mode == .teleport
             items.append(StopMetricsStrip.Item(
                 system: "mappin.circle",
-                title: mode == .teleport ? "Distance" : "Straight",
+                title: isTeleport ? L10n.text("route.metric.distance", "Distance") : L10n.text("route.metric.straightShort", "Straight"),
                 value: routeDistance,
-                tooltip: mode == .teleport ? nil : "Straight-line distance across stops (excludes road detours)"
+                accessibilityTitle: isTeleport ? L10n.text("route.metric.distance", "Distance") : L10n.text("route.metric.distanceStraight", "Distance (straight)"),
+                tooltip: isTeleport ? nil : L10n.text("route.metric.distanceStraightTooltip", "Straight-line distance across stops (excludes road detours)")
             ))
         }
         if mode == .route || mode == .twospot {
             items.append(StopMetricsStrip.Item(
                 system: "clock",
-                title: "Est. time",
+                title: L10n.text("route.metric.estTimeShort", "Est. time"),
                 value: routeETA,
-                tooltip: "Estimated straight-line travel time (excludes road detours and holds)"
+                accessibilityTitle: L10n.text("route.metric.estTimeStraight", "Est. time (straight)"),
+                tooltip: L10n.text("route.metric.estTimeTooltip", "Estimated straight-line travel time (excludes road detours and holds)")
             ))
         }
         if mode == .jump {
             items.append(StopMetricsStrip.Item(
                 system: "mappin.and.ellipse",
-                title: "At stop",
+                title: L10n.text("route.metric.atStop", "At stop"),
                 value: StopTravelCardText.atStopValue(reached: reachedStopIndex, total: appState.displayStops(for: mode).count)
             ))
         }
@@ -867,12 +876,14 @@ struct StopListSection: View, Equatable {
     let maxStops: Int
     var heldIndex: Int?
     var nextIndex: Int?
+    var isRunActive: Bool = false
     let onRemove: (Int) -> Void
     @State private var isExpanded = false
 
     nonisolated static func == (lhs: StopListSection, rhs: StopListSection) -> Bool {
         lhs.mode == rhs.mode && lhs.rows == rhs.rows && lhs.routeCount == rhs.routeCount
-            && lhs.maxStops == rhs.maxStops && lhs.heldIndex == rhs.heldIndex && lhs.nextIndex == rhs.nextIndex
+            && lhs.maxStops == rhs.maxStops && lhs.heldIndex == rhs.heldIndex
+            && lhs.nextIndex == rhs.nextIndex && lhs.isRunActive == rhs.isRunActive
     }
 
     var body: some View {
@@ -935,7 +946,8 @@ struct StopListSection: View, Equatable {
                     )
             } else {
                 let visible = StopListVisibility.visibleIndices(
-                    total: rows.count, held: heldIndex, next: nextIndex, expanded: isExpanded
+                    total: rows.count, held: heldIndex, next: nextIndex,
+                    isRunActive: isRunActive, expanded: isExpanded
                 )
                 let hidden = StopListVisibility.hiddenCount(total: rows.count, expanded: isExpanded)
                 VStack(spacing: 2) {
@@ -1044,6 +1056,7 @@ struct StopListSection: View, Equatable {
         }
         .onChange(of: mode) { _, _ in isExpanded = false }
         .onChange(of: rows.count) { _, count in
+            // Stay expanded while > 4 stops remain so multi-stop deletion does not collapse mid-edit.
             if count <= StopListVisibility.defaultMaxVisible { isExpanded = false }
         }
     }
