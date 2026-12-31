@@ -98,14 +98,19 @@ Use the quoted identity string in Step 3 Option B below. Check the certificate's
 
 ### Personal In-App Sparkle Updates (Isolated Prerelease Channel)
 
-Once your `/Applications/PathChanger.app` is installed from current `main` with your free `Apple Development` identity (`./install.sh "$IDENTITY"`), you can check for and install subsequent personal updates directly from **PathChanger → Check for Updates…** or **Settings → About → Updates** without rebuilding manually each time.
+Once your `/Applications/PathChanger.app` is installed from current `main` with your free `Apple Development` identity (run `./install.sh "$IDENTITY"` **inside the validated Step 3 Option B subshell** where `IDENTITY` is verified non-empty and matches `"Apple Development:"*` — running `./install.sh "$IDENTITY"` in a fresh shell with an unset `IDENTITY` falls back to ad-hoc signing and keeps the production feed URL), you can check for and install subsequent personal updates directly from **PathChanger → Check for Updates…** or **Settings → About → Updates** without rebuilding manually each time. Confirm the installed app points at the personal feed before relying on it:
+
+```bash
+defaults read /Applications/PathChanger.app/Contents/Info SUFeedURL
+# Expected: https://github.com/abyssbugg/PathChanger/releases/download/personal-feed/appcast.xml
+```
 
 How channel isolation works (PR #56 `8111b15` + PR #57 `00a0876`):
 
 - **`Resources/Info.plist` stays production-only:** `SUFeedURL` in git always points at `https://github.com/abyssbugg/PathChanger/releases/latest/download/appcast.xml`.
 - **Automatic bundle feed scoping for local `Apple Development` builds:** When `build-app-bundle.sh` signs locally with an `Apple Development:` identity without `REQUIRE_PRODUCTION_SIGNING=1`, it rewrites **only** the built bundle's `Contents/Info.plist` `SUFeedURL` to `https://github.com/abyssbugg/PathChanger/releases/download/personal-feed/appcast.xml`. Production builds under `REQUIRE_PRODUCTION_SIGNING=1` never touch `SUFeedURL`.
-- **Isolated prerelease tags:** `./scripts/publish-personal-update.sh` publishes immutable `--prerelease` tags `v<VERSION>-personal.<BUILD>` (holding `PathChanger-<VERSION>.dmg` and `appcast.xml`) and updates the `--prerelease` `personal-feed` release pointer. Public production users on `/releases/latest/download/appcast.xml` never receive un-notarized personal builds, and `.github/workflows/release.yml` skips all prereleases, `-personal` tags, and `personal-feed`.
-- **Cryptographic Sparkle verification:** Updates are signed with your Sparkle Ed25519 key in login Keychain (or `--ed-key-file`) and verified natively with `CryptoKit` against bundled `SUPublicEDKey` before upload.
+- **Isolated prerelease tags (public repo visibility):** `./scripts/publish-personal-update.sh` publishes immutable `--prerelease` tags `v<VERSION>-personal.<BUILD>` (holding `PathChanger-<VERSION>.dmg` and `appcast.xml`) and updates the `--prerelease` `personal-feed` release pointer. Public production users on `/releases/latest/download/appcast.xml` never receive un-notarized personal builds automatically, and `.github/workflows/release.yml` skips all prereleases, `-personal` tags, and `personal-feed`. Because `abyssbugg/PathChanger` is a **public** GitHub repository, however, prerelease DMG and `appcast.xml` assets uploaded to GitHub Releases are still publicly visible and downloadable — "owner-only" refers to who runs the script and its intended target Mac, not download access control.
+- **Cryptographic Sparkle verification & local serialization:** Updates are signed with your Sparkle Ed25519 key in login Keychain (or `--ed-key-file`) and verified natively with `CryptoKit` against bundled `SUPublicEDKey` before upload. The script's `fcntl.flock` lock serializes concurrent runs on the **same Mac only**; do not publish personal builds concurrently from two different Macs, because GitHub `personal-feed` updates are not cross-machine locked.
 
 Owner-only workflow to publish a personal update (coding agents never run `scripts/publish-personal-update.sh` per `CLAUDE.md` §10):
 
@@ -130,7 +135,7 @@ Owner-only workflow to publish a personal update (coding agents never run `scrip
 
 ### Limitations of Free Local Signing
 
-- **Cannot notarize or distribute:** `xcrun notarytool` and `spctl -a -v` Gatekeeper acceptance on other Macs require a paid **Developer ID Application** certificate (see [Distribution Signing](#distribution-signing) below). Personal prereleases published by `scripts/publish-personal-update.sh` are **un-notarized** and intended strictly for the owner's own Mac.
+- **Cannot notarize or distribute:** `xcrun notarytool` and `spctl -a -v` Gatekeeper acceptance on other Macs require a paid **Developer ID Application** certificate (see [Distribution Signing](#distribution-signing) below). Personal prereleases published by `scripts/publish-personal-update.sh` are **un-notarized**, intended strictly for the owner's own Mac, and publicly downloadable on GitHub Releases because `abyssbugg/PathChanger` is a public repository.
 - **Periodic renewal:** Free Personal Team certificates expire periodically; reopen **Xcode → Settings → Accounts → Manage Certificates…** to renew and rebuild locally when expired.
 - **No release claims:** Neither a local `Apple Development` build nor a personal prerelease satisfies `OWN-01` / `OWN-02` (paid `Developer ID` release signing, notarization, and public Sparkle release gates).
 

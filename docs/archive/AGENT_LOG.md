@@ -10,7 +10,7 @@ Four of the six findings from the 2026-10-23 device-free UI/UX review were verif
 - Item (1): `PathChanger/UI/ModeContextCard.swift:283-286` (`location.teleport.emptyTarget`) and `:610-611` (`location.action.disabledReason`) pair explicit human `.accessibilityLabel` values with `.accessibilityIdentifier`.
 - Item (2): `PathChanger/UI/SimulationView.swift:299-439` and `PathChanger/UI/MapLookAroundAndModes.swift:617-996` give map controls explicit human `.accessibilityLabel` values.
 - Item (4): `PathChanger/UI/ModeContextCard.swift:526-539` gates Joystick `Stop movement` with `.disabled(!appState.locationPresentation.isMovementActive)`.
-- Item (6): `PathChanger/UI/ModeContextCard.swift:927-934` uses explicit `Button("Import GPX…")` with `.accessibilityLabel("Import a GPX route file")`.
+- Item (6): `PathChanger/UI/ModeContextCard.swift:911-926` — the ambiguous ROUTE-header `square.and.arrow.down` Download icon-button (Save stops to Favorites) gained `.accessibilityLabel("Save every point to Favorites")` in `63c015e` and was replaced with `star.square.on.square` in `685b135`.
 
 Remaining live VoiceOver checks (former items 3 and 5) remain tracked under `OWN-06` in `AGENTS.md`. Original retired entry, verbatim:
 
