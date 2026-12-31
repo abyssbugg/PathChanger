@@ -30,7 +30,7 @@
 ## Table of Contents
 1. [Anonymous Local Self-Signed Signing (Recommended for Personal Use)](#anonymous-local-self-signed-signing-recommended-for-personal-use)
 2. [Personal In-App Sparkle Updates (Isolated Prerelease Channel)](#personal-in-app-sparkle-updates-isolated-prerelease-channel)
-3. [Free Local Signing (Apple Development, Local-Only)](#free-local-signing-apple-development-local-only)
+3. [Free Local Signing (Apple Development / Personal Team)](#free-local-signing-apple-development--personal-team)
 4. [Distribution Signing](#distribution-signing)
 5. [Notarization Process](#notarization-process)
 6. [Troubleshooting](#troubleshooting)
@@ -44,11 +44,11 @@ If you want persistent local signing and in-app Sparkle updates on **your own Ma
 | Signing Tier | Apple Account Needed | Embeds Personal Name / Email? | Persists TCC / Keychain Grants Across Updates? | Supported in `publish-personal-update.sh`? | Hardened Runtime + Notarization + Gatekeeper on Other Macs? | Supported in `release.yml`? |
 |---|---|---|---|---|---|---|
 | **Ad-hoc (`-`)** | None | No | No (per-binary `cdhash` resets grants on rebuild) | **No** | No | **No** (`REQUIRE_PRODUCTION_SIGNING=1` rejects `-` / empty) |
-| **Anonymous Local Self-Signed (`PathChanger Local Signing`)** | None | **No** (strictly `CN=PathChanger Local Signing`, no email/SAN/O=) | **Yes** (persistent `certificate leaf = H"<sha1>"` DR; 15-yr validity) | **Yes** (only accepted signer) | **No** (local Mac only; signed without Hardened Runtime so `Sparkle.framework` loads when `TeamIdentifier=not set`) | **No** (`REQUIRE_PRODUCTION_SIGNING=1` rejects non-`Developer ID Application` identities before build) |
-| **Free `Apple Development` (Personal Team)** | Free Apple ID in Xcode | **Yes** (embeds Apple ID email / name; expires periodically) | Yes (while certificate is valid) | **No** (refused to avoid leaking personal Apple ID metadata into public prerelease assets) | **No** (local Mac only; cannot notarize or pass Gatekeeper elsewhere) | **No** (`REQUIRE_PRODUCTION_SIGNING=1` rejects non-`Developer ID Application` identities) |
+| **Anonymous Local Self-Signed (`PathChanger Local Signing`)** | None | **No** (strictly `CN=PathChanger Local Signing`, no email/SAN/O=) | **Yes** (persistent `certificate leaf = H"<sha1>"` DR; 15-yr validity) | **Yes** (only accepted signer) | **No** (local Mac only; signed without Hardened Runtime so `Sparkle.framework` loads when `TeamIdentifier=not set`) | **No** (`REQUIRE_PRODUCTION_SIGNING=1` rejects non-`Developer ID Application:` identity names; notarization/`spctl` require Apple-issued Developer ID) |
+| **Free `Apple Development` (Personal Team)** | Free Apple ID in Xcode | **Yes** (embeds Apple ID email / name; expires periodically) | Yes (while certificate is valid) | **No** (refused to avoid leaking personal Apple ID metadata into public prerelease assets) | **No** (local Mac only; cannot notarize or pass Gatekeeper elsewhere) | **No** (`REQUIRE_PRODUCTION_SIGNING=1` rejects non-`Developer ID Application:` identity names; notarization/`spctl` also reject them) |
 | **Paid `Developer ID Application`** | Paid Apple Developer Program | Org/individual developer identity | Yes | **No** (use `release.yml` instead) | **Yes** (`notarytool` + `stapler` + `spctl`) | **Yes** (supported production path) |
 
-> **Release contract unchanged:** `.github/workflows/release.yml`, `.github/workflows/release-validation.yml`, CircleCI's opt-in `main`-only `release-validation` workflow (`context: pathchanger-release-signing`), and `build-app-bundle.sh` under `REQUIRE_PRODUCTION_SIGNING=1` remain fail-closed for paid `Developer ID Application` signing, notarization, stapling, `spctl`, and Sparkle signing (with CircleCI also cryptographically verifying the DMG Sparkle signature against the app's bundled `SUPublicEDKey`). `REQUIRE_PRODUCTION_SIGNING` accepts only unset, `0`, or `1` (explicitly empty `""` fails closed); `REQUIRE_PRODUCTION_SIGNING=1` rejects empty, `-`, self-signed, `Apple Development`, `Mac Developer`, missing/untrusted, ambiguous, or any non-`Developer ID Application` identity (resolved against `SIGNING_KEYCHAIN_PATH` or the default keychain) before `swift build`, and forwards `--keychain "$SIGNING_KEYCHAIN_PATH"` to production `codesign` calls. Never set `REQUIRE_PRODUCTION_SIGNING=1` locally with a self-signed or free identity, and never commit a personal `DEVELOPMENT_TEAM` ID to `project.yml` or `PathChanger.xcodeproj/project.pbxproj`.
+> **Release contract unchanged:** `.github/workflows/release.yml`, `.github/workflows/release-validation.yml`, CircleCI's opt-in `main`-only `release-validation` workflow (`context: pathchanger-release-signing`), and `build-app-bundle.sh` under `REQUIRE_PRODUCTION_SIGNING=1` remain fail-closed for paid `Developer ID Application` signing, notarization, stapling, `spctl`, and Sparkle signing (with CircleCI also cryptographically verifying the DMG Sparkle signature against the app's bundled `SUPublicEDKey`). `REQUIRE_PRODUCTION_SIGNING` accepts only unset, `0`, or `1` (explicitly empty `""` fails closed). In `build-app-bundle.sh`, `REQUIRE_PRODUCTION_SIGNING=1` acts as a fail-closed identity-name guard — it rejects empty, `-`, `"PathChanger Local Signing"`, `Apple Development`, `Mac Developer`, missing/untrusted, ambiguous, or any keychain identity whose name does not start with `Developer ID Application:` (resolved against `SIGNING_KEYCHAIN_PATH` or the default keychain) before `swift build`, and forwards `--keychain "$SIGNING_KEYCHAIN_PATH"` to production `codesign` calls; it does not independently verify the Apple Developer ID certificate chain, which is enforced by the release workflows' paid Developer ID certificate import plus `notarytool` notarization and `spctl` Gatekeeper verification. Never set `REQUIRE_PRODUCTION_SIGNING=1` locally with a self-signed or free identity, and never commit a personal `DEVELOPMENT_TEAM` ID to `project.yml` or `PathChanger.xcodeproj/project.pbxproj`.
 >
 > **Agent boundary (`CLAUDE.md` §10):** `build-app-bundle.sh`, `build.sh`, `install.sh`, `scripts/publish-personal-update.sh`, and `scripts/setup-local-signing-cert.sh` remain owner-run scripts; coding agents must never execute them (only `--dry-run` of `setup-local-signing-cert.sh` is exercised inside isolated unit tests).
 
@@ -69,30 +69,48 @@ Run the owner-only certificate helper from the repository root:
 What `./scripts/setup-local-signing-cert.sh` enforces:
 - **Fixed non-identifying identity:** strictly `CN=PathChanger Local Signing` (no `emailAddress`, no Subject Alternative Name, no `O=`/`L=` personal fields), `CA:FALSE`, `Digital Signature`, and critical `Code Signing` EKU, generated with macOS `/usr/bin/openssl` (LibreSSL) for native Keychain PKCS#12 compatibility.
 - **Safe storage & rollback:** runs under `umask 077`, serializes via `O_NOFOLLOW` + kernel `fcntl.flock` (`~/.local/state/pathchanger/local-cert-setup.lock`), prompts interactively for the `.p12` password (never passes `-P` on argv or `-A` allow-any-app), refuses any `--output` or `TMPDIR` inside a git repository/worktree, writes `~/.config/pathchanger/signing/PathChanger-Local-Signing.p12` (`0600`) atomically **only after** Keychain import, trust, and identity verification succeed, and rolls back incomplete Keychain imports (`security delete-identity -Z`) on error or interruption so retries stay clean.
-- **Backup & restore on another Mac you own:** store `~/.config/pathchanger/signing/PathChanger-Local-Signing.p12` in a password manager or encrypted drive (never inside git). To restore the exact same identity on another Mac:
+- **Backup & restore on another Mac you own:** store `~/.config/pathchanger/signing/PathChanger-Local-Signing.p12` in a password manager or encrypted drive (never inside git). To restore and trust the exact same identity safely on another Mac (using a private `0700` temp directory so no predictable `/tmp` file can be substituted):
   ```bash
-  security import /path/to/PathChanger-Local-Signing.p12 \
-    -k ~/Library/Keychains/login.keychain-db \
-    -f pkcs12 \
-    -T /usr/bin/codesign
+  (
+    set -euo pipefail
+    umask 077
+    BACKUP_P12="/path/to/PathChanger-Local-Signing.p12"
+    TMP_DIR="$(mktemp -d)"
+    trap 'rm -rf "$TMP_DIR"' EXIT
+
+    security import "$BACKUP_P12" \
+      -k ~/Library/Keychains/login.keychain-db \
+      -f pkcs12 \
+      -T /usr/bin/codesign
+
+    /usr/bin/openssl pkcs12 -in "$BACKUP_P12" -clcerts -nokeys -out "${TMP_DIR}/cert.pem"
+    security add-trusted-cert \
+      -r trustRoot \
+      -p codeSign \
+      -k ~/Library/Keychains/login.keychain-db \
+      "${TMP_DIR}/cert.pem"
+  )
   ```
-  Then extract the public certificate (`openssl pkcs12 -in PathChanger-Local-Signing.p12 -clcerts -nokeys -out /tmp/pc-cert.pem`) and trust it strictly for Code Signing (`security add-trusted-cert -r trustRoot -p codeSign -k ~/Library/Keychains/login.keychain-db /tmp/pc-cert.pem && rm -f /tmp/pc-cert.pem`).
 
 ### Step 2: One-Time Local Install & Verification (Required When Migrating Signers)
 
 Because Sparkle validates code-signing continuity against the **currently installed** app bundle, run a one-time local reinstall with `"PathChanger Local Signing"` to migrate from any previous ad-hoc or `Apple Development` install:
 
 ```bash
-# Owner-only local install into /Applications (requires write permission on /Applications;
-# if /Applications is not writable, run `./build.sh "PathChanger Local Signing"` and launch
-# `dist/PathChanger.app` or copy it into `~/Applications`):
+# Owner-only local install into /Applications (requires write permission on /Applications):
 ./install.sh "PathChanger Local Signing"
+APP_PATH="/Applications/PathChanger.app"
 
-# Verify strict deep signature, zero personal metadata, persistent DR, and personal Sparkle feed:
-codesign --verify --deep --strict --verbose=2 /Applications/PathChanger.app
-codesign -dvv /Applications/PathChanger.app 2>&1 | grep -E 'Identifier=|Authority=|TeamIdentifier='
-codesign -d -r- /Applications/PathChanger.app
-defaults read /Applications/PathChanger.app/Contents/Info SUFeedURL
+# Fallback if /Applications is not writable:
+#   ./build.sh "PathChanger Local Signing"
+#   APP_PATH="dist/PathChanger.app"        # or copy to ~/Applications and set APP_PATH="$HOME/Applications/PathChanger.app"
+
+# Verify strict deep signature, zero personal metadata, persistent DR, and personal Sparkle feed
+# against the exact bundle selected above:
+codesign --verify --deep --strict --verbose=2 "$APP_PATH"
+codesign -dvv "$APP_PATH" 2>&1 | grep -E 'Identifier=|Authority=|TeamIdentifier='
+codesign -d -r- "$APP_PATH"
+defaults read "${APP_PATH}/Contents/Info" SUFeedURL
 ```
 
 Expected verification output:
@@ -108,7 +126,7 @@ Note: `build-app-bundle.sh` automatically classifies verified self-signed Code S
 
 ## Personal In-App Sparkle Updates (Isolated Prerelease Channel)
 
-Once `/Applications/PathChanger.app` is installed with **`"PathChanger Local Signing"`** (Step 2 above), you can check for and install subsequent personal updates directly from **PathChanger → Check for Updates…** or **Settings → About → Updates** without rebuilding manually each time.
+Once your installed `PathChanger.app` (`"$APP_PATH"` from Step 2 — `/Applications/PathChanger.app`, `~/Applications/PathChanger.app`, or `dist/PathChanger.app`) is signed with **`"PathChanger Local Signing"`**, you can check for and install subsequent personal updates directly from **PathChanger → Check for Updates…** or **Settings → About → Updates** without rebuilding manually each time.
 
 How channel isolation and privacy protection work (PR #56 `8111b15` + PR #57 `00a0876` + PR #59 `7b65b9d`):
 
@@ -138,11 +156,11 @@ Owner-only workflow to publish a personal update (coding agents never run `scrip
    # Subsequent personal releases:
    ./scripts/publish-personal-update.sh
    ```
-4. In `/Applications/PathChanger.app`, open **PathChanger → Check for Updates…** (or **Settings → About → Updates**) to download, Ed25519-verify, and install the update in place while preserving your `"PathChanger Local Signing"` bundle identity and macOS privacy grants.
+4. In your installed `PathChanger.app` (`"$APP_PATH"` from Step 2 — `/Applications/PathChanger.app` or `~/Applications/PathChanger.app`), open **PathChanger → Check for Updates…** (or **Settings → About → Updates**) to download, Ed25519-verify, and install the update in place while preserving your `"PathChanger Local Signing"` bundle identity and macOS privacy grants.
 
 ---
 
-## Free Local Signing (Apple Development, Local-Only)
+## Free Local Signing (Apple Development / Personal Team)
 
 If you prefer not to create a self-signed certificate and only want to build and run PathChanger locally on **your own Mac** (without publishing personal Sparkle prereleases to GitHub), you can still sign local builds with a free Apple ID (`Apple Development` Personal Team certificate). Note that `Apple Development` certificates embed your personal name and Apple ID email inside `codesign -dvv`, expire periodically, and are **intentionally rejected** by `scripts/publish-personal-update.sh` to keep personal metadata out of public GitHub Releases.
 
