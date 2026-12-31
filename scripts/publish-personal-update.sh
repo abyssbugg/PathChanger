@@ -1,39 +1,43 @@
 #!/bin/bash
-# Owner-only local Sparkle update publisher for Free Local Signing (Apple Development).
+# Owner-only local Sparkle update publisher for anonymous self-signed local builds.
 #
 # PURPOSE:
 #   Publishes a Sparkle-signed DMG + appcast.xml to an isolated GitHub PRERELEASE
-#   channel so the owner's Mac (running PathChanger signed with the SAME Apple
-#   Development certificate) can update in-place via "Check for Updates…" without
-#   manual rebuilds — and WITHOUT ever exposing un-notarized builds to public users
-#   on the production /releases/latest/download/appcast.xml feed.
+#   channel so the owner's Mac (running PathChanger signed with the SAME anonymous
+#   local self-signed Code Signing certificate) can update in-place via "Check for
+#   Updates…" without manual rebuilds, without leaking personal Apple ID/email
+#   metadata in public GitHub Release binaries, and WITHOUT ever exposing un-notarized
+#   builds to public users on the production /releases/latest/download/appcast.xml feed.
 #
 # ISOLATED CHANNEL DESIGN:
-#   * build-app-bundle.sh automatically sets SUFeedURL on non-production
-#     "Apple Development:*" bundles to:
+#   * build-app-bundle.sh automatically sets SUFeedURL on non-production local
+#     self-signed (and Apple Development) bundles to:
 #       https://github.com/abyssbugg/PathChanger/releases/download/personal-feed/appcast.xml
 #   * Production builds (REQUIRE_PRODUCTION_SIGNING=1 / Developer ID Application)
 #     keep Resources/Info.plist untouched (/releases/latest/download/appcast.xml).
-#   * This script publishes immutable versioned assets to tag v<VERSION>-personal.<BUILD>
-#     marked --prerelease (never /releases/latest), and updates the dedicated --prerelease
-#     "personal-feed" release with appcast.xml pointing to that versioned DMG.
+#   * This script requires an anonymous self-signed Code Signing certificate (default
+#     CN: "PathChanger Local Signing", created via ./scripts/setup-local-signing-cert.sh),
+#     refuses Apple Development / Developer ID / email-bearing certificates so personal
+#     metadata cannot leak into public prerelease assets, publishes immutable versioned
+#     assets to tag v<VERSION>-personal.<BUILD> marked --prerelease (never /releases/latest),
+#     and updates the dedicated --prerelease "personal-feed" release with appcast.xml.
 #   * .github/workflows/release.yml skips prereleases, -personal tags, and personal-feed;
 #     check_sparkle_build.py separates --channel production and --channel personal sequences.
 #
 # BOUNDARIES (fail-closed):
-#   * NOT for public distribution: Apple Development builds are un-notarized and fail
+#   * NOT for public distribution: self-signed builds are un-notarized and fail
 #     Gatekeeper on other Macs.
 #   * Refuses to run if REQUIRE_PRODUCTION_SIGNING is set to anything other than 0/empty.
 #   * Agent-prohibited (CLAUDE.md §10): coding agents never execute this script.
 #
 # USAGE:
 #   ./scripts/publish-personal-update.sh --dry-run [--first-release]
-#   ./scripts/publish-personal-update.sh [--first-release] [--identity "Apple Development: ..."]
+#   ./scripts/publish-personal-update.sh [--first-release] [--identity "PathChanger Local Signing"]
 #
 # OPTIONS:
 #   --dry-run                Build, sign, verify CryptoKit Ed25519 + appcast, stop before gh release.
 #   --first-release          Pass --allow-first-release to check_sparkle_build.py (first personal release).
-#   --identity NAME          Explicit "Apple Development: ..." identity (auto-detected if unique).
+#   --identity NAME          Explicit anonymous self-signed Code Signing CN (default: "PathChanger Local Signing").
 #   --tag vX.Y.Z-personal.B  Explicit personal tag (must match Info.plist version and build).
 #   --ed-key-file PATH       Optional Sparkle private key file (default: login Keychain Ed25519 key).
 #   --notes-file PATH        Optional extra release notes appended below the personal-build banner.
@@ -50,16 +54,17 @@ YELLOW='\033[1;33m'
 NC='\033[0m'
 
 REPO="abyssbugg/PathChanger"
+DEFAULT_IDENTITY="PathChanger Local Signing"
 PERSONAL_FEED_TAG="personal-feed"
 PERSONAL_FEED_URL="https://github.com/${REPO}/releases/download/${PERSONAL_FEED_TAG}/appcast.xml"
 SPARKLE_VERSION="2.10.1"
 SPARKLE_SHA256="1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27"
 
 usage() {
-    sed -n '2,43p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,47p' "$0" | sed 's/^# \{0,1\}//'
 }
 
-# Refuse any non-empty, non-0 REQUIRE_PRODUCTION_SIGNING: personal Apple Development
+# Refuse any non-empty, non-0 REQUIRE_PRODUCTION_SIGNING: personal self-signed
 # updates can never masquerade as notarized Developer ID releases.
 if [ -n "${REQUIRE_PRODUCTION_SIGNING:-}" ] && [ "${REQUIRE_PRODUCTION_SIGNING}" != "0" ]; then
     echo -e "${RED}ERROR: REQUIRE_PRODUCTION_SIGNING=${REQUIRE_PRODUCTION_SIGNING} is forbidden for publish-personal-update.sh.${NC}" >&2
@@ -139,80 +144,131 @@ done
 
 resolve_personal_signing_identity() {
     local requested="$1"
-    local find_out
-    find_out="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+    local target="${requested:-$DEFAULT_IDENTITY}"
 
-    if [ -n "$requested" ]; then
-        case "$requested" in
-            *$'\n'*|*$'\r'*)
-                echo -e "${RED}ERROR: signing identity must not contain newlines.${NC}" >&2
-                return 1
-                ;;
-        esac
-        case "$requested" in
-            "Apple Development:"*)
-                local suffix="${requested#Apple Development:}"
-                suffix="${suffix#"${suffix%%[![:space:]]*}"}"
-                if [ -z "$suffix" ]; then
-                    echo -e "${RED}ERROR: --identity must name a full Apple Development: certificate.${NC}" >&2
-                    return 1
-                fi
-                ;;
-            *)
-                echo -e "${RED}ERROR: personal updates require an \"Apple Development:\" identity (got '$requested').${NC}" >&2
-                return 1
-                ;;
-        esac
-
-        local match_count
-        match_count="$(TARGET="$requested" awk '
-            BEGIN { target = ENVIRON["TARGET"] }
-            $1 ~ /^[0-9]+\)$/ {
-                line = $0
-                if (match(line, /".*"[[:space:]]*$/)) {
-                    cn = substr(line, RSTART + 1, RLENGTH - 1)
-                    sub(/"[[:space:]]*$/, "", cn)
-                    if (cn == target) {
-                        count++
-                    }
-                }
-            }
-            END { print count + 0 }
-        ' <<< "$find_out")"
-        if [ "$match_count" -ne 1 ]; then
-            echo -e "${RED}ERROR: could not find a unique valid keychain identity matching '$requested' (found $match_count).${NC}" >&2
+    case "$target" in
+        *$'\n'*|*$'\r'*)
+            echo -e "${RED}ERROR: signing identity must not contain newlines.${NC}" >&2
             return 1
-        fi
-        printf '%s\n' "$requested"
-        return 0
+            ;;
+        "-")
+            echo -e "${RED}ERROR: ad-hoc '-' is forbidden; personal updates require a reusable anonymous self-signed Code Signing certificate.${NC}" >&2
+            return 1
+            ;;
+    esac
+    local target_lower
+    target_lower="$(printf '%s' "$target" | tr '[:upper:]' '[:lower:]')"
+    case "$target_lower" in
+        "apple development"*|"apple distribution"*|"developer id"*|"mac developer"*|"3rd party mac developer"*|"iphone "*)
+            echo -e "${RED}ERROR: personal updates require an anonymous self-signed Code Signing certificate, not Apple-issued '${target}' (which embeds Apple ID / personal metadata).${NC}" >&2
+            echo -e "${RED}       Create one with: ./scripts/setup-local-signing-cert.sh${NC}" >&2
+            return 1
+            ;;
+        *"@"*)
+            echo -e "${RED}ERROR: signing identity must not contain an email address ('@'); refusing to publish personal metadata.${NC}" >&2
+            return 1
+            ;;
+    esac
+    if [ -z "${target//[[:space:]]/}" ]; then
+        echo -e "${RED}ERROR: signing identity must not be blank.${NC}" >&2
+        return 1
     fi
 
-    local matches
-    matches="$(awk '
+    local find_out
+    find_out="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+    local matched_shas
+    matched_shas="$(TARGET="$target" awk '
+        BEGIN { target = ENVIRON["TARGET"] }
         $1 ~ /^[0-9]+\)$/ {
+            sha = toupper($2)
             line = $0
-            if (match(line, /".*"[[:space:]]*$/)) {
-                cn = substr(line, RSTART + 1, RLENGTH - 1)
-                sub(/"[[:space:]]*$/, "", cn)
-                if (index(cn, "Apple Development:") == 1) {
-                    print cn
+            if (match(line, /"[^"]*"/)) {
+                cn = substr(line, RSTART + 1, RLENGTH - 2)
+                if (cn == target) {
+                    print sha
                 }
             }
         }
     ' <<< "$find_out")"
-    local count
-    count="$(awk 'NF { c++ } END { print c + 0 }' <<< "$matches")"
-    if [ "$count" -eq 0 ]; then
-        echo -e "${RED}ERROR: No valid Apple Development certificate found in login keychain.${NC}" >&2
-        echo -e "${RED}       Create one in Xcode -> Settings -> Accounts -> Manage Certificates.${NC}" >&2
+    local match_count
+    match_count="$(awk 'NF { c++ } END { print c + 0 }' <<< "$matched_shas")"
+    if [ "$match_count" -ne 1 ]; then
+        echo -e "${RED}ERROR: could not find a unique valid keychain identity matching '${target}' (found ${match_count}).${NC}" >&2
+        if [ -z "$requested" ] && [ "$match_count" -eq 0 ]; then
+            echo -e "${RED}       Create '${DEFAULT_IDENTITY}' with: ./scripts/setup-local-signing-cert.sh${NC}" >&2
+        fi
         return 1
     fi
-    if [ "$count" -gt 1 ]; then
-        echo -e "${RED}ERROR: Found multiple Apple Development certificates; pass --identity explicitly:${NC}" >&2
-        printf '%s\n' "$matches" >&2
+
+    local target_sha certs_out cert_pem
+    target_sha="$(awk 'NF { print; exit }' <<< "$matched_shas")"
+    certs_out="$(security find-certificate -a -Z -p 2>/dev/null || true)"
+    cert_pem="$(TARGET_SHA="$target_sha" awk '
+        BEGIN { want = toupper(ENVIRON["TARGET_SHA"]); hit = 0; printing = 0; found = 0 }
+        found { next }
+        /^SHA-1 hash:/ {
+            h = $0
+            sub(/^SHA-1 hash:[[:space:]]*/, "", h)
+            gsub(/[[:space:]]/, "", h)
+            hit = (toupper(h) == want)
+            printing = 0
+            next
+        }
+        hit && /^-----BEGIN CERTIFICATE-----$/ { printing = 1 }
+        printing { print }
+        printing && /^-----END CERTIFICATE-----$/ { printing = 0; hit = 0; found = 1 }
+    ' <<< "$certs_out")"
+    if [ -z "$cert_pem" ]; then
+        echo -e "${RED}ERROR: could not inspect X.509 certificate for '${target}' (${target_sha}).${NC}" >&2
         return 1
     fi
-    printf '%s\n' "$matches"
+
+    local cert_subj cert_iss subj_dn iss_dn cert_email cert_exts
+    cert_subj="$(/usr/bin/openssl x509 -noout -subject -nameopt RFC2253 <<< "$cert_pem" 2>/dev/null || true)"
+    cert_iss="$(/usr/bin/openssl x509 -noout -issuer -nameopt RFC2253 <<< "$cert_pem" 2>/dev/null || true)"
+    subj_dn="${cert_subj#*=}"
+    subj_dn="${subj_dn#"${subj_dn%%[![:space:]]*}"}"
+    iss_dn="${cert_iss#*=}"
+    iss_dn="${iss_dn#"${iss_dn%%[![:space:]]*}"}"
+    cert_email="$(/usr/bin/openssl x509 -noout -email <<< "$cert_pem" 2>/dev/null || true)"
+    cert_exts="$(/usr/bin/openssl x509 -noout -text \
+        -certopt no_header,no_version,no_serial,no_signame,no_validity,no_subject,no_issuer,no_pubkey,no_sigdump,no_aux \
+        <<< "$cert_pem" 2>/dev/null || true)"
+
+    if [ -z "$subj_dn" ] || [ "$subj_dn" != "$iss_dn" ]; then
+        echo -e "${RED}ERROR: certificate '${target}' is not self-signed (subject != issuer).${NC}" >&2
+        return 1
+    fi
+    if [ -n "$cert_email" ] || printf '%s\n%s\n' "$subj_dn" "$cert_exts" | grep -iE '(@|emailAddress|Apple Development|Apple Distribution|Developer ID|3rd Party Mac Developer|Apple Worldwide Developer Relations|Apple Inc\.|Subject Alternative Name)' >/dev/null; then
+        echo -e "${RED}ERROR: certificate '${target}' contains email, SAN, or Apple-issued metadata; refusing to publish personal data.${NC}" >&2
+        return 1
+    fi
+    if [ "$subj_dn" != "CN=${target}" ]; then
+        echo -e "${RED}ERROR: certificate '${target}' has unexpected Subject DN attributes ('${subj_dn}'); expected strictly 'CN=${target}' with no personal O/OU/L/ST/C/email fields.${NC}" >&2
+        return 1
+    fi
+    if ! awk '
+        BEGIN { in_eku = 0; ok = 0 }
+        /^[[:space:]]*X509v3 / {
+            in_eku = (index($0, "X509v3 Extended Key Usage:") > 0)
+            next
+        }
+        in_eku {
+            n = split($0, parts, ",")
+            for (i = 1; i <= n; i++) {
+                v = parts[i]
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
+                if (v == "Code Signing" || v == "1.3.6.1.5.5.7.3.3") { ok = 1 }
+            }
+            in_eku = 0
+        }
+        END { exit(ok ? 0 : 1) }
+    ' <<< "$cert_exts"; then
+        echo -e "${RED}ERROR: certificate '${target}' lacks X509v3 Extended Key Usage Code Signing.${NC}" >&2
+        return 1
+    fi
+
+    printf '%s\t%s\n' "$target" "$target_sha"
 }
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -298,8 +354,10 @@ fi
 # Always use the default keychain search list consistently for both lookup and signing.
 unset SIGNING_KEYCHAIN_PATH
 
-IDENTITY="$(resolve_personal_signing_identity "$EXPLICIT_IDENTITY")"
-echo -e "${GREEN}✓ Personal signing identity: ${IDENTITY}${NC}"
+RESOLVED_IDENTITY_PAIR="$(resolve_personal_signing_identity "$EXPLICIT_IDENTITY")"
+IDENTITY="${RESOLVED_IDENTITY_PAIR%%$'\t'*}"
+IDENTITY_SHA="${RESOLVED_IDENTITY_PAIR#*$'\t'}"
+echo -e "${GREEN}✓ Personal signing identity: ${IDENTITY} (${IDENTITY_SHA})${NC}"
 
 WORK_DIR=""
 cleanup() {
@@ -459,7 +517,7 @@ fi
 update_personal_feed() {
     local appcast_file="$1"
     local feed_notes="${WORK_DIR}/personal-feed-notes.md"
-    printf 'Isolated Sparkle appcast feed for owner personal Apple Development builds (un-notarized prerelease channel). Latest personal build: %s (%s, build %s).\n' "$TAG" "$VERSION" "$BUILD" > "$feed_notes"
+    printf 'Isolated Sparkle appcast feed for owner personal self-signed builds (un-notarized prerelease channel; zero personal Apple ID/email metadata). Latest personal build: %s (%s, build %s).\n' "$TAG" "$VERSION" "$BUILD" > "$feed_notes"
 
     if FEED_JSON="$(gh release view "$PERSONAL_FEED_TAG" --repo "$REPO" --json isPrerelease 2>/dev/null)"; then
         FEED_IS_PRE="$(printf '%s' "$FEED_JSON" | python3 -c 'import json,sys; print("1" if json.load(sys.stdin).get("isPrerelease") else "0")')"
@@ -496,7 +554,7 @@ fi
 echo -e "${BLUE}Step 3: Building and signing personal arm64 app bundle...${NC}"
 APP_BUILD_ROOT="${WORK_DIR}/app-build"
 env -u SIGNING_KEYCHAIN_PATH BUILD_CONFIGURATION=release APP_BUNDLE_BUILD_ROOT="$APP_BUILD_ROOT" \
-    ./build-app-bundle.sh "$IDENTITY"
+    ./build-app-bundle.sh "$IDENTITY_SHA"
 
 APP="${APP_BUILD_ROOT}/PathChanger.app"
 SPARKLE="${APP}/Contents/Frameworks/Sparkle.framework"
@@ -529,22 +587,42 @@ printf '%s\n' "$OTOOL_OUT" | grep -F "@rpath/Sparkle.framework" >/dev/null || {
 codesign --verify --deep --strict --verbose=2 "$APP"
 codesign --verify --deep --strict --verbose=2 "$SPARKLE"
 CODESIGN_INFO="$(codesign -dv --verbose=4 "$APP" 2>&1)"
-printf '%s\n' "$CODESIGN_INFO" | grep -E '^CodeDirectory .*runtime' >/dev/null || {
-    echo -e "${RED}ERROR: hardened runtime flag missing on signed app.${NC}" >&2
+SPARKLE_CODESIGN_INFO="$(codesign -dv --verbose=4 "$SPARKLE" 2>&1)"
+CODESIGN_NO_EXEC="$(printf '%s\n' "$CODESIGN_INFO" | grep -v '^Executable=')"
+printf '%s\n' "$CODESIGN_INFO" | grep -Fx 'Identifier=com.pathchanger.app' >/dev/null || {
+    echo -e "${RED}ERROR: signed app Identifier is not com.pathchanger.app.${NC}" >&2
     exit 1
 }
-printf '%s\n' "$CODESIGN_INFO" | grep -F 'Authority=Apple Development:' >/dev/null || {
-    echo -e "${RED}ERROR: signed app Authority is not Apple Development.${NC}" >&2
+printf '%s\n' "$CODESIGN_INFO" | grep -Fx "Authority=${IDENTITY}" >/dev/null || {
+    echo -e "${RED}ERROR: signed app Authority does not match '${IDENTITY}'.${NC}" >&2
     exit 1
 }
-printf '%s\n' "$CODESIGN_INFO" | grep -E '^TeamIdentifier=[A-Z0-9]{10}$' >/dev/null || {
-    echo -e "${RED}ERROR: signed app lacks a valid 10-character TeamIdentifier.${NC}" >&2
+APP_AUTH_COUNT="$(printf '%s\n' "$CODESIGN_INFO" | grep -c '^Authority=' || true)"
+[ "$APP_AUTH_COUNT" -eq 1 ] || {
+    echo -e "${RED}ERROR: expected exactly 1 Authority on self-signed app, found ${APP_AUTH_COUNT}.${NC}" >&2
     exit 1
 }
-if printf '%s\n' "$CODESIGN_INFO" | grep -F 'TeamIdentifier=not set' >/dev/null; then
-    echo -e "${RED}ERROR: signed app has TeamIdentifier=not set.${NC}" >&2
+printf '%s\n' "$SPARKLE_CODESIGN_INFO" | grep -Fx "Authority=${IDENTITY}" >/dev/null || {
+    echo -e "${RED}ERROR: embedded Sparkle.framework Authority does not match '${IDENTITY}'.${NC}" >&2
+    exit 1
+}
+if printf '%s\n' "$CODESIGN_INFO" | grep -E '^CodeDirectory .*flags=.*runtime' >/dev/null; then
+    echo -e "${RED}ERROR: unexpected Hardened Runtime flag on self-signed app (breaks Sparkle.framework library validation when TeamIdentifier is unset).${NC}" >&2
     exit 1
 fi
+if printf '%s\n' "$CODESIGN_NO_EXEC" | grep -iE '(^Signature=adhoc$|@|Apple Development|Apple Distribution|Developer ID|3rd Party Mac Developer)' >/dev/null; then
+    echo -e "${RED}ERROR: signed app metadata contains ad-hoc signature, email, or Apple-issued identity.${NC}" >&2
+    exit 1
+fi
+DR_INFO="$(codesign -d -r- "$APP" 2>&1)"
+if printf '%s\n' "$DR_INFO" | grep -iE 'cdhash' >/dev/null; then
+    echo -e "${RED}ERROR: Designated Requirement uses per-binary cdhash instead of persistent certificate hash (DR: ${DR_INFO}).${NC}" >&2
+    exit 1
+fi
+printf '%s\n' "$DR_INFO" | grep -iE "^designated => identifier \"com\\.pathchanger\\.app\" and certificate (leaf|root) = H\"${IDENTITY_SHA}\"$" >/dev/null || {
+    echo -e "${RED}ERROR: Designated Requirement is not pinned to resolved certificate hash ${IDENTITY_SHA} (DR: ${DR_INFO}).${NC}" >&2
+    exit 1
+}
 
 for lang in en ja; do
     TABLE="${APP}/Contents/Resources/${lang}.lproj/Localizable.strings"
@@ -558,8 +636,11 @@ resolve_setting_title() {
 test "$(resolve_setting_title en)" = "Settings" || { echo -e "${RED}ERROR: en settings.title mismatch${NC}" >&2; exit 1; }
 test "$(resolve_setting_title ja)" = "設定" || { echo -e "${RED}ERROR: ja settings.title mismatch${NC}" >&2; exit 1; }
 
+# Reject extended attributes that corrupt bundles or trigger quarantine/cloud-stub failures.
+# macOS 15+/26+/27+ kernel stamps com.apple.provenance on files written by local shells/codesign
+# and xattr -cr cannot remove it; it is harmless and does not affect codesign validity.
 APP_XATTRS="$(xattr -lr "$APP")"
-if printf '%s\n' "$APP_XATTRS" | grep -E 'com\.apple\.(FinderInfo|ResourceFork|provenance|fileprovider\.fpfs#P)'; then
+if printf '%s\n' "$APP_XATTRS" | grep -E 'com\.apple\.(FinderInfo|ResourceFork|quarantine|fileprovider\.fpfs#P)'; then
     echo -e "${RED}ERROR: forbidden extended attributes remain in app bundle.${NC}" >&2
     exit 1
 fi
@@ -576,7 +657,7 @@ test -s "$DMG_PATH"
 xattr -c "$DMG_PATH"
 hdiutil verify "$DMG_PATH"
 DMG_XATTRS="$(xattr -l "$DMG_PATH")"
-if printf '%s\n' "$DMG_XATTRS" | grep -E 'com\.apple\.(FinderInfo|ResourceFork|provenance|fileprovider\.fpfs#P)'; then
+if printf '%s\n' "$DMG_XATTRS" | grep -E 'com\.apple\.(FinderInfo|ResourceFork|quarantine|fileprovider\.fpfs#P)'; then
     echo -e "${RED}ERROR: forbidden extended attributes remain on DMG.${NC}" >&2
     exit 1
 fi
@@ -632,7 +713,7 @@ print("Sparkle Ed25519 signature verified against bundled SUPublicEDKey")
 
 echo -e "${BLUE}Step 7: Generating Sparkle appcast.xml...${NC}"
 APPCAST_PATH="${WORK_DIR}/appcast.xml"
-BANNER="Personal prerelease update (${VERSION}, build ${BUILD}) signed with Apple Development for the owner's Mac. This build is un-notarized (not Developer ID notarized for public Gatekeeper distribution) and is published only to the isolated personal-feed channel."
+BANNER="Personal prerelease update (${VERSION}, build ${BUILD}) signed with local self-signed Code Signing certificate '${IDENTITY}' (zero personal Apple ID/email metadata) for the owner's Mac. This build is un-notarized (not Developer ID notarized for public Gatekeeper distribution) and is published only to the isolated personal-feed channel."
 EXTRA_NOTES=""
 if [ -n "$NOTES_FILE" ]; then
     test -f "$NOTES_FILE" && test -r "$NOTES_FILE"

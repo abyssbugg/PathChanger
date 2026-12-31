@@ -34,6 +34,13 @@ ENTITLEMENTS_FILE="Resources/PathChanger.entitlements"
 BUILD_CONFIGURATION="${BUILD_CONFIGURATION:-release}"
 APP_BUNDLE_BUILD_ROOT="${APP_BUNDLE_BUILD_ROOT:-build}"
 REQUIRE_PRODUCTION_SIGNING="${REQUIRE_PRODUCTION_SIGNING:-0}"
+case "$REQUIRE_PRODUCTION_SIGNING" in
+    0|1) ;;
+    *)
+        echo -e "${RED}ERROR: REQUIRE_PRODUCTION_SIGNING must be 0 or 1 (got '$REQUIRE_PRODUCTION_SIGNING')${NC}" >&2
+        exit 1
+        ;;
+esac
 case "$APP_BUNDLE_BUILD_ROOT" in
     ""|"/")
         echo "ERROR: APP_BUNDLE_BUILD_ROOT must be a non-root output directory" >&2
@@ -151,8 +158,123 @@ validate_production_signing_identity() {
     return 1
 }
 
+is_local_self_signed_identity() {
+    local identity="$1"
+    [ -n "$identity" ] && [ "$identity" != "-" ] || return 1
+    case "$identity" in
+        *$'\n'*|*$'\r'*)
+            return 1
+            ;;
+    esac
+    local ident_lower
+    ident_lower="$(printf '%s' "$identity" | tr '[:upper:]' '[:lower:]')"
+    case "$ident_lower" in
+        "apple development"*|"apple distribution"*|"developer id"*|"mac developer"*|"3rd party mac developer"*|"iphone "*)
+            return 1
+            ;;
+    esac
+
+    local find_cmd=(security find-identity -v -p codesigning)
+    local cert_cmd=(security find-certificate -a -Z -p)
+    if [ -n "${SIGNING_KEYCHAIN_PATH:-}" ]; then
+        find_cmd+=("$SIGNING_KEYCHAIN_PATH")
+        cert_cmd+=("$SIGNING_KEYCHAIN_PATH")
+    fi
+
+    local find_out
+    find_out="$("${find_cmd[@]}" 2>/dev/null || true)"
+    local matched_rows
+    matched_rows="$(TARGET="$identity" awk '
+        BEGIN {
+            target = ENVIRON["TARGET"]
+            target_up = toupper(target)
+            is_sha = (target ~ /^[0-9A-Fa-f]{40}$/)
+        }
+        $1 ~ /^[0-9]+\)$/ {
+            sha = toupper($2)
+            line = $0
+            if (match(line, /"[^"]*"/)) {
+                cn = substr(line, RSTART + 1, RLENGTH - 2)
+                if ((is_sha && sha == target_up) || (!is_sha && cn == target)) {
+                    print sha "\t" cn
+                }
+            }
+        }
+    ' <<< "$find_out")"
+    local match_count
+    match_count="$(awk 'NF { c++ } END { print c + 0 }' <<< "$matched_rows")"
+    [ "$match_count" -eq 1 ] || return 1
+
+    local target_sha resolved_cn resolved_cn_lower
+    target_sha="$(awk -F'\t' 'NF { print $1; exit }' <<< "$matched_rows")"
+    resolved_cn="$(awk -F'\t' 'NF { print $2; exit }' <<< "$matched_rows")"
+    resolved_cn_lower="$(printf '%s' "$resolved_cn" | tr '[:upper:]' '[:lower:]')"
+    case "$resolved_cn_lower" in
+        "apple development"*|"apple distribution"*|"developer id"*|"mac developer"*|"3rd party mac developer"*|"iphone "*)
+            return 1
+            ;;
+    esac
+
+    local certs_out pem
+    certs_out="$("${cert_cmd[@]}" 2>/dev/null || true)"
+    pem="$(TARGET_SHA="$target_sha" awk '
+        BEGIN { want = toupper(ENVIRON["TARGET_SHA"]); hit = 0; printing = 0; found = 0 }
+        found { next }
+        /^SHA-1 hash:/ {
+            h = $0
+            sub(/^SHA-1 hash:[[:space:]]*/, "", h)
+            gsub(/[[:space:]]/, "", h)
+            hit = (toupper(h) == want)
+            printing = 0
+            next
+        }
+        hit && /^-----BEGIN CERTIFICATE-----$/ { printing = 1 }
+        printing { print }
+        printing && /^-----END CERTIFICATE-----$/ { printing = 0; hit = 0; found = 1 }
+    ' <<< "$certs_out")"
+    [ -n "$pem" ] || return 1
+
+    local subj iss subj_dn iss_dn cert_exts
+    subj="$(/usr/bin/openssl x509 -noout -subject -nameopt RFC2253 <<< "$pem" 2>/dev/null || true)"
+    iss="$(/usr/bin/openssl x509 -noout -issuer -nameopt RFC2253 <<< "$pem" 2>/dev/null || true)"
+    subj_dn="${subj#*=}"
+    subj_dn="${subj_dn#"${subj_dn%%[![:space:]]*}"}"
+    iss_dn="${iss#*=}"
+    iss_dn="${iss_dn#"${iss_dn%%[![:space:]]*}"}"
+    [ -n "$subj_dn" ] && [ "$subj_dn" = "$iss_dn" ] || return 1
+
+    cert_exts="$(/usr/bin/openssl x509 -noout -text \
+        -certopt no_header,no_version,no_serial,no_signame,no_validity,no_subject,no_issuer,no_pubkey,no_sigdump,no_aux \
+        <<< "$pem" 2>/dev/null || true)"
+    awk '
+        BEGIN { in_eku = 0; ok = 0 }
+        /^[[:space:]]*X509v3 / {
+            in_eku = (index($0, "X509v3 Extended Key Usage:") > 0)
+            next
+        }
+        in_eku {
+            n = split($0, parts, ",")
+            for (i = 1; i <= n; i++) {
+                v = parts[i]
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
+                if (v == "Code Signing" || v == "1.3.6.1.5.5.7.3.3") { ok = 1 }
+            }
+            in_eku = 0
+        }
+        END { exit(ok ? 0 : 1) }
+    ' <<< "$cert_exts" || return 1
+
+    LOCAL_SELF_SIGNED_SHA="$target_sha"
+    return 0
+}
+
 if [ "$REQUIRE_PRODUCTION_SIGNING" = "1" ]; then
     validate_production_signing_identity "$SIGNING_IDENTITY" || exit 1
+fi
+LOCAL_SELF_SIGNED=0
+LOCAL_SELF_SIGNED_SHA=""
+if [ "$REQUIRE_PRODUCTION_SIGNING" != "1" ] && [ "$SIGNING_IDENTITY" != "-" ] && is_local_self_signed_identity "$SIGNING_IDENTITY"; then
+    LOCAL_SELF_SIGNED=1
 fi
 
 echo -e "${BLUE}============================================${NC}"
@@ -235,19 +357,27 @@ fi
 # Step 4: Copy Info.plist
 echo -e "${BLUE}Step 4: Copying Info.plist...${NC}"
 cp "Resources/Info.plist" "$CONTENTS_DIR/Info.plist"
-# Free Local Signing (Apple Development) builds use the isolated prerelease personal-feed
-# appcast so personal updates never mix with the production /releases/latest/download/appcast.xml
-# feed. Production builds (REQUIRE_PRODUCTION_SIGNING=1 / Developer ID Application) keep
-# Resources/Info.plist untouched.
+# Local personal builds (anonymous self-signed or free Apple Development) use the isolated
+# prerelease personal-feed appcast so personal updates never mix with the production
+# /releases/latest/download/appcast.xml feed. Production builds (REQUIRE_PRODUCTION_SIGNING=1
+# / Developer ID Application) keep Resources/Info.plist untouched.
 if [ "$REQUIRE_PRODUCTION_SIGNING" != "1" ]; then
-    case "$SIGNING_IDENTITY" in
-        "Apple Development:"*)
-            /usr/libexec/PlistBuddy -c \
-                "Set :SUFeedURL https://github.com/abyssbugg/PathChanger/releases/download/personal-feed/appcast.xml" \
-                "$CONTENTS_DIR/Info.plist"
-            echo -e "${GREEN}✓ Personal Apple Development build pointed at isolated personal-feed appcast${NC}"
-            ;;
-    esac
+    USE_PERSONAL_FEED=0
+    if [ "$LOCAL_SELF_SIGNED" = "1" ]; then
+        USE_PERSONAL_FEED=1
+    else
+        case "$SIGNING_IDENTITY" in
+            "Apple Development:"*)
+                USE_PERSONAL_FEED=1
+                ;;
+        esac
+    fi
+    if [ "$USE_PERSONAL_FEED" = "1" ]; then
+        /usr/libexec/PlistBuddy -c \
+            "Set :SUFeedURL https://github.com/abyssbugg/PathChanger/releases/download/personal-feed/appcast.xml" \
+            "$CONTENTS_DIR/Info.plist"
+        echo -e "${GREEN}✓ Personal local build pointed at isolated personal-feed appcast${NC}"
+    fi
 fi
 echo -e "${GREEN}✓ Info.plist copied${NC}"
 
@@ -344,6 +474,29 @@ if [ -d "$FRAMEWORKS_DIR/Sparkle.framework" ]; then
             codesign --force --sign - "$SPARKLE_V/Updater.app"
         fi
         codesign --force --sign - "$FRAMEWORKS_DIR/Sparkle.framework"
+    elif [ "$REQUIRE_PRODUCTION_SIGNING" != "1" ] && [ "$LOCAL_SELF_SIGNED" = "1" ]; then
+        # Local anonymous self-signed builds sign inside-out by exact resolved SHA-1 with
+        # --timestamp=none and without --options runtime (self-signed certs have
+        # TeamIdentifier=not set, so Hardened Runtime library validation can block loading
+        # embedded Sparkle.framework; signing by SHA-1 avoids CN ambiguity/TOCTOU).
+        LOCAL_SELF_SIGNED_IDENTITY="${LOCAL_SELF_SIGNED_SHA:-$SIGNING_IDENTITY}"
+        SIGNING_KEYCHAIN_ARGS=()
+        if [ -n "${SIGNING_KEYCHAIN_PATH:-}" ]; then
+            SIGNING_KEYCHAIN_ARGS=(--keychain "$SIGNING_KEYCHAIN_PATH")
+        fi
+        if [ -d "$SPARKLE_V/XPCServices" ]; then
+            for xpc in "$SPARKLE_V/XPCServices"/*.xpc; do
+                [ -d "$xpc" ] || continue
+                codesign --force --timestamp=none ${SIGNING_KEYCHAIN_ARGS[@]+"${SIGNING_KEYCHAIN_ARGS[@]}"} --sign "$LOCAL_SELF_SIGNED_IDENTITY" "$xpc"
+            done
+        fi
+        if [ -f "$SPARKLE_V/Autoupdate" ]; then
+            codesign --force --timestamp=none ${SIGNING_KEYCHAIN_ARGS[@]+"${SIGNING_KEYCHAIN_ARGS[@]}"} --sign "$LOCAL_SELF_SIGNED_IDENTITY" "$SPARKLE_V/Autoupdate"
+        fi
+        if [ -d "$SPARKLE_V/Updater.app" ]; then
+            codesign --force --timestamp=none ${SIGNING_KEYCHAIN_ARGS[@]+"${SIGNING_KEYCHAIN_ARGS[@]}"} --sign "$LOCAL_SELF_SIGNED_IDENTITY" "$SPARKLE_V/Updater.app"
+        fi
+        codesign --force --timestamp=none ${SIGNING_KEYCHAIN_ARGS[@]+"${SIGNING_KEYCHAIN_ARGS[@]}"} --sign "$LOCAL_SELF_SIGNED_IDENTITY" "$FRAMEWORKS_DIR/Sparkle.framework"
     else
         SIGNING_KEYCHAIN_ARGS=()
         if [ -n "${SIGNING_KEYCHAIN_PATH:-}" ]; then
@@ -377,6 +530,19 @@ if [ -f "$ENTITLEMENTS_FILE" ]; then
             --entitlements "$ENTITLEMENTS_FILE" \
             "$APP_DIR"
         echo -e "${GREEN}✓ Code signed (ad-hoc with entitlements)${NC}"
+    elif [ "$REQUIRE_PRODUCTION_SIGNING" != "1" ] && [ "$LOCAL_SELF_SIGNED" = "1" ]; then
+        # Local anonymous self-signed build (inside-out by exact SHA-1, no --deep, no --options runtime)
+        LOCAL_SELF_SIGNED_IDENTITY="${LOCAL_SELF_SIGNED_SHA:-$SIGNING_IDENTITY}"
+        SIGNING_KEYCHAIN_ARGS=()
+        if [ -n "${SIGNING_KEYCHAIN_PATH:-}" ]; then
+            SIGNING_KEYCHAIN_ARGS=(--keychain "$SIGNING_KEYCHAIN_PATH")
+        fi
+        codesign --force --sign "$LOCAL_SELF_SIGNED_IDENTITY" \
+            ${SIGNING_KEYCHAIN_ARGS[@]+"${SIGNING_KEYCHAIN_ARGS[@]}"} \
+            --entitlements "$ENTITLEMENTS_FILE" \
+            --timestamp=none \
+            "$APP_DIR"
+        echo -e "${GREEN}✓ Code signed with local self-signed identity (inside-out, persistent cert DR)${NC}"
     else
         # Developer ID signing with entitlements and hardened runtime (inside-out, no --deep)
         SIGNING_KEYCHAIN_ARGS=()
@@ -412,7 +578,11 @@ echo -e "${GREEN}============================================${NC}"
 echo -e "${GREEN}✓ App bundle created successfully!${NC}"
 echo -e "${GREEN}============================================${NC}"
 echo ""
-echo -e "Location: ${BLUE}$(pwd)/$APP_DIR${NC}"
+case "$APP_DIR" in
+    /*) APP_DISPLAY_PATH="$APP_DIR" ;;
+    *) APP_DISPLAY_PATH="$(pwd)/$APP_DIR" ;;
+esac
+echo -e "Location: ${BLUE}$APP_DISPLAY_PATH${NC}"
 echo -e "Size:     ${BLUE}$(du -sh "$APP_DIR" | cut -f1)${NC}"
 echo -e "Signing:  ${BLUE}$SIGNING_IDENTITY${NC}"
 echo ""

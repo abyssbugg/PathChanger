@@ -6,23 +6,29 @@ Run: python3 scripts/test_publish_personal_update.py
 Verifies that the owner-only personal Sparkle update publisher:
   * Passes bash -n syntax check and enables set -euo pipefail.
   * Fails closed when REQUIRE_PRODUCTION_SIGNING is set to any non-0 value.
-  * Accepts only a single unambiguous Apple Development signing identity (rejecting
-    empty, bare prefix, ad-hoc "-", Developer ID, spoofed CN, newline/CR, missing,
-    or ambiguous identities) and passes targets safely via ENVIRON.
+  * Requires a single unambiguous anonymous self-signed Code Signing certificate
+    (default CN "PathChanger Local Signing", strictly CN-only with zero email/SAN/O/L/ST/C
+    and Code Signing X509v3 EKU; rejecting Apple Development, Developer ID, ad-hoc "-",
+    emails, personal DN attributes, spoofed CN text, CA-signed certs, newlines, missing,
+    or duplicate identities) and passes the exact resolved SHA-1 to build-app-bundle.sh.
   * Isolates personal updates into --prerelease tags (vX.Y.Z-personal.B + personal-feed)
     so public users on /releases/latest/download/appcast.xml never receive un-notarized
-    Apple Development builds, and release.yml skips prereleases and personal tags via
-    authoritative github.event.release.* payload fields.
+    personal builds, and release.yml skips prereleases and personal tags via authoritative
+    github.event.release.* payload fields.
   * Pins the same Sparkle version and SHA-256 as release.yml, enforces bounded curl
     timeouts, and verifies the checksum before extracting Sparkle tools.
-  * Captures codesign/xattr outputs fail-closed (no SIGPIPE grep -q on codesign -dv,
-    no inverted grep -vq, no fail-open `if xattr ... | grep`).
-  * Verifies arm64, @rpath/Sparkle.framework, bundled personal-feed SUFeedURL, hardened
-    runtime, Apple Development authority, 10-char TeamIdentifier, en/ja localization
+  * Captures codesign/xattr outputs fail-closed (no SIGPIPE grep -q, no inverted grep -vq,
+    no fail-open `if xattr ... | grep`) and rejects FinderInfo/ResourceFork/quarantine/fpfs#P
+    without false-failing on kernel-protected com.apple.provenance.
+  * Verifies arm64, @rpath/Sparkle.framework, bundled personal-feed SUFeedURL, single
+    self-signed Authority on both app and Sparkle.framework, absence of Hardened Runtime
+    flag and email/Apple-ID metadata (excluding Executable path), persistent leaf|root
+    cert-hash Designated Requirement pinned to IDENTITY_SHA (no cdhash), en/ja localization
     resolution, and CryptoKit Ed25519 signature verification against SUPublicEDKey.
-  * Checks full porcelain status (including untracked files), serializes via local lock,
-    verifies tag build suffix + local/remote tag commit match + pushed HEAD, publishes via
-    draft->verify->publish recovery, and exits 0 inside --dry-run before gh release.
+  * Checks full porcelain status (including untracked files), serializes via OS fcntl.flock
+    with inherited-FD ownership verification, verifies tag build suffix + local/remote tag
+    commit match + pushed HEAD, publishes via draft->verify->publish + FEED_ONLY_RECOVERY,
+    and exits 0 inside --dry-run before gh release.
 """
 
 from __future__ import annotations
@@ -152,18 +158,27 @@ def check_static_contract() -> None:
         "grep -vq" not in code
         and re.search(r"codesign\s+-dv[^\n]*\|\s*grep\s+-q", code) is None
         and "CODESIGN_INFO=" in code
-        and "Authority=Apple Development:" in code
-        and "^TeamIdentifier=[A-Z0-9]{10}$" in code
-        and "^CodeDirectory .*runtime" in code,
-        "captures codesign -dv fail-closed without SIGPIPE grep -q or inverted grep -vq",
+        and "SPARKLE_CODESIGN_INFO=" in code
+        and "CODESIGN_NO_EXEC=" in code
+        and "DR_INFO=" in code
+        and "Identifier=com.pathchanger.app" in code
+        and "Authority=${IDENTITY}" in code
+        and "APP_AUTH_COUNT=" in code
+        and "flags=.*runtime" in code
+        and "Signature=adhoc" in code
+        and "cdhash" in code
+        and r'certificate (leaf|root) = H\"${IDENTITY_SHA}\"' in code,
+        "verifies app & Sparkle Authority, single Authority, no Hardened Runtime, no cdhash, exact leaf|root IDENTITY_SHA DR, and zero email/Apple-ID leakage (excluding Executable path)",
     )
     report(
         re.search(r"(?m)^\s*if\s+xattr\b", code) is None
         and 'APP_XATTRS="$(xattr -lr "$APP")"' in code
         and 'DMG_XATTRS="$(xattr -l "$DMG_PATH")"' in code
         and 'xattr -lr "$APP" 2>/dev/null' not in code
-        and 'xattr -l "$DMG_PATH" 2>/dev/null' not in code,
-        "captures xattr output outside if statements (fail-closed, never swallowing errors)",
+        and 'xattr -l "$DMG_PATH" 2>/dev/null' not in code
+        and "com\\.apple\\.(FinderInfo|ResourceFork|quarantine|fileprovider\\.fpfs#P)" in code
+        and "provenance" not in code,
+        "captures xattr output fail-closed and rejects FinderInfo/ResourceFork/quarantine/fpfs#P without failing on kernel-protected com.apple.provenance",
     )
     report(
         '"$(git status --porcelain)"' in code and "--untracked-files=no" not in code,
@@ -312,7 +327,8 @@ def check_cli_and_identity_guards() -> None:
         f"rc={repo_res.returncode} stderr={repo_res.stderr.strip()!r}",
     )
 
-    # 4. Extract resolve_personal_signing_identity and test with a fake `security` CLI.
+    # 4. Extract resolve_personal_signing_identity and test with real /usr/bin/openssl certs
+    #    via a fake `security` CLI.
     raw = SCRIPT.read_text(encoding="utf-8")
     fn_match = re.search(
         r"(?ms)^resolve_personal_signing_identity\(\)\s*\{.*?^\}",
@@ -326,10 +342,86 @@ def check_cli_and_identity_guards() -> None:
         tmp_path = Path(tmp)
         fake_bin = tmp_path / "bin"
         fake_bin.mkdir()
+
+        def make_self_signed(name: str, cn: str, extra_dn: str = "", include_eku: bool = True, san: str = "") -> tuple[Path, str]:
+            cfg = tmp_path / f"{name}.cnf"
+            eku_line = "extendedKeyUsage=critical,codeSigning\n" if include_eku else ""
+            san_line = f"subjectAltName={san}\n" if san else ""
+            cfg.write_text(
+                "[req]\ndistinguished_name=dn\nx509_extensions=ext\nprompt=no\n"
+                f"[dn]\nCN={cn}\n{extra_dn}\n"
+                f"[ext]\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n{eku_line}{san_line}",
+                encoding="utf-8",
+            )
+            pem = tmp_path / f"{name}.pem"
+            subprocess.run(  # nosec B603
+                ["/usr/bin/openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                 "-keyout", str(tmp_path / f"{name}.key"), "-out", str(pem),
+                 "-days", "365", "-config", str(cfg)],
+                check=True, capture_output=True, text=True, timeout=20,
+            )
+            fp = subprocess.check_output(  # nosec B603
+                ["/usr/bin/openssl", "x509", "-in", str(pem), "-noout", "-fingerprint", "-sha1"],
+                text=True, timeout=10,
+            ).split("=", 1)[1].strip().replace(":", "").upper()
+            return pem, fp
+
+        default_pem, default_sha = make_self_signed("default", "PathChanger Local Signing")
+        custom_pem, custom_sha = make_self_signed("custom", "Example Local Signer")
+        email_dn_pem, email_dn_sha = make_self_signed("emaildn", "Leaky Cert", extra_dn="emailAddress=leak@example.com")
+        email_san_pem, email_san_sha = make_self_signed("emailsan", "Leaky SAN", san="email:leak@example.com")
+        org_dn_pem, org_dn_sha = make_self_signed("orgdn", "Personal Org Cert", extra_dn="O=Personal Real Name\nL=Personal City")
+        no_eku_pem, no_eku_sha = make_self_signed("noeku", "Code Signing Spoof", include_eku=False)
+
+        # CA-signed cert (subject != issuer)
+        ca_pem = tmp_path / "ca.pem"
+        ca_key = tmp_path / "ca.key"
+        subprocess.run(  # nosec B603
+            ["/usr/bin/openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+             "-keyout", str(ca_key), "-out", str(ca_pem), "-days", "365", "-subj", "/CN=External CA"],
+            check=True, capture_output=True, text=True, timeout=20,
+        )
+        leaf_csr = tmp_path / "leaf.csr"
+        leaf_ext = tmp_path / "leaf.ext"
+        leaf_ext.write_text("basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=critical,codeSigning\n", encoding="utf-8")
+        subprocess.run(  # nosec B603
+            ["/usr/bin/openssl", "req", "-new", "-newkey", "rsa:2048", "-nodes",
+             "-keyout", str(tmp_path / "leaf.key"), "-out", str(leaf_csr), "-subj", "/CN=Not Self Signed"],
+            check=True, capture_output=True, text=True, timeout=20,
+        )
+        leaf_pem = tmp_path / "leaf.pem"
+        subprocess.run(  # nosec B603
+            ["/usr/bin/openssl", "x509", "-req", "-in", str(leaf_csr),
+             "-CA", str(ca_pem), "-CAkey", str(ca_key), "-CAcreateserial",
+             "-out", str(leaf_pem), "-days", "365", "-extfile", str(leaf_ext)],
+            check=True, capture_output=True, text=True, timeout=20,
+        )
+        leaf_sha = subprocess.check_output(  # nosec B603
+            ["/usr/bin/openssl", "x509", "-in", str(leaf_pem), "-noout", "-fingerprint", "-sha1"],
+            text=True, timeout=10,
+        ).split("=", 1)[1].strip().replace(":", "").upper()
+
+        certs_bundle = tmp_path / "certs.bundle"
+        bundle_parts = []
+        for sha, pem in (
+            (default_sha, default_pem),
+            (custom_sha, custom_pem),
+            (email_dn_sha, email_dn_pem),
+            (email_san_sha, email_san_pem),
+            (org_dn_sha, org_dn_pem),
+            (no_eku_sha, no_eku_pem),
+            (leaf_sha, leaf_pem),
+        ):
+            bundle_parts.append(f"SHA-1 hash: {sha}\n" + pem.read_text(encoding="utf-8"))
+        certs_bundle.write_text("\n".join(bundle_parts), encoding="utf-8")
+
         fake_security = fake_bin / "security"
         fake_security.write_text(
             "#!/bin/bash\n"
-            "printf '%s\\n' \"$FAKE_IDENTITIES\"\n",
+            "case \"$1\" in\n"
+            "  find-identity) printf '%s\\n' \"$FAKE_IDENTITIES\" ;;\n"
+            f"  find-certificate) cat {str(certs_bundle)!r} ;;\n"
+            "esac\n",
             encoding="utf-8",
         )
         fake_security.chmod(0o755)
@@ -338,41 +430,57 @@ def check_cli_and_identity_guards() -> None:
         harness.write_text(
             "#!/bin/bash\nset -euo pipefail\n"
             "RED=''\nNC=''\n"
+            'DEFAULT_IDENTITY="PathChanger Local Signing"\n'
             + fn_match.group(0)
             + "\nresolve_personal_signing_identity \"$1\"\n",
             encoding="utf-8",
         )
         harness.chmod(0o755)
 
-        one_apple_dev = '  1) AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA "Apple Development: owner@example.com (TEAM123456)"\n     1 valid identities found'
-        two_apple_dev = (
-            '  1) AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA "Apple Development: one@example.com (TEAM111111)"\n'
-            '  2) BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB "Apple Development: two@example.com (TEAM222222)"\n'
+        default_present = (
+            f'  1) {default_sha} "PathChanger Local Signing"\n'
+            '  2) AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA "Apple Development: owner@example.com (TEAM123456)"\n'
             '     2 valid identities found'
         )
-        dup_apple_dev = (
-            '  1) AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA "Apple Development: dup@example.com (TEAM111111)"\n'
-            '  2) BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB "Apple Development: dup@example.com (TEAM111111)"\n'
+        only_apple_dev = '  1) AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA "Apple Development: owner@example.com (TEAM123456)"\n     1 valid identities found'
+        dup_default = (
+            f'  1) {default_sha} "PathChanger Local Signing"\n'
+            f'  2) {custom_sha} "PathChanger Local Signing"\n'
             '     2 valid identities found'
         )
-        only_dev_id = '  1) CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC "Developer ID Application: Org (TEAM999999)"\n     1 valid identities found'
-        spoofed_dev_id = '  1) DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD "Developer ID Application: Apple Development: Spoof (TEAM999999)"\n     1 valid identities found'
+        all_certs = (
+            f'  1) {default_sha} "PathChanger Local Signing"\n'
+            f'  2) {custom_sha} "Example Local Signer"\n'
+            f'  3) {email_dn_sha} "Leaky Cert"\n'
+            f'  4) {email_san_sha} "Leaky SAN"\n'
+            f'  5) {org_dn_sha} "Personal Org Cert"\n'
+            f'  6) {no_eku_sha} "Code Signing Spoof"\n'
+            f'  7) {leaf_sha} "Not Self Signed"\n'
+            '  8) AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA "Apple Development: owner@example.com (TEAM123456)"\n'
+            '  9) CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC "Developer ID Application: Org (TEAM999999)"\n'
+            '     9 valid identities found'
+        )
 
         base_env = dict(os.environ, PATH=f"{fake_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}")
         cases = [
-            ("", one_apple_dev, True, "auto-resolves single Apple Development identity", "Apple Development: owner@example.com (TEAM123456)"),
-            ("", two_apple_dev, False, "rejects ambiguous auto-resolution when multiple Apple Development certs exist", "multiple Apple Development"),
-            ("", only_dev_id, False, "rejects auto-resolution when no Apple Development cert exists", "No valid Apple Development"),
-            ("", spoofed_dev_id, False, "ignores Developer ID CN containing embedded Apple Development substring", "No valid Apple Development"),
-            ("-", one_apple_dev, False, "rejects ad-hoc '-' identity", "Apple Development:"),
-            ("Apple Development:", one_apple_dev, False, "rejects bare 'Apple Development:' prefix", "full Apple Development"),
-            ("Apple Development:   ", one_apple_dev, False, "rejects whitespace-only suffix after prefix", "full Apple Development"),
-            ("Developer ID Application: Org (TEAM999999)", only_dev_id, False, "rejects Developer ID identity in personal script", "Apple Development:"),
-            ("Apple Development: owner@example.com\nEvil", one_apple_dev, False, "rejects LF newline in identity", "newlines"),
-            ("Apple Development: owner@example.com\rEvil", one_apple_dev, False, "rejects CR newline in identity", "newlines"),
-            ("Apple Development: missing@example.com (NONE)", one_apple_dev, False, "rejects Apple Development identity absent from keychain", "could not find"),
-            ("Apple Development: dup@example.com (TEAM111111)", dup_apple_dev, False, "rejects duplicate identical Apple Development CNs", "found 2"),
-            ("Apple Development: two@example.com (TEAM222222)", two_apple_dev, True, "accepts explicit Apple Development identity when multiple exist", "Apple Development: two@example.com (TEAM222222)"),
+            ("", default_present, True, "auto-resolves anonymous default 'PathChanger Local Signing' even when Apple Development also exists", f"PathChanger Local Signing\t{default_sha}"),
+            ("", only_apple_dev, False, "refuses auto-resolution when only Apple Development exists (never leaks Apple ID email)", "PathChanger Local Signing"),
+            ("", dup_default, False, "rejects duplicate default PathChanger Local Signing certs", "found 2"),
+            ("Example Local Signer", all_certs, True, "accepts explicit anonymous self-signed Code Signing identity", f"Example Local Signer\t{custom_sha}"),
+            ("-", all_certs, False, "rejects ad-hoc '-' identity", "self-signed"),
+            ("Apple Development: owner@example.com (TEAM123456)", all_certs, False, "rejects Apple Development identity (prevents personal email leak)", "anonymous self-signed"),
+            ("apple development: lowercase", all_certs, False, "rejects lowercase Apple Development prefix", "anonymous self-signed"),
+            ("Developer ID Application: Org (TEAM999999)", all_certs, False, "rejects Developer ID identity in personal script", "anonymous self-signed"),
+            ("Mac Developer: Someone", all_certs, False, "rejects Mac Developer identity", "anonymous self-signed"),
+            ("owner@example.com", all_certs, False, "rejects identity containing '@' email", "email"),
+            ("PathChanger\nEvil", all_certs, False, "rejects LF newline in identity", "newlines"),
+            ("PathChanger\rEvil", all_certs, False, "rejects CR newline in identity", "newlines"),
+            ("Missing Cert", all_certs, False, "rejects identity absent from keychain", "could not find"),
+            ("Leaky Cert", all_certs, False, "rejects self-signed cert containing emailAddress in Subject", "email"),
+            ("Leaky SAN", all_certs, False, "rejects self-signed cert containing email in SubjectAltName", "email"),
+            ("Personal Org Cert", all_certs, False, "rejects self-signed cert containing personal O=/L= Subject DN attributes", "unexpected Subject DN"),
+            ("Code Signing Spoof", all_certs, False, "rejects self-signed cert whose CN says 'Code Signing' but lacks EKU", "Code Signing"),
+            ("Not Self Signed", all_certs, False, "rejects CA-signed non-self-signed certificate", "self-signed"),
         ]
         for arg, fake_out, expect_ok, label, expected_text in cases:
             env = dict(base_env, FAKE_IDENTITIES=fake_out)
@@ -434,7 +542,7 @@ def check_cli_and_identity_guards() -> None:
             timeout=10,
         )
         report(
-            probe_res.returncode != 0 and 'require an "Apple Development:" identity' in probe_res.stderr,
+            probe_res.returncode != 0 and "anonymous self-signed" in probe_res.stderr,
             "lock acquisition + inherited FD validation completes cleanly and proceeds to identity guard",
             f"rc={probe_res.returncode} err={probe_res.stderr.strip()!r}",
         )
