@@ -244,6 +244,22 @@ def check_build_app_bundle() -> None:
         "; ".join(missing_kc_arg),
     )
 
+    # 8. Personal Apple Development builds isolate SUFeedURL in the staged bundle Info.plist
+    # only when REQUIRE_PRODUCTION_SIGNING != 1; Resources/Info.plist is never mutated.
+    feed_block = re.search(
+        r'if \[ "\$REQUIRE_PRODUCTION_SIGNING" != "1" \]; then(.*?)^fi',
+        code,
+        re.M | re.S,
+    )
+    report(
+        bool(feed_block)
+        and '"Apple Development:"*)' in feed_block.group(1)
+        and "releases/download/personal-feed/appcast.xml" in feed_block.group(1)
+        and '"$CONTENTS_DIR/Info.plist"' in feed_block.group(1)
+        and "Resources/Info.plist" not in feed_block.group(1),
+        "build-app-bundle.sh routes only non-production Apple Development bundles to personal-feed without mutating Resources/Info.plist",
+    )
+
 
 def check_release_workflows() -> None:
     for wf_name in ("release.yml", "release-validation.yml"):

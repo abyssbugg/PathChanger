@@ -235,6 +235,20 @@ fi
 # Step 4: Copy Info.plist
 echo -e "${BLUE}Step 4: Copying Info.plist...${NC}"
 cp "Resources/Info.plist" "$CONTENTS_DIR/Info.plist"
+# Free Local Signing (Apple Development) builds use the isolated prerelease personal-feed
+# appcast so personal updates never mix with the production /releases/latest/download/appcast.xml
+# feed. Production builds (REQUIRE_PRODUCTION_SIGNING=1 / Developer ID Application) keep
+# Resources/Info.plist untouched.
+if [ "$REQUIRE_PRODUCTION_SIGNING" != "1" ]; then
+    case "$SIGNING_IDENTITY" in
+        "Apple Development:"*)
+            /usr/libexec/PlistBuddy -c \
+                "Set :SUFeedURL https://github.com/abyssbugg/PathChanger/releases/download/personal-feed/appcast.xml" \
+                "$CONTENTS_DIR/Info.plist"
+            echo -e "${GREEN}✓ Personal Apple Development build pointed at isolated personal-feed appcast${NC}"
+            ;;
+    esac
+fi
 echo -e "${GREEN}✓ Info.plist copied${NC}"
 
 # NOTE (F-21): entitlements are deliberately NOT copied into Contents/Resources.

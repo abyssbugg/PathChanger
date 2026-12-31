@@ -17,10 +17,11 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-RUNNER = "xcode-27"
+RUNNER = "macos-26"
 PYTHON_RUNNER = "macos-26"
-DEVELOPER_DIR = "/Applications/Xcode_27.2.app/Contents/Developer"
+DEVELOPER_DIR = "/Applications/Xcode_26.6.app/Contents/Developer"
 RETIRED = ("macos-14", "macos-13", "macos-12", "macos-11")
+UNAVAILABLE_GH = ("xcode-27",)
 RELEASE_WORKFLOWS = {"release.yml", "release-validation.yml"}
 PYTHON_MAINTENANCE_WORKFLOWS = {"pymobiledevice3-bump.yml", "python-compatibility-probe.yml"}
 PASS_COUNT = 0
@@ -58,14 +59,14 @@ def workflow_problems(
     for label in labels:
         if label != expected_runner:
             problems.append(f"runs-on {label} (expected {expected_runner})")
-        if label in RETIRED or label.endswith("-latest") or "latest" in label:
-            problems.append(f"runs-on {label} is retired or floating")
+        if label in RETIRED or label in UNAVAILABLE_GH or label.endswith("-latest") or "latest" in label:
+            problems.append(f"runs-on {label} is retired, unavailable, or floating")
     if require_xcode and not pins_xcode(workflow):
         problems.append(f"workflow env does not pin DEVELOPER_DIR={DEVELOPER_DIR}")
     if not require_xcode:
         active = _strip_comment_lines(workflow)
-        if "Xcode_27" in active:
-            problems.append("Python maintenance workflow must not reference unavailable Xcode_27 path")
+        if "Xcode_27" in active or "Xcode_26" in active:
+            problems.append("Python maintenance workflow must not reference pinned Xcode path")
         if re.search(r"(?m)^\s*DEVELOPER_DIR:", active):
             problems.append("Python maintenance workflow must not pin DEVELOPER_DIR")
     return problems
@@ -75,20 +76,21 @@ def self_tests() -> None:
     good = f"env:\n  DEVELOPER_DIR: {DEVELOPER_DIR}\njobs:\n  a:\n    runs-on: {RUNNER}\n"
     report(workflow_problems(good) == [], "checker accepts the pinned runner and Xcode")
     report(bool(workflow_problems(good.replace(RUNNER, "macos-14"))), "checker rejects the retired macos-14 label")
+    report(bool(workflow_problems(good.replace(RUNNER, "xcode-27"))), "checker rejects the unavailable xcode-27 label")
     report(bool(workflow_problems(good.replace(RUNNER, "macos-latest"))), "checker rejects a floating -latest label")
     report(bool(workflow_problems(good.replace(f"  DEVELOPER_DIR: {DEVELOPER_DIR}\n", ""))), "checker rejects a workflow without the Xcode pin")
     report(bool(workflow_problems(good + "  b:\n    runs-on: macos-15\n")), "checker rejects any second job on another label")
-    py_good = f"# Note: Xcode_27 is only for release workflows.\njobs:\n  a:\n    runs-on: {PYTHON_RUNNER}\n"
+    py_good = f"# Note: Xcode 26.6 is only for release workflows.\njobs:\n  a:\n    runs-on: {PYTHON_RUNNER}\n"
     report(workflow_problems(py_good, expected_runner=PYTHON_RUNNER, require_xcode=False) == [],
            "checker accepts standard Apple Silicon macos-26 runner for Python maintenance workflows")
     report(bool(workflow_problems(py_good.replace(PYTHON_RUNNER, "xcode-27"), expected_runner=PYTHON_RUNNER, require_xcode=False)),
            "checker rejects unavailable xcode-27 on Python maintenance workflows")
     report(bool(workflow_problems(f"env:\n  DEVELOPER_DIR: {DEVELOPER_DIR}\n" + py_good,
                                   expected_runner=PYTHON_RUNNER, require_xcode=False)),
-           "checker rejects active DEVELOPER_DIR/Xcode_27 on Python maintenance workflows")
-    report(bool(workflow_problems("env:\n  DEVELOPER_DIR: /Applications/Xcode_26.app/Contents/Developer\n" + py_good,
+           "checker rejects active DEVELOPER_DIR on Python maintenance workflows")
+    report(bool(workflow_problems("env:\n  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer\n" + py_good,
                                   expected_runner=PYTHON_RUNNER, require_xcode=False)),
-           "checker rejects any active DEVELOPER_DIR pin on Python maintenance workflows")
+           "checker rejects unavailable Xcode_27 path on Python maintenance workflows")
 
 
 def repository_checks() -> None:
@@ -110,10 +112,11 @@ def repository_checks() -> None:
             report(not problems, f"{path.name} uses standard Apple Silicon runner {PYTHON_RUNNER}", "; ".join(problems))
         else:
             problems = workflow_problems(path.read_text(encoding="utf-8"))
-            report(not problems, f"{path.name} uses {RUNNER} and pins Xcode 27.2", "; ".join(problems))
+            report(not problems, f"{path.name} uses {RUNNER} and pins Xcode 26.6", "; ".join(problems))
     doc = (ROOT / "docs/test-gates.md").read_text(encoding="utf-8")
     report("macos-14" not in doc, "docs/test-gates.md no longer names macos-14")
-    report(RUNNER in doc and "Xcode 27.2" in doc, "docs/test-gates.md names the runner and Xcode 27.2")
+    report(RUNNER in doc and "Xcode 26.6" in doc and "Xcode 27.2" in doc,
+           "docs/test-gates.md names the GitHub macos-26 / Xcode 26.6 release runner and CircleCI Xcode 27.2")
 
 
 def a1_checks() -> None:

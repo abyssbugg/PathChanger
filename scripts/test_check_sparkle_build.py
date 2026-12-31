@@ -86,32 +86,48 @@ def asset_url(asset_id: int) -> str:
 
 
 def github(*pages: list) -> Fake:
-    """pages: lists of (tag, appcast bytes | None | (status, body), draft)."""
+    """pages: lists of (tag, appcast bytes | None | (status, body), draft[, prerelease])."""
     fake = Fake()
     asset_id = 100
     for number, page in enumerate(pages, start=1):
         releases = []
-        for tag, body, draft in page:
+        for entry in page:
+            tag, body, draft = entry[0], entry[1], entry[2]
+            prerelease = entry[3] if len(entry) > 3 else False
             assets = [{"name": f"PathChanger-{tag}.dmg", "url": asset_url(asset_id + 1)}]
             if body is not None:
                 asset_id += 2
                 assets.append({"name": "appcast.xml", "url": asset_url(asset_id)})
                 fake.responses[asset_url(asset_id)] = body if isinstance(body, tuple) else (200, body)
-            releases.append({"tag_name": tag, "draft": draft, "assets": assets})
+            releases.append({"tag_name": tag, "draft": draft, "prerelease": prerelease, "assets": assets})
         fake.responses[page_url(number)] = (200, json.dumps(releases).encode())
     fake.responses[page_url(len(pages) + 1)] = (200, b"[]")
     return fake
 
 
-def rel(tag: str, body, draft: bool = False) -> tuple:
-    return (tag, body, draft)
+def rel(tag: str, body, draft: bool = False, prerelease: bool = False) -> tuple:
+    return (tag, body, draft, prerelease)
 
 
-def run(fake, build: str, *, allow: bool = False, tag: str = "v9.0.0", feed: str = FEED):
+def run(
+    fake,
+    build: str,
+    *,
+    allow: bool = False,
+    tag: str = "v9.0.0",
+    feed: str = FEED,
+    channel: str = "production",
+):
     with tempfile.TemporaryDirectory() as tmp:
         plist = Path(tmp) / "Info.plist"
         plist.write_bytes(plistlib.dumps({"SUFeedURL": feed, "CFBundleVersion": build}))
-        argv = ["--repo", REPO, "--current-tag", tag, "--build", build, "--info-plist", str(plist)]
+        argv = [
+            "--repo", REPO,
+            "--channel", channel,
+            "--current-tag", tag,
+            "--build", build,
+            "--info-plist", str(plist),
+        ]
         if allow:
             argv.append("--allow-first-release")
         out, err = io.StringIO(), io.StringIO()
@@ -243,7 +259,8 @@ def main() -> int:
     fake.responses[page_url(1)] = OSError("timed out")
     expect("listing network error fails even with the flag", run(fake, "1", allow=True), False, "could not fetch")
     for label, body, needle in (("invalid JSON", b"{", "is not JSON"), ("non-array JSON", b"{}", "not a JSON array"),
-                                ("malformed entry", b'[{"tag_name": 1}]', "malformed release entry")):
+                                ("malformed entry", b'[{"tag_name": 1}]', "malformed release entry"),
+                                ("missing prerelease field", b'[{"tag_name": "v1.0.0", "draft": false, "assets": []}]', "malformed release entry")):
         fake = Fake()
         fake.responses[page_url(1)] = (200, body)
         expect(f"listing {label} fails", run(fake, "1", allow=True), False, needle)
@@ -251,13 +268,13 @@ def main() -> int:
     expect("appcast download network error fails",
            run(_asset_error(), "9"), False, "could not fetch")
     foreign = github([])
-    foreign.responses[page_url(1)] = (200, json.dumps([{"tag_name": "v1.0.0", "draft": False, "assets": [
+    foreign.responses[page_url(1)] = (200, json.dumps([{"tag_name": "v1.0.0", "draft": False, "prerelease": False, "assets": [
         {"name": "appcast.xml", "url": "https://evil.invalid/appcast.xml"}]}]).encode())
     expect("asset outside this repository fails", run(foreign, "9"), False, "unexpected asset URL")
 
     class Endless(Fake):
         def __call__(self, url: str, accept: str):
-            return 200, json.dumps([{"tag_name": url, "draft": False, "assets": []}]).encode()
+            return 200, json.dumps([{"tag_name": url, "draft": False, "prerelease": False, "assets": []}]).encode()
     expect("endless listing fails", run(Endless(), "1", allow=True), False, "more than 50 pages")
 
     # Inputs.
@@ -265,6 +282,31 @@ def main() -> int:
         expect(f"candidate build {bad!r} is refused", run(two_releases(), bad), False, "is not a positive whole number")
     expect("foreign SUFeedURL fails", run(two_releases(), "8", feed="https://example.com/appcast.xml"), False,
            "SUFeedURL is")
+
+    # Channel isolation: personal prereleases never block production releases, and vice versa.
+    mixed = github([
+        rel("v1.0.0-personal.50", appcast(("50", "50")), prerelease=True),
+        rel("personal-feed", appcast(("50", "50")), prerelease=True),
+        rel("v1.0.0", appcast(("5", "5")), prerelease=False),
+    ])
+    expect("production ignores personal prereleases", run(mixed, "6", channel="production"), True,
+           "highest published build 5 (v1.0.0)")
+    personal_only = github([rel("v1.0.0-personal.50", appcast(("50", "50")), prerelease=True)])
+    expect("first production release succeeds even after personal prereleases exist",
+           run(personal_only, "1", allow=True, tag="v1.0.0", channel="production"), True, "first release")
+    personal_feed = f"https://github.com/{REPO}/releases/download/personal-feed/appcast.xml"
+    expect("personal channel enforces monotonicity over personal prereleases",
+           run(mixed, "50", tag="v1.0.1-personal.50", feed=personal_feed, channel="personal"), False,
+           "already published")
+    expect("personal channel accepts build above highest personal prerelease",
+           run(mixed, "51", tag="v1.0.1-personal.51", feed=personal_feed, channel="personal"), True,
+           "highest published build 50")
+    prod_only = github([rel("v2.0.0", appcast(("99", "99")), prerelease=False)])
+    expect("first personal prerelease succeeds even after higher production builds exist",
+           run(prod_only, "1", allow=True, tag="v1.0.0-personal.1", feed=personal_feed, channel="personal"),
+           True, "first release")
+    expect("production channel rejects personal-feed SUFeedURL",
+           run(two_releases(), "8", feed=personal_feed, channel="production"), False, "SUFeedURL is")
 
     static_checks()
     print(f"\n{PASS_COUNT} passed, {FAIL_COUNT} failed")
