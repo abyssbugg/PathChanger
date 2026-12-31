@@ -222,10 +222,49 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 # Acquire a kernel-atomic exclusive flock BEFORE changing directories so relative CLI
 # paths resolve identically after re-exec (held via inherited FD across exec, released
 # automatically by the OS on exit or crash — zero TOCTOU mkdir/pid race).
-if [ -z "${PATHCHANGER_PERSONAL_LOCK_FD:-}" ]; then
-    LOCK_ROOT="${HOME}/.local/state/pathchanger"
-    LOCK_FILE="${LOCK_ROOT}/personal-release.lock"
-    mkdir -p "$LOCK_ROOT"
+# Always validate the inherited FD, file identity, owner PID, and active kernel lock
+# rather than trusting PATHCHANGER_PERSONAL_LOCK_FD presence alone.
+LOCK_ROOT="${HOME}/.local/state/pathchanger"
+LOCK_FILE="${LOCK_ROOT}/personal-release.lock"
+mkdir -p "$LOCK_ROOT"
+if ! python3 - "$LOCK_FILE" "$$" <<'PY'
+import fcntl, os, stat, sys
+lock_file, bash_pid = sys.argv[1], sys.argv[2]
+raw_fd = os.environ.get("PATHCHANGER_PERSONAL_LOCK_FD", "")
+if not raw_fd.isdigit():
+    sys.exit(1)
+fd = int(raw_fd)
+if fd <= 2:
+    sys.exit(1)
+try:
+    fd_st = os.fstat(fd)
+    path_st = os.stat(lock_file)
+except OSError:
+    sys.exit(1)
+if (fd_st.st_dev, fd_st.st_ino) != (path_st.st_dev, path_st.st_ino) or not stat.S_ISREG(fd_st.st_mode):
+    sys.exit(1)
+try:
+    owner = os.pread(fd, 64, 0).decode("utf-8", errors="replace").strip()
+except OSError:
+    sys.exit(1)
+if owner != bash_pid:
+    sys.exit(1)
+try:
+    probe_fd = os.open(lock_file, os.O_RDONLY)
+except OSError:
+    sys.exit(1)
+try:
+    try:
+        fcntl.flock(probe_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        sys.exit(0)
+    else:
+        fcntl.flock(probe_fd, fcntl.LOCK_UN)
+        sys.exit(1)
+finally:
+    os.close(probe_fd)
+PY
+then
     exec python3 - "$LOCK_FILE" "$SCRIPT_ABS" "${ORIG_ARGS[@]+"${ORIG_ARGS[@]}"}" <<'PY'
 import fcntl, os, sys
 lock_file, script, *args = sys.argv[1:]
@@ -245,6 +284,7 @@ os.environ["PATHCHANGER_PERSONAL_LOCK_FD"] = str(fd)
 os.execv("/bin/bash", ["/bin/bash", script, *args])
 PY
 fi
+unset PATHCHANGER_PERSONAL_LOCK_FD
 
 cd "$PROJECT_ROOT"
 
@@ -392,8 +432,12 @@ if [ "$DRY_RUN" -eq 0 ]; then
                 FEED_ALREADY_POINTS=0
                 FEED_TMP="${WORK_DIR}/feed-check"
                 mkdir -p "$FEED_TMP"
-                if gh release download "$PERSONAL_FEED_TAG" --repo "$REPO" -p "appcast.xml" -D "$FEED_TMP" >/dev/null 2>&1; then
-                    if grep -F "/releases/download/${TAG}/PathChanger-${VERSION}.dmg" "${FEED_TMP}/appcast.xml" >/dev/null 2>&1; then
+                if FEED_STATE_JSON="$(gh release view "$PERSONAL_FEED_TAG" --repo "$REPO" --json isDraft,isPrerelease 2>/dev/null)"; then
+                    FEED_IS_DRAFT="$(printf '%s' "$FEED_STATE_JSON" | python3 -c 'import json,sys; print("1" if json.load(sys.stdin).get("isDraft") else "0")')"
+                    FEED_IS_PRE="$(printf '%s' "$FEED_STATE_JSON" | python3 -c 'import json,sys; print("1" if json.load(sys.stdin).get("isPrerelease") else "0")')"
+                    if [ "$FEED_IS_DRAFT" = "0" ] && [ "$FEED_IS_PRE" = "1" ] \
+                       && gh release download "$PERSONAL_FEED_TAG" --repo "$REPO" -p "appcast.xml" -D "$FEED_TMP" >/dev/null 2>&1 \
+                       && grep -F "/releases/download/${TAG}/PathChanger-${VERSION}.dmg" "${FEED_TMP}/appcast.xml" >/dev/null 2>&1; then
                         FEED_ALREADY_POINTS=1
                     fi
                 fi

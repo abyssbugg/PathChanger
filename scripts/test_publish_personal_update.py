@@ -27,6 +27,7 @@ Verifies that the owner-only personal Sparkle update publisher:
 
 from __future__ import annotations
 
+import fcntl
 import os
 import re
 import stat
@@ -176,13 +177,18 @@ def check_static_contract() -> None:
         "verifies tag build suffix, pushed HEAD, and local/remote tag commit match",
     )
     report(
-        "fcntl.flock" in code and "LOCK_EX | fcntl.LOCK_NB" in code and "PATHCHANGER_PERSONAL_LOCK_FD" in code,
-        "serializes concurrent personal publishes with an atomic OS fcntl.flock lock",
+        "fcntl.flock" in code
+        and "LOCK_EX | fcntl.LOCK_NB" in code
+        and "os.fstat(fd)" in code
+        and "os.pread(fd, 64, 0)" in code
+        and "unset PATHCHANGER_PERSONAL_LOCK_FD" in code,
+        "serializes concurrent personal publishes with an atomic OS fcntl.flock lock and validates inherited FD ownership",
     )
     report(
         "FEED_ONLY_RECOVERY=1" in code
+        and "FEED_IS_DRAFT" in code
         and 'gh release edit "$PERSONAL_FEED_TAG" --repo "$REPO" --draft=false --prerelease' in code,
-        "supports feed-only recovery on transient feed failure and publishes draft personal-feed cleanly",
+        "supports feed-only recovery on missing or draft personal-feed and publishes personal-feed cleanly",
     )
     report(
         "un-notarized" in raw.lower() or "not notarized" in raw.lower(),
@@ -378,10 +384,70 @@ def check_cli_and_identity_guards() -> None:
                 timeout=10,
             )
             if expect_ok:
-                ok = res.returncode == 0 and res.stdout.strip() == expected_text
+                ok = res.returncode == 0 and res.stdout == f"{expected_text}\n"
             else:
                 ok = res.returncode != 0 and (expected_text in res.stderr)
-            report(ok, f"resolve_personal_signing_identity {label}", f"rc={res.returncode} out={res.stdout.strip()!r} err={res.stderr.strip()!r}")
+            report(ok, f"resolve_personal_signing_identity {label}", f"rc={res.returncode} out={res.stdout!r} err={res.stderr.strip()!r}")
+
+    # 6. Spoofed PATHCHANGER_PERSONAL_LOCK_FD must NOT bypass a held personal-release.lock.
+    #    Pass a forbidden Developer ID so even a regression stops before Step 1 (no build/network).
+    with tempfile.TemporaryDirectory() as tmp_home:
+        lock_dir = Path(tmp_home) / ".local" / "state" / "pathchanger"
+        lock_dir.mkdir(parents=True, exist_ok=True)
+        lock_file = lock_dir / "personal-release.lock"
+        lock_fd = os.open(lock_file, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            os.ftruncate(lock_fd, 0)
+            os.write(lock_fd, b"999999\n")
+            for spoof_val in ("", "1", "99", "not-a-number"):
+                spoof_env = dict(clean_env, HOME=tmp_home)
+                if spoof_val:
+                    spoof_env["PATHCHANGER_PERSONAL_LOCK_FD"] = spoof_val
+                else:
+                    spoof_env.pop("PATHCHANGER_PERSONAL_LOCK_FD", None)
+                lock_res = subprocess.run(  # nosec B603
+                    ["/bin/bash", str(SCRIPT), "--dry-run", "--identity", "Developer ID Application: Guard"],
+                    env=spoof_env,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                report(
+                    lock_res.returncode != 0 and "already running (PID 999999)" in lock_res.stderr,
+                    f"lock rejects concurrent run with PATHCHANGER_PERSONAL_LOCK_FD={spoof_val!r}",
+                    f"rc={lock_res.returncode} err={lock_res.stderr.strip()!r}",
+                )
+        finally:
+            os.close(lock_fd)
+
+    # 7. Real lock acquisition re-execs and passes FD ownership validation (reaches identity guard,
+    #    never loops infinitely, and releases the lock on exit).
+    with tempfile.TemporaryDirectory() as tmp_home:
+        probe_env = dict(clean_env, HOME=tmp_home)
+        probe_env.pop("PATHCHANGER_PERSONAL_LOCK_FD", None)
+        probe_res = subprocess.run(  # nosec B603
+            ["/bin/bash", str(SCRIPT), "--dry-run", "--identity", "Developer ID Application: Guard"],
+            env=probe_env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        report(
+            probe_res.returncode != 0 and 'require an "Apple Development:" identity' in probe_res.stderr,
+            "lock acquisition + inherited FD validation completes cleanly and proceeds to identity guard",
+            f"rc={probe_res.returncode} err={probe_res.stderr.strip()!r}",
+        )
+        lock_file = Path(tmp_home) / ".local" / "state" / "pathchanger" / "personal-release.lock"
+        lock_fd = os.open(lock_file, os.O_RDWR)
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            released = True
+        except BlockingIOError:
+            released = False
+        finally:
+            os.close(lock_fd)
+        report(released, "kernel releases personal-release.lock automatically when script exits")
 
 
 def main() -> int:
