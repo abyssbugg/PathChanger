@@ -279,10 +279,8 @@ final class DesignSystemContrastTests: XCTestCase {
         Exemption(file: "OrganicSettingsSheet.swift", fragment: "isEnabled ? ink : Organic.neutral500", token: "neutral500"),
         Exemption(file: "JoystickControlView.swift", fragment: ".foregroundStyle(Organic.neutral400)", token: "neutral400")
     ]
-    /// Large text (22 pt bold) needs 3:1.
-    private static let largeText: [(String, String)] = [
-        ("ModeContextCard.swift", "progress.isPaused ? Organic.neutral600 : Organic.accent800")
-    ]
+    /// Large text (22 pt bold) needs 3:1; currently all card ink meets full 4.5:1 AA.
+    private static let largeText: [(String, String)] = []
 
     private func colour(_ token: String, _ table: [String: (light: UInt, dark: UInt)], dark: Bool) -> [Double]? {
         table[token].map { UI006.rgb(dark ? $0.dark : $0.light) }

@@ -497,6 +497,12 @@
 "map.lookAround.timeout" = "Look Around timed out. Try again.";
 "route.hold.label" = "Wait";
 "route.hold.accessibilityLabel" = "Wait at each stop";
+"route.stops.showAll" = "Show all %d stops";
+"route.stops.showFewer" = "Show fewer stops";
+"route.stops.next" = "Next";
+"route.stops.current" = "Current stop";
+"location.stops.details" = "Run details";
+"location.action.resetShort" = "Reset";
 "map.settings.section" = "Map";
 "map.settings.mode" = "Map mode";
 "map.settings.modeDetail" = "Matches the map's globe menu";

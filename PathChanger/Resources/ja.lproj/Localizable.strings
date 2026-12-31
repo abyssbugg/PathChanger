@@ -497,6 +497,12 @@
 "map.lookAround.timeout" = "Look Around がタイムアウトしました。もう一度お試しください。";
 "route.hold.label" = "待機";
 "route.hold.accessibilityLabel" = "各地点での待機時間";
+"route.stops.showAll" = "全 %d 地点を表示";
+"route.stops.showFewer" = "表示を減らす";
+"route.stops.next" = "次";
+"route.stops.current" = "現在の地点";
+"location.stops.details" = "実行の詳細";
+"location.action.resetShort" = "リセット";
 "map.settings.section" = "地図";
 "map.settings.mode" = "地図モード";
 "map.settings.modeDetail" = "地図上の地球アイコンメニューと連動します";

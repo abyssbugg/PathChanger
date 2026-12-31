@@ -876,13 +876,14 @@ final class LegacyLocationSemanticsPresentationTests: XCTestCase {
         let travelBlock = String(travelSuffix[..<travelEnd.lowerBound])
         XCTAssertTrue(travelBlock.contains(".accessibilityElement(children: .combine)"), "the travel-mode header reads with its value")
 
-        // Metric rows read title and value as one element with the decorative icon hidden.
-        let metricRowStart = try XCTUnwrap(card.range(of: "private func metricRow(system: String, title: String, value: String) -> some View {"))
-        let metricRowSuffix = card[metricRowStart.lowerBound...]
-        let metricRowEnd = try XCTUnwrap(metricRowSuffix.range(of: "\n    }"))
-        let metricRow = String(metricRowSuffix[..<metricRowEnd.lowerBound])
-        XCTAssertTrue(metricRow.contains(".accessibilityElement(children: .combine)"), "each metric row reads as one element")
-        XCTAssertTrue(metricRow.contains(".accessibilityHidden(true)"), "the metric icon is decorative")
+        // Metric strip items read title and value as one element with the decorative icon hidden.
+        XCTAssertTrue(card.contains("StopMetricsStrip("), "ModeContextCard must render StopMetricsStrip for metrics")
+        let slider = try sourceFile("PathChanger/UI/OrganicSlider.swift")
+        let metricsStart = try XCTUnwrap(slider.range(of: "struct StopMetricsStrip: View {"))
+        let metricsEnd = try XCTUnwrap(slider.range(of: "struct StopRunTelemetryContent: View {", range: metricsStart.upperBound..<slider.endIndex))
+        let metricsBlock = String(slider[metricsStart.lowerBound..<metricsEnd.lowerBound])
+        XCTAssertTrue(metricsBlock.contains(".accessibilityElement(children: .combine)"), "each metric item reads as one element")
+        XCTAssertTrue(metricsBlock.contains(".accessibilityHidden(true)"), "the metric icon is decorative")
     }
 
     private func sourceFile(_ relativePath: String) throws -> String {

@@ -315,6 +315,41 @@ final class StopPanelLayoutTests: XCTestCase {
         assertCardFits(layout, "Jump running, tall window")
     }
 
+    func testRedesignedActiveStopRunFooterStaysCompactWithDetourNote() async {
+        let state = await makeActiveJump()
+        MapOverlayFrames.frames = [:]
+        let layout = await layOut(state, mode: .jump, mapHeight: Self.minimumMapHeight)
+        assertCardFits(layout, "Jump active compact footer")
+        let footer = MapOverlayFrames.frames["cardFooter"] ?? .null
+        XCTAssertGreaterThan(footer.height, 80, "harness: footer rendered with StopRunPanel + actions")
+        XCTAssertLessThanOrEqual(
+            footer.height, 175,
+            "redesigned StopRunPanel + action row must stay compact (<= 175 pt); measured \(footer.height)"
+        )
+
+        // Also measure StopRunPanel directly with a detour note + full explanation at card inner width (308 pt).
+        var detourProgress = StopProgress(
+            nextStopIndex: 3, totalStops: 11, legSecondsLeft: 441, holdSecondsLeft: nil,
+            heldStopIndex: 2, usesStraightLineFallback: false, fallbackNote: nil, isPaused: false, phase: .waitingToJump
+        )
+        detourProgress.phaseSecondsTotal = 600
+        detourProgress.routeNote = "Road route is more than 4 times the straight-line distance"
+        let panel = StopRunPanel(
+            progress: detourProgress,
+            summary: StopTravelCardText.compactPhaseSummary(detourProgress, settings: realisticJump, travelName: "Walking"),
+            explanation: StopTravelCardText.phaseExplanation(detourProgress, settings: realisticJump, travelName: "Walking")
+        )
+        .frame(width: MapOverlayLayout.cardWidth - 2 * ModeContextCard.gutter)
+        let hosting = NSHostingView(rootView: panel)
+        hosting.layoutSubtreeIfNeeded()
+        let panelHeight = hosting.fittingSize.height
+        XCTAssertGreaterThan(panelHeight, 50, "harness: StopRunPanel measured")
+        XCTAssertLessThanOrEqual(
+            panelHeight, 120,
+            "redesigned StopRunPanel with detour note must stay <= 120 pt (was ~210 pt); measured \(panelHeight)"
+        )
+    }
+
     func testAShortCardHugsItsContentInsteadOfFillingTheWindow() async {
         let state = makeState(mode: .teleport, stops: [], settings: nil)
         let layout = await layOut(state, mode: .teleport, mapHeight: Self.minimumMapHeight)

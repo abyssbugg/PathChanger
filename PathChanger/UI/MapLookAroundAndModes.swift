@@ -462,7 +462,7 @@ enum LookAroundPhase: Equatable {
 final class LookAroundController: ObservableObject {
     @Published private(set) var phase: LookAroundPhase = .idle
     @Published private(set) var isExpanded: Bool = false
-    @Published internal(set) var openInMapsError: String?
+    @Published var openInMapsError: String?
 
     private let fetcher: any LookAroundSceneFetching
     private var requestTask: Task<Void, Never>?
