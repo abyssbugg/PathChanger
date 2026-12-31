@@ -1,0 +1,484 @@
+#!/bin/bash
+# Owner-only local Sparkle update publisher for Free Local Signing (Apple Development).
+#
+# PURPOSE:
+#   Publishes a Sparkle-signed DMG + appcast.xml to GitHub Releases so the owner's
+#   Mac (running PathChanger signed with the SAME Apple Development certificate) can
+#   update in-place via "Check for Updates…" without manual rebuilds.
+#
+# BOUNDARIES (fail-closed):
+#   * NOT for public distribution: builds signed with a free Apple Development
+#     certificate are NOT Apple-notarized and fail Gatekeeper on other Macs.
+#   * Strictly separate from production releases: refuses to run if
+#     REQUIRE_PRODUCTION_SIGNING is set to anything other than 0/empty, and tags
+#     releases as v<VERSION>-personal.<BUILD> so .github/workflows/release.yml
+#     never fires or races with personal builds. Public releases MUST use
+#     .github/workflows/release.yml with a paid Developer ID Application identity.
+#   * Agent-prohibited (CLAUDE.md §10): coding agents never execute this script
+#     (it invokes build-app-bundle.sh and publishes a GitHub Release).
+#
+# USAGE:
+#   ./scripts/publish-personal-update.sh --dry-run [--first-release]
+#   ./scripts/publish-personal-update.sh [--first-release] [--identity "Apple Development: ..."]
+#
+# OPTIONS:
+#   --dry-run             Build, sign, verify CryptoKit Ed25519 + appcast, and stop before gh release.
+#   --first-release       Pass --allow-first-release to check_sparkle_build.py (first appcast only).
+#   --identity NAME       Explicit "Apple Development: ..." identity (auto-detected if unique).
+#   --tag vX.Y.Z-personal.B  Explicit personal release tag (default: v<VERSION>-personal.<BUILD>).
+#   --repo OWNER/REPO     GitHub repository (default: abyssbugg/PathChanger).
+#   --ed-key-file PATH    Optional Sparkle private key file (default: login Keychain Ed25519 key).
+#   --notes-file PATH     Optional extra release notes appended below the personal-build banner.
+#   --output-dir DIR      Optional directory to copy verified DMG + appcast.xml into.
+#   --allow-dirty         Allow publishing from a dirty working tree (off by default).
+#   -h, --help            Print this help message and exit 0.
+
+set -euo pipefail
+
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+BLUE='\033[0;34m'
+YELLOW='\033[1;33m'
+NC='\033[0m'
+
+SPARKLE_VERSION="2.10.1"
+SPARKLE_SHA256="1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27"
+
+usage() {
+    sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+# Refuse any non-empty, non-0 REQUIRE_PRODUCTION_SIGNING: personal Apple Development
+# updates can never masquerade as notarized Developer ID releases.
+if [ -n "${REQUIRE_PRODUCTION_SIGNING:-}" ] && [ "${REQUIRE_PRODUCTION_SIGNING}" != "0" ]; then
+    echo -e "${RED}ERROR: REQUIRE_PRODUCTION_SIGNING=${REQUIRE_PRODUCTION_SIGNING} is forbidden for publish-personal-update.sh.${NC}" >&2
+    echo -e "${RED}       Use .github/workflows/release.yml with a paid Developer ID Application certificate for production releases.${NC}" >&2
+    exit 1
+fi
+
+CALLER_PWD="$(pwd)"
+resolve_caller_path() {
+    local path="$1"
+    case "$path" in
+        /*) printf '%s\n' "$path" ;;
+        *) printf '%s/%s\n' "$CALLER_PWD" "$path" ;;
+    esac
+}
+
+DRY_RUN=0
+FIRST_RELEASE=0
+ALLOW_DIRTY=0
+EXPLICIT_IDENTITY=""
+TAG=""
+REPO="abyssbugg/PathChanger"
+ED_KEY_FILE=""
+NOTES_FILE=""
+OUTPUT_DIR=""
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --dry-run)
+            DRY_RUN=1
+            shift
+            ;;
+        --first-release)
+            FIRST_RELEASE=1
+            shift
+            ;;
+        --allow-dirty)
+            ALLOW_DIRTY=1
+            shift
+            ;;
+        --identity)
+            [ "$#" -ge 2 ] && [ -n "$2" ] || { echo "ERROR: --identity requires a non-empty value" >&2; exit 1; }
+            EXPLICIT_IDENTITY="$2"
+            shift 2
+            ;;
+        --tag)
+            [ "$#" -ge 2 ] && [ -n "$2" ] || { echo "ERROR: --tag requires a non-empty value" >&2; exit 1; }
+            TAG="$2"
+            shift 2
+            ;;
+        --repo)
+            [ "$#" -ge 2 ] && [ -n "$2" ] || { echo "ERROR: --repo requires a non-empty value" >&2; exit 1; }
+            REPO="$2"
+            shift 2
+            ;;
+        --ed-key-file)
+            [ "$#" -ge 2 ] && [ -n "$2" ] || { echo "ERROR: --ed-key-file requires a non-empty value" >&2; exit 1; }
+            ED_KEY_FILE="$(resolve_caller_path "$2")"
+            shift 2
+            ;;
+        --notes-file)
+            [ "$#" -ge 2 ] && [ -n "$2" ] || { echo "ERROR: --notes-file requires a non-empty value" >&2; exit 1; }
+            NOTES_FILE="$(resolve_caller_path "$2")"
+            shift 2
+            ;;
+        --output-dir)
+            [ "$#" -ge 2 ] && [ -n "$2" ] || { echo "ERROR: --output-dir requires a non-empty value" >&2; exit 1; }
+            OUTPUT_DIR="$(resolve_caller_path "$2")"
+            shift 2
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "ERROR: unknown argument: $1" >&2
+            usage >&2
+            exit 1
+            ;;
+    esac
+done
+
+resolve_personal_signing_identity() {
+    local requested="$1"
+    local find_out
+    find_out="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+
+    if [ -n "$requested" ]; then
+        case "$requested" in
+            *$'\n'*|*$'\r'*)
+                echo -e "${RED}ERROR: signing identity must not contain newlines.${NC}" >&2
+                return 1
+                ;;
+        esac
+        case "$requested" in
+            "Apple Development:"*)
+                local suffix="${requested#Apple Development:}"
+                suffix="${suffix#"${suffix%%[![:space:]]*}"}"
+                if [ -z "$suffix" ]; then
+                    echo -e "${RED}ERROR: --identity must name a full Apple Development: certificate.${NC}" >&2
+                    return 1
+                fi
+                ;;
+            *)
+                echo -e "${RED}ERROR: personal updates require an \"Apple Development:\" identity (got '$requested').${NC}" >&2
+                return 1
+                ;;
+        esac
+
+        local match_count
+        match_count="$(TARGET="$requested" awk '
+            BEGIN { target = ENVIRON["TARGET"] }
+            $1 ~ /^[0-9]+\)$/ {
+                line = $0
+                if (match(line, /".*"[[:space:]]*$/)) {
+                    cn = substr(line, RSTART + 1, RLENGTH - 1)
+                    sub(/"[[:space:]]*$/, "", cn)
+                    if (cn == target) {
+                        count++
+                    }
+                }
+            }
+            END { print count + 0 }
+        ' <<< "$find_out")"
+        if [ "$match_count" -ne 1 ]; then
+            echo -e "${RED}ERROR: could not find a unique valid keychain identity matching '$requested' (found $match_count).${NC}" >&2
+            return 1
+        fi
+        printf '%s\n' "$requested"
+        return 0
+    fi
+
+    local matches
+    matches="$(awk '
+        $1 ~ /^[0-9]+\)$/ {
+            line = $0
+            if (match(line, /".*"[[:space:]]*$/)) {
+                cn = substr(line, RSTART + 1, RLENGTH - 1)
+                sub(/"[[:space:]]*$/, "", cn)
+                if (index(cn, "Apple Development:") == 1) {
+                    print cn
+                }
+            }
+        }
+    ' <<< "$find_out")"
+    local count
+    count="$(awk 'NF { c++ } END { print c + 0 }' <<< "$matches")"
+    if [ "$count" -eq 0 ]; then
+        echo -e "${RED}ERROR: No valid Apple Development certificate found in login keychain.${NC}" >&2
+        echo -e "${RED}       Create one in Xcode -> Settings -> Accounts -> Manage Certificates.${NC}" >&2
+        return 1
+    fi
+    if [ "$count" -gt 1 ]; then
+        echo -e "${RED}ERROR: Found multiple Apple Development certificates; pass --identity explicitly:${NC}" >&2
+        printf '%s\n' "$matches" >&2
+        return 1
+    fi
+    printf '%s\n' "$matches"
+}
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+cd "$PROJECT_ROOT"
+
+if [ "$DRY_RUN" -eq 0 ] && [ "$ALLOW_DIRTY" -eq 0 ]; then
+    if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+        echo -e "${RED}ERROR: tracked working tree has uncommitted changes. Commit first or pass --allow-dirty.${NC}" >&2
+        exit 1
+    fi
+fi
+
+# Always use the default keychain search list consistently for both lookup and signing.
+unset SIGNING_KEYCHAIN_PATH
+
+IDENTITY="$(resolve_personal_signing_identity "$EXPLICIT_IDENTITY")"
+echo -e "${GREEN}✓ Personal signing identity: ${IDENTITY}${NC}"
+
+echo -e "${BLUE}Step 1: Validating release configuration, lockfiles, and Xcode wrapper...${NC}"
+./scripts/validate-release-config.sh
+./scripts/validate-w1-convergence-lock.sh
+python3 scripts/validate-xcode-wrapper.py
+
+VERSION="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Resources/Info.plist)"
+BUILD="$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" Resources/Info.plist)"
+[[ "$BUILD" =~ ^[0-9]+$ ]] || {
+    echo -e "${RED}ERROR: CFBundleVersion must be numeric (got '$BUILD').${NC}" >&2
+    exit 1
+}
+if [ -z "$TAG" ]; then
+    TAG="v${VERSION}-personal.${BUILD}"
+fi
+[[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-personal\.[0-9]+$ ]] || {
+    echo -e "${RED}ERROR: personal tag must use vMAJOR.MINOR.PATCH-personal.BUILD format (got '$TAG').${NC}" >&2
+    exit 1
+}
+TAG_VERSION="${TAG#v}"
+TAG_VERSION="${TAG_VERSION%%-personal.*}"
+[ "$TAG_VERSION" = "$VERSION" ] || {
+    echo -e "${RED}ERROR: tag version ($TAG_VERSION) does not match Resources/Info.plist ($VERSION).${NC}" >&2
+    exit 1
+}
+echo -e "${GREEN}✓ Version ${VERSION} (build ${BUILD}), personal tag ${TAG}${NC}"
+
+echo -e "${BLUE}Step 2: Checking CFBundleVersion monotonicity against published GitHub releases...${NC}"
+GH_TOKEN_VAL="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
+if [ -z "$GH_TOKEN_VAL" ] && command -v gh >/dev/null 2>&1; then
+    GH_TOKEN_VAL="$(gh auth token 2>/dev/null || true)"
+fi
+first_args=()
+if [ "$FIRST_RELEASE" -eq 1 ]; then
+    first_args=(--allow-first-release)
+fi
+if [ -n "$GH_TOKEN_VAL" ]; then
+    GH_TOKEN="$GH_TOKEN_VAL" python3 scripts/check_sparkle_build.py \
+        --repo "$REPO" \
+        --current-tag "$TAG" \
+        --build "$BUILD" \
+        --info-plist Resources/Info.plist \
+        ${first_args[@]+"${first_args[@]}"}
+else
+    python3 scripts/check_sparkle_build.py \
+        --repo "$REPO" \
+        --current-tag "$TAG" \
+        --build "$BUILD" \
+        --info-plist Resources/Info.plist \
+        ${first_args[@]+"${first_args[@]}"}
+fi
+
+if [ "$DRY_RUN" -eq 0 ]; then
+    command -v gh >/dev/null 2>&1 || { echo -e "${RED}ERROR: gh CLI is required to publish a GitHub release.${NC}" >&2; exit 1; }
+    if [ -z "$GH_TOKEN_VAL" ]; then
+        gh auth status >/dev/null
+    fi
+    if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+        echo -e "${RED}ERROR: release ${TAG} already exists in ${REPO}. Bump CFBundleVersion and choose a new personal tag rather than overwriting an existing release.${NC}" >&2
+        exit 1
+    fi
+fi
+
+TMP_BASE="${TMPDIR:-/tmp}"
+TMP_BASE="${TMP_BASE%/}"
+WORK_DIR="$(mktemp -d "${TMP_BASE}/pathchanger-personal-update.XXXXXX")"
+trap 'rm -rf "$WORK_DIR"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+echo -e "${BLUE}Step 3: Building and signing personal arm64 app bundle...${NC}"
+APP_BUILD_ROOT="${WORK_DIR}/app-build"
+env -u SIGNING_KEYCHAIN_PATH BUILD_CONFIGURATION=release APP_BUNDLE_BUILD_ROOT="$APP_BUILD_ROOT" \
+    ./build-app-bundle.sh "$IDENTITY"
+
+APP="${APP_BUILD_ROOT}/PathChanger.app"
+SPARKLE="${APP}/Contents/Frameworks/Sparkle.framework"
+EXECUTABLE="${APP}/Contents/MacOS/PathChanger"
+
+test -d "$APP"
+test -d "$SPARKLE"
+test -x "$EXECUTABLE"
+test -f "${APP}/Contents/Resources/location_bridge.py"
+test -f "${APP}/Contents/Resources/requirements-location.lock"
+
+ARCHS="$(lipo -archs "$EXECUTABLE")"
+[ "$ARCHS" = "arm64" ] || {
+    echo -e "${RED}ERROR: expected arm64 executable, got '$ARCHS'.${NC}" >&2
+    exit 1
+}
+
+OTOOL_OUT="$(otool -L "$EXECUTABLE")"
+printf '%s\n' "$OTOOL_OUT" | grep -F "@rpath/Sparkle.framework" >/dev/null || {
+    echo -e "${RED}ERROR: executable does not link @rpath/Sparkle.framework.${NC}" >&2
+    exit 1
+}
+
+codesign --verify --deep --strict --verbose=2 "$APP"
+codesign --verify --deep --strict --verbose=2 "$SPARKLE"
+CODESIGN_INFO="$(codesign -dv --verbose=4 "$APP" 2>&1)"
+printf '%s\n' "$CODESIGN_INFO" | grep -E '^CodeDirectory .*runtime' >/dev/null || {
+    echo -e "${RED}ERROR: hardened runtime flag missing on signed app.${NC}" >&2
+    exit 1
+}
+printf '%s\n' "$CODESIGN_INFO" | grep -F 'Authority=Apple Development:' >/dev/null || {
+    echo -e "${RED}ERROR: signed app Authority is not Apple Development.${NC}" >&2
+    exit 1
+}
+printf '%s\n' "$CODESIGN_INFO" | grep -E '^TeamIdentifier=[A-Z0-9]{10}$' >/dev/null || {
+    echo -e "${RED}ERROR: signed app lacks a valid 10-character TeamIdentifier.${NC}" >&2
+    exit 1
+}
+if printf '%s\n' "$CODESIGN_INFO" | grep -F 'TeamIdentifier=not set' >/dev/null; then
+    echo -e "${RED}ERROR: signed app has TeamIdentifier=not set.${NC}" >&2
+    exit 1
+fi
+
+for lang in en ja; do
+    TABLE="${APP}/Contents/Resources/${lang}.lproj/Localizable.strings"
+    test -f "$TABLE"
+    plutil -lint "$TABLE"
+done
+resolve_setting_title() {
+    plutil -convert json -o - "${APP}/Contents/Resources/$1.lproj/Localizable.strings" \
+        | python3 -c 'import json,sys; print(json.load(sys.stdin)["settings.title"])'
+}
+test "$(resolve_setting_title en)" = "Settings" || { echo -e "${RED}ERROR: en settings.title mismatch${NC}" >&2; exit 1; }
+test "$(resolve_setting_title ja)" = "設定" || { echo -e "${RED}ERROR: ja settings.title mismatch${NC}" >&2; exit 1; }
+
+APP_XATTRS="$(xattr -lr "$APP")"
+if printf '%s\n' "$APP_XATTRS" | grep -E 'com\.apple\.(FinderInfo|ResourceFork|provenance|fileprovider\.fpfs#P)'; then
+    echo -e "${RED}ERROR: forbidden extended attributes remain in app bundle.${NC}" >&2
+    exit 1
+fi
+
+echo -e "${BLUE}Step 4: Creating clean DMG...${NC}"
+DMG_PATH="${WORK_DIR}/PathChanger-${VERSION}.dmg"
+hdiutil create \
+    -volname "PathChanger" \
+    -srcfolder "$APP" \
+    -ov \
+    -format UDZO \
+    "$DMG_PATH"
+test -s "$DMG_PATH"
+xattr -c "$DMG_PATH"
+hdiutil verify "$DMG_PATH"
+DMG_XATTRS="$(xattr -l "$DMG_PATH")"
+if printf '%s\n' "$DMG_XATTRS" | grep -E 'com\.apple\.(FinderInfo|ResourceFork|provenance|fileprovider\.fpfs#P)'; then
+    echo -e "${RED}ERROR: forbidden extended attributes remain on DMG.${NC}" >&2
+    exit 1
+fi
+
+echo -e "${BLUE}Step 5: Downloading and verifying pinned Sparkle ${SPARKLE_VERSION} tools...${NC}"
+SPARKLE_ARCHIVE="${WORK_DIR}/sparkle.tar.xz"
+SPARKLE_DIR="${WORK_DIR}/sparkle-tools"
+curl --fail --location --retry 3 -o "$SPARKLE_ARCHIVE" \
+    "https://github.com/sparkle-project/Sparkle/releases/download/${SPARKLE_VERSION}/Sparkle-${SPARKLE_VERSION}.tar.xz"
+printf '%s  %s\n' "$SPARKLE_SHA256" "$SPARKLE_ARCHIVE" | shasum -a 256 -c -
+mkdir -p "$SPARKLE_DIR"
+tar -xf "$SPARKLE_ARCHIVE" -C "$SPARKLE_DIR"
+test -x "${SPARKLE_DIR}/bin/sign_update"
+
+echo -e "${BLUE}Step 6: Signing DMG with Sparkle Ed25519 and verifying against bundled SUPublicEDKey...${NC}"
+if [ -n "$ED_KEY_FILE" ]; then
+    test -f "$ED_KEY_FILE" && test -r "$ED_KEY_FILE"
+    SIGN_UPDATE_OUTPUT="$("${SPARKLE_DIR}/bin/sign_update" "$DMG_PATH" -f "$ED_KEY_FILE")"
+else
+    SIGN_UPDATE_OUTPUT="$("${SPARKLE_DIR}/bin/sign_update" "$DMG_PATH")"
+fi
+
+SIGNATURE="$(SIGN_UPDATE_OUTPUT="$SIGN_UPDATE_OUTPUT" python3 - <<'PY'
+import os, re
+output = os.environ["SIGN_UPDATE_OUTPUT"].strip()
+match = re.search(r'sparkle:edSignature="([^"]+)"', output)
+if not match:
+    raise SystemExit("sign_update output lacks sparkle:edSignature")
+print(match.group(1))
+PY
+)"
+[ -n "$SIGNATURE" ]
+
+SPARKLE_PUB="$(/usr/libexec/PlistBuddy -c "Print :SUPublicEDKey" "${APP}/Contents/Info.plist")"
+DMG_PATH="$DMG_PATH" SPARKLE_SIG="$SIGNATURE" SPARKLE_PUB="$SPARKLE_PUB" swift -e '
+import CryptoKit
+import Foundation
+let env = ProcessInfo.processInfo.environment
+guard let path = env["DMG_PATH"],
+      let sigB64 = env["SPARKLE_SIG"],
+      let pubB64 = env["SPARKLE_PUB"],
+      let sig = Data(base64Encoded: sigB64),
+      let pub = Data(base64Encoded: pubB64),
+      let key = try? Curve25519.Signing.PublicKey(rawRepresentation: pub),
+      let payload = try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe),
+      key.isValidSignature(sig, for: payload) else {
+  fputs("Sparkle Ed25519 signature does not verify against bundled SUPublicEDKey\n", stderr)
+  exit(1)
+}
+print("Sparkle Ed25519 signature verified against bundled SUPublicEDKey")
+'
+
+echo -e "${BLUE}Step 7: Generating Sparkle appcast.xml...${NC}"
+APPCAST_PATH="${WORK_DIR}/appcast.xml"
+BANNER="Personal update build (${VERSION}, build ${BUILD}) signed with Apple Development for the owner's Mac. This build is un-notarized (not Developer ID notarized for public Gatekeeper distribution)."
+EXTRA_NOTES=""
+if [ -n "$NOTES_FILE" ]; then
+    test -f "$NOTES_FILE" && test -r "$NOTES_FILE"
+    EXTRA_NOTES="$(cat -- "$NOTES_FILE")"
+fi
+if [ -n "$EXTRA_NOTES" ]; then
+    RELEASE_NOTES="$(printf '%s\n\n%s\n' "$BANNER" "$EXTRA_NOTES")"
+else
+    RELEASE_NOTES="$BANNER"
+fi
+
+RELEASE_NOTES="$RELEASE_NOTES" SIGNATURE="$SIGNATURE" python3 scripts/gen_appcast.py \
+    --version "$VERSION" \
+    --build "$BUILD" \
+    --dmg-path "$DMG_PATH" \
+    --repo "$REPO" \
+    --tag "$TAG" \
+    --output "$APPCAST_PATH"
+
+if [ -n "$OUTPUT_DIR" ]; then
+    mkdir -p -- "$OUTPUT_DIR"
+    cp -- "$DMG_PATH" "$OUTPUT_DIR/"
+    cp -- "$APPCAST_PATH" "$OUTPUT_DIR/"
+    echo -e "${GREEN}✓ Copied verified artifacts to ${OUTPUT_DIR}${NC}"
+fi
+
+if [ "$DRY_RUN" -eq 1 ]; then
+    echo ""
+    echo -e "${GREEN}============================================${NC}"
+    echo -e "${GREEN}✓ Personal update dry-run succeeded!${NC}"
+    echo -e "${GREEN}============================================${NC}"
+    echo -e "  Tag:       ${TAG} (version ${VERSION}, build ${BUILD})"
+    echo -e "  Identity:  ${IDENTITY}"
+    echo -e "  Ed25519:   Verified against SUPublicEDKey"
+    echo -e "  Upload:    Skipped (--dry-run)"
+    exit 0
+fi
+
+echo -e "${BLUE}Step 8: Publishing GitHub Release ${TAG} (${REPO})...${NC}"
+TARGET_COMMIT="$(git rev-parse HEAD)"
+NOTES_OUT="${WORK_DIR}/release-notes.md"
+printf '%s\n' "$RELEASE_NOTES" > "$NOTES_OUT"
+
+gh release create "$TAG" "$DMG_PATH" "$APPCAST_PATH" \
+    --repo "$REPO" \
+    --target "$TARGET_COMMIT" \
+    --title "PathChanger ${VERSION} (Personal Build ${BUILD})" \
+    --notes-file "$NOTES_OUT"
+
+echo ""
+echo -e "${GREEN}============================================${NC}"
+echo -e "${GREEN}✓ Published personal update ${TAG} (build ${BUILD})!${NC}"
+echo -e "${GREEN}============================================${NC}"
+echo -e "${YELLOW}Open PathChanger and click Settings → About → Check for Updates… (or PathChanger → Check for Updates…).${NC}"
