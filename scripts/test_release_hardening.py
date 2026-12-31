@@ -589,6 +589,20 @@ def check_release_workflows() -> None:
             and "provenance" not in code,
             f"{wf_name} rejects FinderInfo/ResourceFork/quarantine/fpfs#P without failing on com.apple.provenance",
         )
+
+        # 3. Sparkle Ed25519 signature must be cryptographically verified against the built app's
+        #    bundled SUPublicEDKey via CryptoKit BEFORE publishing signature output or uploading.
+        plist_pos = code.find('Print :SUPublicEDKey" "$APP_PLIST"')
+        crypto_pos = code.find("key.isValidSignature(sig, for: payload)")
+        out_pos = code.find('echo "signature=$SIGNATURE" >> "$GITHUB_OUTPUT"')
+        report(
+            'APP_PLIST="${APP_BUNDLE_BUILD_ROOT}/PathChanger.app/Contents/Info.plist"' in code
+            and "Curve25519.Signing.PublicKey(rawRepresentation: pub)" in code
+            and "unset SPARKLE_PRIVATE_KEY" in code
+            and 0 <= plist_pos < crypto_pos < out_pos,
+            f"{wf_name} verifies Sparkle Ed25519 signature against bundled SUPublicEDKey via CryptoKit before emitting signature output",
+            f"positions={(plist_pos, crypto_pos, out_pos)}",
+        )
     cci_text = (ROOT / ".circleci" / "config.yml").read_text(encoding="utf-8")
     cci_code = strip_comments(cci_text)
     report(
