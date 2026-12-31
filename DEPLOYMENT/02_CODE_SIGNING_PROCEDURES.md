@@ -156,7 +156,7 @@ Owner-only workflow to publish a personal update (coding agents never run `scrip
    # Subsequent personal releases:
    ./scripts/publish-personal-update.sh
    ```
-4. In your installed `PathChanger.app` (`"$APP_PATH"` from Step 2 — `/Applications/PathChanger.app` or `~/Applications/PathChanger.app`), open **PathChanger → Check for Updates…** (or **Settings → About → Updates**) to download, Ed25519-verify, and install the update in place while preserving your `"PathChanger Local Signing"` bundle identity and macOS privacy grants.
+4. In your installed `PathChanger.app` (`"$APP_PATH"` from Step 2 — `/Applications/PathChanger.app`, `~/Applications/PathChanger.app`, or `dist/PathChanger.app`), open **PathChanger → Check for Updates…** (or **Settings → About → Updates**) to download, Ed25519-verify, and install the update in place while preserving your `"PathChanger Local Signing"` bundle identity and macOS privacy grants.
 
 ---
 
