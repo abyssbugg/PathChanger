@@ -161,6 +161,7 @@ def check_static_contract() -> None:
         and "SPARKLE_CODESIGN_INFO=" in code
         and "CODESIGN_NO_EXEC=" in code
         and "DR_INFO=" in code
+        and "DR_REQ_LINES=" in code
         and "Identifier=com.pathchanger.app" in code
         and "Authority=${IDENTITY}" in code
         and "APP_AUTH_COUNT=" in code
@@ -168,7 +169,7 @@ def check_static_contract() -> None:
         and "Signature=adhoc" in code
         and "cdhash" in code
         and r'certificate (leaf|root) = H\"${IDENTITY_SHA}\"' in code,
-        "verifies app & Sparkle Authority, single Authority, no Hardened Runtime, no cdhash, exact leaf|root IDENTITY_SHA DR, and zero email/Apple-ID leakage (excluding Executable path)",
+        "verifies app & Sparkle Authority, single Authority, no Hardened Runtime, DR_REQ_LINES cdhash filter, exact leaf|root IDENTITY_SHA DR, and zero email/Apple-ID leakage",
     )
     report(
         re.search(r"(?m)^\s*if\s+xattr\b", code) is None
@@ -368,12 +369,12 @@ def check_cli_and_identity_guards() -> None:
 
         default_pem, default_sha = make_self_signed("default", "PathChanger Local Signing")
         custom_pem, custom_sha = make_self_signed("custom", "Example Local Signer")
-        email_dn_pem, email_dn_sha = make_self_signed("emaildn", "Leaky Cert", extra_dn="emailAddress=leak@example.com")
-        email_san_pem, email_san_sha = make_self_signed("emailsan", "Leaky SAN", san="email:leak@example.com")
-        org_dn_pem, org_dn_sha = make_self_signed("orgdn", "Personal Org Cert", extra_dn="O=Personal Real Name\nL=Personal City")
-        no_eku_pem, no_eku_sha = make_self_signed("noeku", "Code Signing Spoof", include_eku=False)
+        email_dn_pem, email_dn_sha = make_self_signed("emaildn", "PathChanger Local Signing", extra_dn="emailAddress=leak@example.com")
+        email_san_pem, email_san_sha = make_self_signed("emailsan", "PathChanger Local Signing", san="email:leak@example.com")
+        org_dn_pem, org_dn_sha = make_self_signed("orgdn", "PathChanger Local Signing", extra_dn="O=Personal Real Name\nL=Personal City")
+        no_eku_pem, no_eku_sha = make_self_signed("noeku", "PathChanger Local Signing", include_eku=False)
 
-        # CA-signed cert (subject != issuer)
+        # CA-signed cert (subject != issuer) AND same-DN cert signed by a DIFFERENT CA key
         ca_pem = tmp_path / "ca.pem"
         ca_key = tmp_path / "ca.key"
         subprocess.run(  # nosec B603
@@ -386,7 +387,7 @@ def check_cli_and_identity_guards() -> None:
         leaf_ext.write_text("basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=critical,codeSigning\n", encoding="utf-8")
         subprocess.run(  # nosec B603
             ["/usr/bin/openssl", "req", "-new", "-newkey", "rsa:2048", "-nodes",
-             "-keyout", str(tmp_path / "leaf.key"), "-out", str(leaf_csr), "-subj", "/CN=Not Self Signed"],
+             "-keyout", str(tmp_path / "leaf.key"), "-out", str(leaf_csr), "-subj", "/CN=PathChanger Local Signing"],
             check=True, capture_output=True, text=True, timeout=20,
         )
         leaf_pem = tmp_path / "leaf.pem"
@@ -401,6 +402,25 @@ def check_cli_and_identity_guards() -> None:
             text=True, timeout=10,
         ).split("=", 1)[1].strip().replace(":", "").upper()
 
+        samedn_ca_pem = tmp_path / "samedn_ca.pem"
+        samedn_ca_key = tmp_path / "samedn_ca.key"
+        subprocess.run(  # nosec B603
+            ["/usr/bin/openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+             "-keyout", str(samedn_ca_key), "-out", str(samedn_ca_pem), "-days", "365", "-subj", "/CN=PathChanger Local Signing"],
+            check=True, capture_output=True, text=True, timeout=20,
+        )
+        samedn_pem = tmp_path / "samedn.pem"
+        subprocess.run(  # nosec B603
+            ["/usr/bin/openssl", "x509", "-req", "-in", str(leaf_csr),
+             "-CA", str(samedn_ca_pem), "-CAkey", str(samedn_ca_key), "-CAcreateserial",
+             "-out", str(samedn_pem), "-days", "365", "-extfile", str(leaf_ext)],
+            check=True, capture_output=True, text=True, timeout=20,
+        )
+        samedn_sha = subprocess.check_output(  # nosec B603
+            ["/usr/bin/openssl", "x509", "-in", str(samedn_pem), "-noout", "-fingerprint", "-sha1"],
+            text=True, timeout=10,
+        ).split("=", 1)[1].strip().replace(":", "").upper()
+
         certs_bundle = tmp_path / "certs.bundle"
         bundle_parts = []
         for sha, pem in (
@@ -411,6 +431,7 @@ def check_cli_and_identity_guards() -> None:
             (org_dn_sha, org_dn_pem),
             (no_eku_sha, no_eku_pem),
             (leaf_sha, leaf_pem),
+            (samedn_sha, samedn_pem),
         ):
             bundle_parts.append(f"SHA-1 hash: {sha}\n" + pem.read_text(encoding="utf-8"))
         certs_bundle.write_text("\n".join(bundle_parts), encoding="utf-8")
@@ -448,39 +469,35 @@ def check_cli_and_identity_guards() -> None:
             f'  2) {custom_sha} "PathChanger Local Signing"\n'
             '     2 valid identities found'
         )
-        all_certs = (
-            f'  1) {default_sha} "PathChanger Local Signing"\n'
-            f'  2) {custom_sha} "Example Local Signer"\n'
-            f'  3) {email_dn_sha} "Leaky Cert"\n'
-            f'  4) {email_san_sha} "Leaky SAN"\n'
-            f'  5) {org_dn_sha} "Personal Org Cert"\n'
-            f'  6) {no_eku_sha} "Code Signing Spoof"\n'
-            f'  7) {leaf_sha} "Not Self Signed"\n'
-            '  8) AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA "Apple Development: owner@example.com (TEAM123456)"\n'
-            '  9) CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC "Developer ID Application: Org (TEAM999999)"\n'
-            '     9 valid identities found'
-        )
+        custom_present = f'  1) {custom_sha} "Example Local Signer"\n     1 valid identities found'
+        email_dn_present = f'  1) {email_dn_sha} "PathChanger Local Signing"\n     1 valid identities found'
+        email_san_present = f'  1) {email_san_sha} "PathChanger Local Signing"\n     1 valid identities found'
+        org_dn_present = f'  1) {org_dn_sha} "PathChanger Local Signing"\n     1 valid identities found'
+        no_eku_present = f'  1) {no_eku_sha} "PathChanger Local Signing"\n     1 valid identities found'
+        ca_signed_present = f'  1) {leaf_sha} "PathChanger Local Signing"\n     1 valid identities found'
+        samedn_diffkey_present = f'  1) {samedn_sha} "PathChanger Local Signing"\n     1 valid identities found'
 
         base_env = dict(os.environ, PATH=f"{fake_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}")
         cases = [
-            ("", default_present, True, "auto-resolves anonymous default 'PathChanger Local Signing' even when Apple Development also exists", f"PathChanger Local Signing\t{default_sha}"),
+            ("", default_present, True, "auto-resolves fixed 'PathChanger Local Signing' even when Apple Development also exists", f"PathChanger Local Signing\t{default_sha}"),
+            ("PathChanger Local Signing", default_present, True, "accepts explicit fixed 'PathChanger Local Signing' identity", f"PathChanger Local Signing\t{default_sha}"),
             ("", only_apple_dev, False, "refuses auto-resolution when only Apple Development exists (never leaks Apple ID email)", "PathChanger Local Signing"),
             ("", dup_default, False, "rejects duplicate default PathChanger Local Signing certs", "found 2"),
-            ("Example Local Signer", all_certs, True, "accepts explicit anonymous self-signed Code Signing identity", f"Example Local Signer\t{custom_sha}"),
-            ("-", all_certs, False, "rejects ad-hoc '-' identity", "self-signed"),
-            ("Apple Development: owner@example.com (TEAM123456)", all_certs, False, "rejects Apple Development identity (prevents personal email leak)", "anonymous self-signed"),
-            ("apple development: lowercase", all_certs, False, "rejects lowercase Apple Development prefix", "anonymous self-signed"),
-            ("Developer ID Application: Org (TEAM999999)", all_certs, False, "rejects Developer ID identity in personal script", "anonymous self-signed"),
-            ("Mac Developer: Someone", all_certs, False, "rejects Mac Developer identity", "anonymous self-signed"),
-            ("owner@example.com", all_certs, False, "rejects identity containing '@' email", "email"),
-            ("PathChanger\nEvil", all_certs, False, "rejects LF newline in identity", "newlines"),
-            ("PathChanger\rEvil", all_certs, False, "rejects CR newline in identity", "newlines"),
-            ("Missing Cert", all_certs, False, "rejects identity absent from keychain", "could not find"),
-            ("Leaky Cert", all_certs, False, "rejects self-signed cert containing emailAddress in Subject", "email"),
-            ("Leaky SAN", all_certs, False, "rejects self-signed cert containing email in SubjectAltName", "email"),
-            ("Personal Org Cert", all_certs, False, "rejects self-signed cert containing personal O=/L= Subject DN attributes", "unexpected Subject DN"),
-            ("Code Signing Spoof", all_certs, False, "rejects self-signed cert whose CN says 'Code Signing' but lacks EKU", "Code Signing"),
-            ("Not Self Signed", all_certs, False, "rejects CA-signed non-self-signed certificate", "self-signed"),
+            ("Example Local Signer", custom_present, False, "rejects arbitrary caller-supplied CN (prevents real names in public release metadata)", "fixed non-identifying CN"),
+            ("-", default_present, False, "rejects ad-hoc '-' identity", "self-signed"),
+            ("Apple Development: owner@example.com (TEAM123456)", default_present, False, "rejects Apple Development identity (prevents personal email leak)", "anonymous self-signed"),
+            ("apple development: lowercase", default_present, False, "rejects lowercase Apple Development prefix", "anonymous self-signed"),
+            ("Developer ID Application: Org (TEAM999999)", default_present, False, "rejects Developer ID identity in personal script", "anonymous self-signed"),
+            ("Mac Developer: Someone", default_present, False, "rejects Mac Developer identity", "anonymous self-signed"),
+            ("owner@example.com", default_present, False, "rejects identity containing '@' email", "email"),
+            ("PathChanger\nEvil", default_present, False, "rejects LF newline in identity", "newlines"),
+            ("PathChanger\rEvil", default_present, False, "rejects CR newline in identity", "newlines"),
+            ("", email_dn_present, False, "rejects self-signed cert containing emailAddress in Subject", "email"),
+            ("", email_san_present, False, "rejects self-signed cert containing email in SubjectAltName", "email"),
+            ("", org_dn_present, False, "rejects self-signed cert containing personal O=/L= Subject DN attributes", "unexpected Subject DN"),
+            ("", no_eku_present, False, "rejects self-signed cert lacking Code Signing EKU", "Code Signing"),
+            ("", ca_signed_present, False, "rejects CA-signed non-self-signed certificate", "self-signed"),
+            ("", samedn_diffkey_present, False, "rejects same-DN certificate signed by a different key (cryptographic check)", "cryptographic self-signature"),
         ]
         for arg, fake_out, expect_ok, label, expected_text in cases:
             env = dict(base_env, FAKE_IDENTITIES=fake_out)

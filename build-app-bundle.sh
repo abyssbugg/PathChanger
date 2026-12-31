@@ -33,7 +33,7 @@ APP_BUNDLE_NAME="$APP_NAME.app"
 ENTITLEMENTS_FILE="Resources/PathChanger.entitlements"
 BUILD_CONFIGURATION="${BUILD_CONFIGURATION:-release}"
 APP_BUNDLE_BUILD_ROOT="${APP_BUNDLE_BUILD_ROOT:-build}"
-REQUIRE_PRODUCTION_SIGNING="${REQUIRE_PRODUCTION_SIGNING:-0}"
+REQUIRE_PRODUCTION_SIGNING="${REQUIRE_PRODUCTION_SIGNING-0}"
 case "$REQUIRE_PRODUCTION_SIGNING" in
     0|1) ;;
     *)
@@ -158,6 +158,10 @@ validate_production_signing_identity() {
     return 1
 }
 
+# Returns:
+#   0 = confirmed anonymous self-signed Code Signing certificate (cryptographically verified)
+#   1 = confirmed NOT a local anonymous self-signed Code Signing certificate
+#   2 = keychain inspection command failed (caller must abort rather than guessing)
 is_local_self_signed_identity() {
     local identity="$1"
     [ -n "$identity" ] && [ "$identity" != "-" ] || return 1
@@ -182,7 +186,10 @@ is_local_self_signed_identity() {
     fi
 
     local find_out
-    find_out="$("${find_cmd[@]}" 2>/dev/null || true)"
+    if ! find_out="$("${find_cmd[@]}" 2>/dev/null)"; then
+        echo -e "${RED}ERROR: keychain inspection failed while running 'security find-identity'; refusing to guess signing mode.${NC}" >&2
+        return 2
+    fi
     local matched_rows
     matched_rows="$(TARGET="$identity" awk '
         BEGIN {
@@ -210,13 +217,16 @@ is_local_self_signed_identity() {
     resolved_cn="$(awk -F'\t' 'NF { print $2; exit }' <<< "$matched_rows")"
     resolved_cn_lower="$(printf '%s' "$resolved_cn" | tr '[:upper:]' '[:lower:]')"
     case "$resolved_cn_lower" in
-        "apple development"*|"apple distribution"*|"developer id"*|"mac developer"*|"3rd party mac developer"*|"iphone "*)
+        "apple development"*|"apple distribution"*|"developer id"*|"mac developer"*|"3rd party mac developer"*|"iphone "*|*"@"*)
             return 1
             ;;
     esac
 
     local certs_out pem
-    certs_out="$("${cert_cmd[@]}" 2>/dev/null || true)"
+    if ! certs_out="$("${cert_cmd[@]}" 2>/dev/null)"; then
+        echo -e "${RED}ERROR: keychain inspection failed while running 'security find-certificate'; refusing to guess signing mode.${NC}" >&2
+        return 2
+    fi
     pem="$(TARGET_SHA="$target_sha" awk '
         BEGIN { want = toupper(ENVIRON["TARGET_SHA"]); hit = 0; printing = 0; found = 0 }
         found { next }
@@ -234,35 +244,102 @@ is_local_self_signed_identity() {
     ' <<< "$certs_out")"
     [ -n "$pem" ] || return 1
 
-    local subj iss subj_dn iss_dn cert_exts
-    subj="$(/usr/bin/openssl x509 -noout -subject -nameopt RFC2253 <<< "$pem" 2>/dev/null || true)"
-    iss="$(/usr/bin/openssl x509 -noout -issuer -nameopt RFC2253 <<< "$pem" 2>/dev/null || true)"
-    subj_dn="${subj#*=}"
-    subj_dn="${subj_dn#"${subj_dn%%[![:space:]]*}"}"
-    iss_dn="${iss#*=}"
-    iss_dn="${iss_dn#"${iss_dn%%[![:space:]]*}"}"
-    [ -n "$subj_dn" ] && [ "$subj_dn" = "$iss_dn" ] || return 1
+    # Cryptographically verify self-signature against the cert's own public key, strict CN-only
+    # RFC2253 Subject=Issuer=CN=<resolved_cn>, zero email/SAN, and Code Signing X509v3 EKU.
+    CERT_PEM="$pem" python3 - "$resolved_cn" <<'PY' || return 1
+import os, subprocess, sys, tempfile
+from pathlib import Path
 
-    cert_exts="$(/usr/bin/openssl x509 -noout -text \
-        -certopt no_header,no_version,no_serial,no_signame,no_validity,no_subject,no_issuer,no_pubkey,no_sigdump,no_aux \
-        <<< "$pem" 2>/dev/null || true)"
-    awk '
-        BEGIN { in_eku = 0; ok = 0 }
-        /^[[:space:]]*X509v3 / {
-            in_eku = (index($0, "X509v3 Extended Key Usage:") > 0)
-            next
-        }
-        in_eku {
-            n = split($0, parts, ",")
-            for (i = 1; i <= n; i++) {
-                v = parts[i]
-                gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
-                if (v == "Code Signing" || v == "1.3.6.1.5.5.7.3.3") { ok = 1 }
-            }
-            in_eku = 0
-        }
-        END { exit(ok ? 0 : 1) }
-    ' <<< "$cert_exts" || return 1
+expected_cn = sys.argv[1]
+pem_bytes = os.environ["CERT_PEM"].encode("utf-8")
+
+def read_tlv(buf: bytes, off: int):
+    tag = buf[off]
+    b1 = buf[off + 1]
+    if b1 < 0x80:
+        length, hdr = b1, 2
+    else:
+        n = b1 & 0x7F
+        length = int.from_bytes(buf[off + 2 : off + 2 + n], "big")
+        hdr = 2 + n
+    return tag, off, off + hdr, off + hdr + length
+
+with tempfile.TemporaryDirectory(prefix="pc-cert-verify-") as d:
+    p = Path(d)
+    cert_pem = p / "cert.pem"
+    cert_der = p / "cert.der"
+    pub_pem = p / "pub.pem"
+    tbs_der = p / "tbs.der"
+    sig_bin = p / "sig.bin"
+    cert_pem.write_bytes(pem_bytes)
+
+    def x509(*args: str) -> str:
+        return subprocess.check_output(["/usr/bin/openssl", "x509", "-in", str(cert_pem), *args], text=True, stderr=subprocess.DEVNULL)
+
+    try:
+        subj = x509("-noout", "-subject", "-nameopt", "RFC2253").split("=", 1)[1].strip()
+        iss = x509("-noout", "-issuer", "-nameopt", "RFC2253").split("=", 1)[1].strip()
+        email = x509("-noout", "-email").strip()
+        exts = x509(
+            "-noout", "-text", "-certopt",
+            "no_header,no_version,no_serial,no_signame,no_validity,no_subject,no_issuer,no_pubkey,no_sigdump,no_aux",
+        )
+        full_text = x509("-noout", "-text")
+        pub_pem.write_text(x509("-noout", "-pubkey"), encoding="utf-8")
+        subprocess.run(["/usr/bin/openssl", "x509", "-in", str(cert_pem), "-outform", "DER", "-out", str(cert_der)], check=True, capture_output=True)
+    except Exception:
+        sys.exit(1)
+
+    if not subj or subj != f"CN={expected_cn}" or iss != f"CN={expected_cn}":
+        sys.exit(1)
+    if email or "@" in exts or "emailaddress" in exts.lower() or "subject alternative name" in exts.lower():
+        sys.exit(1)
+
+    in_eku = False
+    has_codesign_eku = False
+    for line in exts.splitlines():
+        if line.lstrip().startswith("X509v3 "):
+            in_eku = "X509v3 Extended Key Usage:" in line
+            continue
+        if in_eku:
+            for item in line.split(","):
+                if item.strip() in ("Code Signing", "1.3.6.1.5.5.7.3.3"):
+                    has_codesign_eku = True
+            in_eku = False
+    if not has_codesign_eku:
+        sys.exit(1)
+
+    hash_flag = None
+    for line in full_text.splitlines():
+        low = line.strip().lower()
+        if low.startswith("signature algorithm:"):
+            for alg, flag in (("sha256", "-sha256"), ("sha384", "-sha384"), ("sha512", "-sha512"), ("sha1", "-sha1")):
+                if alg in low:
+                    hash_flag = flag
+                    break
+            break
+    if not hash_flag:
+        sys.exit(1)
+
+    try:
+        der = cert_der.read_bytes()
+        t0, _, c0, e0 = read_tlv(der, 0)
+        t1, s1, _, e1 = read_tlv(der, c0)
+        t2, _, _, e2 = read_tlv(der, e1)
+        t3, _, c3, e3 = read_tlv(der, e2)
+        if not (t0 == 0x30 and e0 == len(der) and t1 == 0x30 and t2 == 0x30 and t3 == 0x03 and der[c3] == 0x00 and e3 == e0):
+            sys.exit(1)
+        tbs_der.write_bytes(der[s1:e1])
+        sig_bin.write_bytes(der[c3 + 1 : e3])
+        res = subprocess.run(
+            ["/usr/bin/openssl", "dgst", hash_flag, "-verify", str(pub_pem), "-signature", str(sig_bin), str(tbs_der)],
+            capture_output=True, text=True,
+        )
+        if res.returncode != 0 or "Verified OK" not in res.stdout:
+            sys.exit(1)
+    except Exception:
+        sys.exit(1)
+PY
 
     LOCAL_SELF_SIGNED_SHA="$target_sha"
     return 0
@@ -273,8 +350,14 @@ if [ "$REQUIRE_PRODUCTION_SIGNING" = "1" ]; then
 fi
 LOCAL_SELF_SIGNED=0
 LOCAL_SELF_SIGNED_SHA=""
-if [ "$REQUIRE_PRODUCTION_SIGNING" != "1" ] && [ "$SIGNING_IDENTITY" != "-" ] && is_local_self_signed_identity "$SIGNING_IDENTITY"; then
-    LOCAL_SELF_SIGNED=1
+if [ "$REQUIRE_PRODUCTION_SIGNING" != "1" ] && [ "$SIGNING_IDENTITY" != "-" ]; then
+    SS_RC=0
+    is_local_self_signed_identity "$SIGNING_IDENTITY" || SS_RC=$?
+    if [ "$SS_RC" -eq 0 ]; then
+        LOCAL_SELF_SIGNED=1
+    elif [ "$SS_RC" -ne 1 ]; then
+        exit 1
+    fi
 fi
 
 echo -e "${BLUE}============================================${NC}"

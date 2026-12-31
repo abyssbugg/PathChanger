@@ -15,12 +15,17 @@
 #       https://github.com/abyssbugg/PathChanger/releases/download/personal-feed/appcast.xml
 #   * Production builds (REQUIRE_PRODUCTION_SIGNING=1 / Developer ID Application)
 #     keep Resources/Info.plist untouched (/releases/latest/download/appcast.xml).
-#   * This script requires an anonymous self-signed Code Signing certificate (default
-#     CN: "PathChanger Local Signing", created via ./scripts/setup-local-signing-cert.sh),
-#     refuses Apple Development / Developer ID / email-bearing certificates so personal
-#     metadata cannot leak into public prerelease assets, publishes immutable versioned
-#     assets to tag v<VERSION>-personal.<BUILD> marked --prerelease (never /releases/latest),
-#     and updates the dedicated --prerelease "personal-feed" release with appcast.xml.
+#   * This script requires the fixed, non-identifying anonymous self-signed Code Signing
+#     certificate "PathChanger Local Signing" (created via ./scripts/setup-local-signing-cert.sh),
+#     refuses Apple Development / Developer ID / email-bearing / arbitrary user-named
+#     certificates so personal metadata cannot leak into public prerelease assets or banners,
+#     publishes immutable versioned assets to tag v<VERSION>-personal.<BUILD> marked
+#     --prerelease (never /releases/latest), and updates the dedicated --prerelease
+#     "personal-feed" release with appcast.xml.
+#   * MIGRATION: Because Sparkle verifies code-signing continuity against the currently
+#     installed app, perform a one-time local reinstall with "PathChanger Local Signing"
+#     (./install.sh "PathChanger Local Signing") to replace any previous ad-hoc or Apple
+#     Development install before checking for self-signed updates in-app.
 #   * .github/workflows/release.yml skips prereleases, -personal tags, and personal-feed;
 #     check_sparkle_build.py separates --channel production and --channel personal sequences.
 #
@@ -152,7 +157,7 @@ resolve_personal_signing_identity() {
             return 1
             ;;
         "-")
-            echo -e "${RED}ERROR: ad-hoc '-' is forbidden; personal updates require a reusable anonymous self-signed Code Signing certificate.${NC}" >&2
+            echo -e "${RED}ERROR: ad-hoc '-' is forbidden; personal updates require the fixed anonymous self-signed Code Signing certificate '${DEFAULT_IDENTITY}'.${NC}" >&2
             return 1
             ;;
     esac
@@ -160,8 +165,8 @@ resolve_personal_signing_identity() {
     target_lower="$(printf '%s' "$target" | tr '[:upper:]' '[:lower:]')"
     case "$target_lower" in
         "apple development"*|"apple distribution"*|"developer id"*|"mac developer"*|"3rd party mac developer"*|"iphone "*)
-            echo -e "${RED}ERROR: personal updates require an anonymous self-signed Code Signing certificate, not Apple-issued '${target}' (which embeds Apple ID / personal metadata).${NC}" >&2
-            echo -e "${RED}       Create one with: ./scripts/setup-local-signing-cert.sh${NC}" >&2
+            echo -e "${RED}ERROR: personal updates require an anonymous self-signed Code Signing certificate ('${DEFAULT_IDENTITY}'), not Apple-issued '${target}' (which embeds Apple ID / personal metadata).${NC}" >&2
+            echo -e "${RED}       Create it with: ./scripts/setup-local-signing-cert.sh${NC}" >&2
             return 1
             ;;
         *"@"*)
@@ -173,9 +178,16 @@ resolve_personal_signing_identity() {
         echo -e "${RED}ERROR: signing identity must not be blank.${NC}" >&2
         return 1
     fi
+    if [ "$target" != "$DEFAULT_IDENTITY" ]; then
+        echo -e "${RED}ERROR: personal prereleases require the fixed non-identifying CN '${DEFAULT_IDENTITY}' (got '${target}') so caller-supplied names cannot leak into public release metadata.${NC}" >&2
+        return 1
+    fi
 
     local find_out
-    find_out="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+    if ! find_out="$(security find-identity -v -p codesigning 2>/dev/null)"; then
+        echo -e "${RED}ERROR: failed to query login keychain identities via 'security find-identity'.${NC}" >&2
+        return 1
+    fi
     local matched_shas
     matched_shas="$(TARGET="$target" awk '
         BEGIN { target = ENVIRON["TARGET"] }
@@ -194,7 +206,7 @@ resolve_personal_signing_identity() {
     match_count="$(awk 'NF { c++ } END { print c + 0 }' <<< "$matched_shas")"
     if [ "$match_count" -ne 1 ]; then
         echo -e "${RED}ERROR: could not find a unique valid keychain identity matching '${target}' (found ${match_count}).${NC}" >&2
-        if [ -z "$requested" ] && [ "$match_count" -eq 0 ]; then
+        if [ "$match_count" -eq 0 ]; then
             echo -e "${RED}       Create '${DEFAULT_IDENTITY}' with: ./scripts/setup-local-signing-cert.sh${NC}" >&2
         fi
         return 1
@@ -202,7 +214,10 @@ resolve_personal_signing_identity() {
 
     local target_sha certs_out cert_pem
     target_sha="$(awk 'NF { print; exit }' <<< "$matched_shas")"
-    certs_out="$(security find-certificate -a -Z -p 2>/dev/null || true)"
+    if ! certs_out="$(security find-certificate -a -Z -p 2>/dev/null)"; then
+        echo -e "${RED}ERROR: failed to read keychain certificates via 'security find-certificate'.${NC}" >&2
+        return 1
+    fi
     cert_pem="$(TARGET_SHA="$target_sha" awk '
         BEGIN { want = toupper(ENVIRON["TARGET_SHA"]); hit = 0; printing = 0; found = 0 }
         found { next }
@@ -223,50 +238,111 @@ resolve_personal_signing_identity() {
         return 1
     fi
 
-    local cert_subj cert_iss subj_dn iss_dn cert_email cert_exts
-    cert_subj="$(/usr/bin/openssl x509 -noout -subject -nameopt RFC2253 <<< "$cert_pem" 2>/dev/null || true)"
-    cert_iss="$(/usr/bin/openssl x509 -noout -issuer -nameopt RFC2253 <<< "$cert_pem" 2>/dev/null || true)"
-    subj_dn="${cert_subj#*=}"
-    subj_dn="${subj_dn#"${subj_dn%%[![:space:]]*}"}"
-    iss_dn="${cert_iss#*=}"
-    iss_dn="${iss_dn#"${iss_dn%%[![:space:]]*}"}"
-    cert_email="$(/usr/bin/openssl x509 -noout -email <<< "$cert_pem" 2>/dev/null || true)"
-    cert_exts="$(/usr/bin/openssl x509 -noout -text \
-        -certopt no_header,no_version,no_serial,no_signame,no_validity,no_subject,no_issuer,no_pubkey,no_sigdump,no_aux \
-        <<< "$cert_pem" 2>/dev/null || true)"
+    # Cryptographically verify self-signature against the cert's own public key, strict CN-only
+    # RFC2253 Subject=Issuer=CN=<target>, zero email/SAN/Apple metadata, and Code Signing EKU.
+    CERT_PEM="$cert_pem" python3 - "$target" <<'PY' || return 1
+import os, subprocess, sys, tempfile
+from pathlib import Path
 
-    if [ -z "$subj_dn" ] || [ "$subj_dn" != "$iss_dn" ]; then
-        echo -e "${RED}ERROR: certificate '${target}' is not self-signed (subject != issuer).${NC}" >&2
-        return 1
-    fi
-    if [ -n "$cert_email" ] || printf '%s\n%s\n' "$subj_dn" "$cert_exts" | grep -iE '(@|emailAddress|Apple Development|Apple Distribution|Developer ID|3rd Party Mac Developer|Apple Worldwide Developer Relations|Apple Inc\.|Subject Alternative Name)' >/dev/null; then
-        echo -e "${RED}ERROR: certificate '${target}' contains email, SAN, or Apple-issued metadata; refusing to publish personal data.${NC}" >&2
-        return 1
-    fi
-    if [ "$subj_dn" != "CN=${target}" ]; then
-        echo -e "${RED}ERROR: certificate '${target}' has unexpected Subject DN attributes ('${subj_dn}'); expected strictly 'CN=${target}' with no personal O/OU/L/ST/C/email fields.${NC}" >&2
-        return 1
-    fi
-    if ! awk '
-        BEGIN { in_eku = 0; ok = 0 }
-        /^[[:space:]]*X509v3 / {
-            in_eku = (index($0, "X509v3 Extended Key Usage:") > 0)
-            next
-        }
-        in_eku {
-            n = split($0, parts, ",")
-            for (i = 1; i <= n; i++) {
-                v = parts[i]
-                gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
-                if (v == "Code Signing" || v == "1.3.6.1.5.5.7.3.3") { ok = 1 }
-            }
-            in_eku = 0
-        }
-        END { exit(ok ? 0 : 1) }
-    ' <<< "$cert_exts"; then
-        echo -e "${RED}ERROR: certificate '${target}' lacks X509v3 Extended Key Usage Code Signing.${NC}" >&2
-        return 1
-    fi
+target = sys.argv[1]
+pem_bytes = os.environ["CERT_PEM"].encode("utf-8")
+
+def fail(msg: str) -> None:
+    sys.stderr.write(f"ERROR: {msg}\n")
+    sys.exit(1)
+
+def read_tlv(buf: bytes, off: int):
+    tag = buf[off]
+    b1 = buf[off + 1]
+    if b1 < 0x80:
+        length, hdr = b1, 2
+    else:
+        n = b1 & 0x7F
+        length = int.from_bytes(buf[off + 2 : off + 2 + n], "big")
+        hdr = 2 + n
+    return tag, off, off + hdr, off + hdr + length
+
+with tempfile.TemporaryDirectory(prefix="pc-pub-cert-verify-") as d:
+    p = Path(d)
+    cert_pem = p / "cert.pem"
+    cert_der = p / "cert.der"
+    pub_pem = p / "pub.pem"
+    tbs_der = p / "tbs.der"
+    sig_bin = p / "sig.bin"
+    cert_pem.write_bytes(pem_bytes)
+
+    def x509(*args: str) -> str:
+        return subprocess.check_output(["/usr/bin/openssl", "x509", "-in", str(cert_pem), *args], text=True, stderr=subprocess.DEVNULL)
+
+    try:
+        subj = x509("-noout", "-subject", "-nameopt", "RFC2253").split("=", 1)[1].strip()
+        iss = x509("-noout", "-issuer", "-nameopt", "RFC2253").split("=", 1)[1].strip()
+        email = x509("-noout", "-email").strip()
+        exts = x509(
+            "-noout", "-text", "-certopt",
+            "no_header,no_version,no_serial,no_signame,no_validity,no_subject,no_issuer,no_pubkey,no_sigdump,no_aux",
+        )
+        full_text = x509("-noout", "-text")
+        pub_pem.write_text(x509("-noout", "-pubkey"), encoding="utf-8")
+        subprocess.run(["/usr/bin/openssl", "x509", "-in", str(cert_pem), "-outform", "DER", "-out", str(cert_der)], check=True, capture_output=True)
+    except Exception:
+        fail(f"failed to parse X.509 certificate for '{target}'.")
+
+    if not subj or subj != iss:
+        fail(f"certificate '{target}' is not self-signed (subject != issuer).")
+    low_meta = (subj + "\n" + exts).lower()
+    if email or any(tok in low_meta for tok in ("@", "emailaddress", "subject alternative name", "apple development", "apple distribution", "developer id", "3rd party mac developer", "apple worldwide developer relations", "apple inc.")):
+        fail(f"certificate '{target}' contains email, SAN, or Apple-issued metadata; refusing to publish personal data.")
+    if subj != f"CN={target}":
+        fail(f"certificate '{target}' has unexpected Subject DN attributes ('{subj}'); expected strictly 'CN={target}' with no personal O/OU/L/ST/C/email fields.")
+
+    in_eku = False
+    has_codesign_eku = False
+    for line in exts.splitlines():
+        if line.lstrip().startswith("X509v3 "):
+            in_eku = "X509v3 Extended Key Usage:" in line
+            continue
+        if in_eku:
+            for item in line.split(","):
+                if item.strip() in ("Code Signing", "1.3.6.1.5.5.7.3.3"):
+                    has_codesign_eku = True
+            in_eku = False
+    if not has_codesign_eku:
+        fail(f"certificate '{target}' lacks X509v3 Extended Key Usage Code Signing.")
+
+    hash_flag = None
+    for line in full_text.splitlines():
+        low = line.strip().lower()
+        if low.startswith("signature algorithm:"):
+            for alg, flag in (("sha256", "-sha256"), ("sha384", "-sha384"), ("sha512", "-sha512"), ("sha1", "-sha1")):
+                if alg in low:
+                    hash_flag = flag
+                    break
+            break
+    if not hash_flag:
+        fail(f"certificate '{target}' uses an unsupported signature algorithm.")
+
+    try:
+        der = cert_der.read_bytes()
+        t0, _, c0, e0 = read_tlv(der, 0)
+        t1, s1, _, e1 = read_tlv(der, c0)
+        t2, _, _, e2 = read_tlv(der, e1)
+        t3, _, c3, e3 = read_tlv(der, e2)
+        if not (t0 == 0x30 and e0 == len(der) and t1 == 0x30 and t2 == 0x30 and t3 == 0x03 and der[c3] == 0x00 and e3 == e0):
+            fail(f"certificate '{target}' has malformed DER structure.")
+        tbs_der.write_bytes(der[s1:e1])
+        sig_bin.write_bytes(der[c3 + 1 : e3])
+        res = subprocess.run(
+            ["/usr/bin/openssl", "dgst", hash_flag, "-verify", str(pub_pem), "-signature", str(sig_bin), str(tbs_der)],
+            capture_output=True, text=True,
+        )
+        if res.returncode != 0 or "Verified OK" not in res.stdout:
+            fail(f"certificate '{target}' failed cryptographic self-signature verification (not signed by its own key).")
+    except SystemExit:
+        raise
+    except Exception:
+        fail(f"certificate '{target}' failed cryptographic self-signature verification.")
+PY
 
     printf '%s\t%s\n' "$target" "$target_sha"
 }
@@ -615,11 +691,12 @@ if printf '%s\n' "$CODESIGN_NO_EXEC" | grep -iE '(^Signature=adhoc$|@|Apple Deve
     exit 1
 fi
 DR_INFO="$(codesign -d -r- "$APP" 2>&1)"
-if printf '%s\n' "$DR_INFO" | grep -iE 'cdhash' >/dev/null; then
+DR_REQ_LINES="$(printf '%s\n' "$DR_INFO" | grep -v '^Executable=')"
+if printf '%s\n' "$DR_REQ_LINES" | grep -iE 'cdhash' >/dev/null; then
     echo -e "${RED}ERROR: Designated Requirement uses per-binary cdhash instead of persistent certificate hash (DR: ${DR_INFO}).${NC}" >&2
     exit 1
 fi
-printf '%s\n' "$DR_INFO" | grep -iE "^designated => identifier \"com\\.pathchanger\\.app\" and certificate (leaf|root) = H\"${IDENTITY_SHA}\"$" >/dev/null || {
+printf '%s\n' "$DR_REQ_LINES" | grep -iE "^designated => identifier \"com\\.pathchanger\\.app\" and certificate (leaf|root) = H\"${IDENTITY_SHA}\"$" >/dev/null || {
     echo -e "${RED}ERROR: Designated Requirement is not pinned to resolved certificate hash ${IDENTITY_SHA} (DR: ${DR_INFO}).${NC}" >&2
     exit 1
 }
@@ -713,7 +790,7 @@ print("Sparkle Ed25519 signature verified against bundled SUPublicEDKey")
 
 echo -e "${BLUE}Step 7: Generating Sparkle appcast.xml...${NC}"
 APPCAST_PATH="${WORK_DIR}/appcast.xml"
-BANNER="Personal prerelease update (${VERSION}, build ${BUILD}) signed with local self-signed Code Signing certificate '${IDENTITY}' (zero personal Apple ID/email metadata) for the owner's Mac. This build is un-notarized (not Developer ID notarized for public Gatekeeper distribution) and is published only to the isolated personal-feed channel."
+BANNER="Personal prerelease update (${VERSION}, build ${BUILD}) signed with the local self-signed Code Signing certificate ('${DEFAULT_IDENTITY}', zero personal Apple ID/email metadata) for the owner's Mac. This build is un-notarized (not Developer ID notarized for public Gatekeeper distribution) and is published only to the isolated personal-feed channel. Existing ad-hoc or Apple Development installs require a one-time local reinstall with '${DEFAULT_IDENTITY}' before Sparkle can update in-place."
 EXTRA_NOTES=""
 if [ -n "$NOTES_FILE" ]; then
     test -f "$NOTES_FILE" && test -r "$NOTES_FILE"

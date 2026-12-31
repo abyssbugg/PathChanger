@@ -109,7 +109,7 @@ def check_build_app_bundle() -> None:
         ss_order_ok,
         "local self-signed codesign order is inside-out (XPCs -> Autoupdate -> Updater.app -> Sparkle.framework -> app)",
     )
-    for bad_rps in ("true", "yes", "2"):
+    for bad_rps in ("", "true", "yes", "2"):
         bad_rps_res = subprocess.run(  # nosec B603
             ["/bin/bash", str(script_path), "-"],
             env=dict(os.environ, REQUIRE_PRODUCTION_SIGNING=bad_rps),
@@ -117,7 +117,7 @@ def check_build_app_bundle() -> None:
         )
         report(
             bad_rps_res.returncode != 0 and "must be 0 or 1" in bad_rps_res.stderr,
-            f"build-app-bundle.sh fails closed when REQUIRE_PRODUCTION_SIGNING={bad_rps}",
+            f"build-app-bundle.sh fails closed when REQUIRE_PRODUCTION_SIGNING={bad_rps!r}",
             f"rc={bad_rps_res.returncode} err={bad_rps_res.stderr.strip()!r}",
         )
 
@@ -351,6 +351,47 @@ def check_build_app_bundle() -> None:
                  "-days", "365", "-config", str(spoof_apple_cfg)],
                 check=True, capture_output=True, text=True, timeout=20,
             )
+            leaf_ext = tmp_path / "leaf.ext"
+            leaf_ext.write_text("basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=critical,codeSigning\n", encoding="utf-8")
+            # Same-DN cert signed by a DIFFERENT CA key (Subject == Issuer == CN=Same DN Diff Key,
+            # NOT cryptographically self-signed).
+            samedn_ca_pem = tmp_path / "samedn_ca.pem"
+            samedn_ca_key = tmp_path / "samedn_ca.key"
+            subprocess.run(  # nosec B603
+                ["/usr/bin/openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                 "-keyout", str(samedn_ca_key), "-out", str(samedn_ca_pem),
+                 "-days", "365", "-subj", "/CN=Same DN Diff Key"],
+                check=True, capture_output=True, text=True, timeout=20,
+            )
+            samedn_csr = tmp_path / "samedn.csr"
+            subprocess.run(  # nosec B603
+                ["/usr/bin/openssl", "req", "-new", "-newkey", "rsa:2048", "-nodes",
+                 "-keyout", str(tmp_path / "samedn.key"), "-out", str(samedn_csr),
+                 "-subj", "/CN=Same DN Diff Key"],
+                check=True, capture_output=True, text=True, timeout=20,
+            )
+            samedn_pem = tmp_path / "samedn.pem"
+            subprocess.run(  # nosec B603
+                ["/usr/bin/openssl", "x509", "-req", "-in", str(samedn_csr),
+                 "-CA", str(samedn_ca_pem), "-CAkey", str(samedn_ca_key), "-CAcreateserial",
+                 "-out", str(samedn_pem), "-days", "365", "-extfile", str(leaf_ext)],
+                check=True, capture_output=True, text=True, timeout=20,
+            )
+            # Self-signed cert carrying personal O= metadata (must be rejected as non-anonymous).
+            personal_meta_cfg = tmp_path / "personalmeta.cnf"
+            personal_meta_cfg.write_text(
+                "[req]\ndistinguished_name=dn\nx509_extensions=ext\nprompt=no\n"
+                "[dn]\nCN=Personal Meta Local\nO=Real Name Org\n"
+                "[ext]\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=critical,codeSigning\n",
+                encoding="utf-8",
+            )
+            personal_meta_pem = tmp_path / "personalmeta.pem"
+            subprocess.run(  # nosec B603
+                ["/usr/bin/openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                 "-keyout", str(tmp_path / "personalmeta.key"), "-out", str(personal_meta_pem),
+                 "-days", "365", "-config", str(personal_meta_cfg)],
+                check=True, capture_output=True, text=True, timeout=20,
+            )
             ca_pem = tmp_path / "ca.pem"
             ca_key = tmp_path / "ca.key"
             subprocess.run(  # nosec B603
@@ -360,8 +401,6 @@ def check_build_app_bundle() -> None:
                 check=True, capture_output=True, text=True, timeout=20,
             )
             leaf_csr = tmp_path / "leaf.csr"
-            leaf_ext = tmp_path / "leaf.ext"
-            leaf_ext.write_text("basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=critical,codeSigning\n", encoding="utf-8")
             subprocess.run(  # nosec B603
                 ["/usr/bin/openssl", "req", "-new", "-newkey", "rsa:2048", "-nodes",
                  "-keyout", str(tmp_path / "leaf.key"), "-out", str(leaf_csr),
@@ -387,10 +426,13 @@ def check_build_app_bundle() -> None:
             no_eku_sha = sha1_of(no_eku_pem)
             leaf_sha = sha1_of(leaf_pem)
             spoof_apple_sha = sha1_of(spoof_apple_pem)
+            samedn_sha = sha1_of(samedn_pem)
+            personal_meta_sha = sha1_of(personal_meta_pem)
 
             fake_security = fake_bin / "security"
             fake_security.write_text(
                 "#!/bin/bash\n"
+                'if [ "${FAKE_SEC_FAIL:-0}" = "1" ]; then exit 1; fi\n'
                 "case \"$1\" in\n"
                 "  find-identity)\n"
                 "    cat <<'EOF'\n"
@@ -398,9 +440,11 @@ def check_build_app_bundle() -> None:
                 f'  2) {no_eku_sha} "Code Signing Spoof"\n'
                 f'  3) {leaf_sha} "CA Signed Local"\n'
                 f'  4) {spoof_apple_sha} "Apple Development: Self Signed Spoof"\n'
-                '  5) AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA "Apple Development: dev@example.com (TEAM123456)"\n'
-                '  6) BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB "Developer ID Application: Org (TEAM123456)"\n'
-                "     6 valid identities found\n"
+                f'  5) {samedn_sha} "Same DN Diff Key"\n'
+                f'  6) {personal_meta_sha} "Personal Meta Local"\n'
+                '  7) AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA "Apple Development: dev@example.com (TEAM123456)"\n'
+                '  8) BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB "Developer ID Application: Org (TEAM123456)"\n'
+                "     8 valid identities found\n"
                 "EOF\n"
                 "    ;;\n"
                 "  find-certificate)\n"
@@ -412,6 +456,10 @@ def check_build_app_bundle() -> None:
                 f'    cat {str(leaf_pem)!r}\n'
                 f'    printf "SHA-1 hash: {spoof_apple_sha}\\n"\n'
                 f'    cat {str(spoof_apple_pem)!r}\n'
+                f'    printf "SHA-1 hash: {samedn_sha}\\n"\n'
+                f'    cat {str(samedn_pem)!r}\n'
+                f'    printf "SHA-1 hash: {personal_meta_sha}\\n"\n'
+                f'    cat {str(personal_meta_pem)!r}\n'
                 "    ;;\n"
                 "esac\n",
                 encoding="utf-8",
@@ -419,33 +467,45 @@ def check_build_app_bundle() -> None:
             fake_security.chmod(0o755)
             harness = tmp_path / "self_signed_harness.sh"
             harness.write_text(
-                "#!/bin/bash\nset -euo pipefail\nLOCAL_SELF_SIGNED_SHA=''\n"
+                "#!/bin/bash\nset -euo pipefail\nRED=''\nNC=''\nLOCAL_SELF_SIGNED_SHA=''\n"
                 + self_signed_fn.group(0)
                 + '\nis_local_self_signed_identity "$1"\nprintf "%s\\n" "$LOCAL_SELF_SIGNED_SHA"\n',
                 encoding="utf-8",
             )
             harness.chmod(0o755)
             ss_env = {"PATH": f"{fake_bin}:/usr/bin:/bin", "LC_ALL": "C"}
-            for ident, expect_ok, label in (
-                ("PathChanger Local Signing", True, "detects valid self-signed Code Signing CN"),
-                (good_sha, True, "detects valid self-signed Code Signing 40-hex SHA-1"),
-                ("Code Signing Spoof", False, "rejects self-signed cert whose CN says 'Code Signing' but lacks EKU"),
-                ("CA Signed Local", False, "rejects CA-signed non-self-signed cert"),
-                (spoof_apple_sha, False, "rejects 40-hex SHA-1 of self-signed cert using Apple Development CN prefix"),
-                ("Apple Development: dev@example.com (TEAM123456)", False, "does not classify Apple Development as self-signed"),
-                ("Developer ID Application: Org (TEAM123456)", False, "does not classify Developer ID Application as self-signed"),
-                ("-", False, "does not classify ad-hoc '-' as self-signed"),
+            for ident, expect_rc, label in (
+                ("PathChanger Local Signing", 0, "detects valid self-signed Code Signing CN"),
+                (good_sha, 0, "detects valid self-signed Code Signing 40-hex SHA-1"),
+                ("Code Signing Spoof", 1, "rejects self-signed cert whose CN says 'Code Signing' but lacks EKU"),
+                ("CA Signed Local", 1, "rejects CA-signed non-self-signed cert"),
+                ("Same DN Diff Key", 1, "rejects same-DN cert signed by a different key (cryptographic check)"),
+                ("Personal Meta Local", 1, "rejects self-signed cert carrying personal O= metadata"),
+                (spoof_apple_sha, 1, "rejects 40-hex SHA-1 of self-signed cert using Apple Development CN prefix"),
+                ("Apple Development: dev@example.com (TEAM123456)", 1, "does not classify Apple Development as self-signed"),
+                ("Developer ID Application: Org (TEAM123456)", 1, "does not classify Developer ID Application as self-signed"),
+                ("-", 1, "does not classify ad-hoc '-' as self-signed"),
             ):
                 res = subprocess.run(  # nosec B603
                     ["/bin/bash", str(harness), ident],
-                    env=ss_env, capture_output=True, text=True, timeout=10,
+                    env=ss_env, capture_output=True, text=True, timeout=15,
                 )
-                ok = (res.returncode == 0) == expect_ok and (not expect_ok or res.stdout.strip() == good_sha)
+                ok = res.returncode == expect_rc and (expect_rc != 0 or res.stdout.strip() == good_sha)
                 report(
                     ok,
                     f"is_local_self_signed_identity {label}",
                     f"rc={res.returncode} out={res.stdout.strip()!r} err={res.stderr.strip()!r}",
                 )
+            # Keychain inspection failure must propagate rc=2 (never fall back to generic signing).
+            fail_res = subprocess.run(  # nosec B603
+                ["/bin/bash", str(harness), "PathChanger Local Signing"],
+                env=dict(ss_env, FAKE_SEC_FAIL="1"), capture_output=True, text=True, timeout=10,
+            )
+            report(
+                fail_res.returncode == 2 and "keychain inspection failed" in fail_res.stderr,
+                "is_local_self_signed_identity propagates rc=2 on security CLI failure instead of guessing",
+                f"rc={fail_res.returncode} err={fail_res.stderr.strip()!r}",
+            )
 
     # 10. Absolute APP_BUNDLE_BUILD_ROOT prints clean Location path (no $(pwd)// double slash),
     # and install.sh reports actual signing mode when an identity argument is passed.
@@ -521,6 +581,18 @@ def check_release_workflows() -> None:
             0 <= helper_pos < unset_pos < submit_pos,
             f"{wf_name} unsets APPLE_APP_SPECIFIC_PASSWORD immediately before notarytool submit",
         )
+        report(
+            "com\\.apple\\.(FinderInfo|ResourceFork|quarantine|fileprovider\\.fpfs#P)" in code
+            and "provenance" not in code,
+            f"{wf_name} rejects FinderInfo/ResourceFork/quarantine/fpfs#P without failing on com.apple.provenance",
+        )
+    cci_text = (ROOT / ".circleci" / "config.yml").read_text(encoding="utf-8")
+    cci_code = strip_comments(cci_text)
+    report(
+        "com\\.apple\\.(FinderInfo|ResourceFork|quarantine|fileprovider\\.fpfs#P)" in cci_code
+        and "provenance" not in cci_code,
+        ".circleci/config.yml rejects FinderInfo/ResourceFork/quarantine/fpfs#P without failing on com.apple.provenance",
+    )
 
 
 def _load_notary_helper():
