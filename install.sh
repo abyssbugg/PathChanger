@@ -4,8 +4,8 @@
 #
 # F-03: this script is NOT used by any release workflow — production artifacts
 # come from .github/workflows/release.yml / release-validation.yml. It remains
-# as a local helper that builds an ad-hoc-signed bundle and installs it to
-# /Applications.
+# as a local helper that builds a locally signed (or ad-hoc) bundle and installs
+# it to /Applications.
 #
 # Safety contract:
 #   * The new bundle is built and verified BEFORE anything under /Applications
@@ -30,7 +30,11 @@ BACKUP="/Applications/.PathChanger.app.install-backup"
 STAGED="build/PathChanger.app"
 
 echo ""
-echo "[1/5] Building bundle (ad-hoc, local use only)..."
+if [ -n "${1:-}" ] && [ "${1:-}" != "-" ]; then
+    echo "[1/5] Building bundle (signing: $1)..."
+else
+    echo "[1/5] Building bundle (ad-hoc, local use only)..."
+fi
 ./build-app-bundle.sh "$@"
 
 if [ ! -d "$STAGED" ]; then
@@ -97,5 +101,9 @@ echo "=================================="
 echo ""
 echo "Open from Spotlight: Cmd+Space -> 'PathChanger'"
 echo ""
-echo "To update: ./install.sh"
+if [ -n "${1:-}" ] && [ "${1:-}" != "-" ]; then
+    echo "To update with the same identity: ./install.sh \"$1\""
+else
+    echo "To update: ./install.sh"
+fi
 echo ""

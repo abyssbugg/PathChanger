@@ -255,7 +255,7 @@ jobs:
         codesign -dv "$APP" 2>&1 | grep -q "runtime"
         otool -L "$EXECUTABLE" | grep -q "@rpath/Sparkle.framework"
 
-        if xattr -lr "$APP" 2>/dev/null | grep -E 'com\.apple\.(FinderInfo|ResourceFork|provenance|fileprovider\.fpfs#P)'; then
+        if xattr -lr "$APP" 2>/dev/null | grep -E 'com\.apple\.(FinderInfo|ResourceFork|quarantine|fileprovider\.fpfs#P)'; then
           echo "Forbidden extended attributes remain in CI app bundle" >&2
           exit 1
         fi
@@ -295,7 +295,7 @@ jobs:
         test -s "$DMG_PATH"
         xattr -c "$DMG_PATH"
         hdiutil verify "$DMG_PATH"
-        if xattr -l "$DMG_PATH" 2>/dev/null | grep -E 'com\.apple\.(FinderInfo|ResourceFork|provenance|fileprovider\.fpfs#P)'; then
+        if xattr -l "$DMG_PATH" 2>/dev/null | grep -E 'com\.apple\.(FinderInfo|ResourceFork|quarantine|fileprovider\.fpfs#P)'; then
           echo "Forbidden extended attributes remain on CI DMG" >&2
           exit 1
         fi
@@ -351,7 +351,7 @@ jobs:
         spctl --assess --type execute --verbose=4 "$APP_IN_DMG"
         xcrun stapler validate "$DMG_PATH"
 
-        if xattr -lr "$APP_IN_DMG" 2>/dev/null | grep -E 'com\.apple\.(FinderInfo|ResourceFork|provenance|fileprovider\.fpfs#P)'; then
+        if xattr -lr "$APP_IN_DMG" 2>/dev/null | grep -E 'com\.apple\.(FinderInfo|ResourceFork|quarantine|fileprovider\.fpfs#P)'; then
           echo "Forbidden extended attributes remain inside stapled CI DMG" >&2
           exit 1
         fi
